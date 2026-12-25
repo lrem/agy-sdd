@@ -1,0 +1,10 @@
+{
+  "Creating Artifacts": ["sdd-prd", "sdd-adr", "sdd-spec"],
+  "Sprint Planning": ["sdd-plan", "sdd-organize", "sdd-enrich", "sdd-triage"],
+  "Implementation": ["sdd-work", "sdd-review", "sdd-respond"],
+  "Drift Detection": ["sdd-check", "sdd-audit"],
+  "Discovery": ["sdd-discover", "sdd-search"],
+  "Documentation": ["sdd-docs", "sdd-graph", "sdd-index"],
+  "Session Management": ["sdd-init", "sdd-prime"],
+  "Lifecycle Management": ["sdd-list", "sdd-status", "sdd-report-friction"]
+}

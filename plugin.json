@@ -1,0 +1,17 @@
+{
+  "name": "agy-sdd",
+  "displayName": "Spec-Driven Development (SDD)",
+  "version": "1.0.0",
+  "description": "Antigravity-native Spec-Driven Development: PRDs, MADR ADRs, OpenSpec specifications, sprint planning, parallel implementation, PR review, drift audits, and Docusaurus documentation.",
+  "author": {
+    "name": "Remigiusz Modrzejewski (ported from Joe Stump's claude-plugin-sdd)",
+    "url": "https://github.com/lrem"
+  },
+  "homepage": "https://lrem.github.io/agy-sdd/",
+  "repository": "https://github.com/lrem/agy-sdd",
+  "suggestedPrompts": [
+    "Initialize SDD in this repository",
+    "Create an ADR for our architecture decision",
+    "Audit this codebase against our ADRs and specs"
+  ]
+}
