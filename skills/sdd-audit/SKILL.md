@@ -1,6 +1,6 @@
 ---
 name: sdd-audit
-description: Comprehensive audit of design artifact alignment across all six drift categories, with optional multi-agent review and scrum triage ceremony. Use when the user asks to audit the architecture, generate a full drift report, or run a thorough review of spec compliance and ADR adherence.
+description: Comprehensive audit of design artifact alignment across all six drift categories, with optional multi-agent review and scrum triage ceremony. Use when the user asks to audit the architecture, generate a full drift report, or run a thorough review of spec compliance and ADR adherence. Do NOT use for meta or documentation questions asking what sdd-audit or its modes (like --scrum or --review) do.
 ---
 
 # Comprehensive Design Audit

@@ -1,6 +1,6 @@
 ---
 name: sdd-discover
-description: Discover implicit architectural decisions and spec-worthy subsystems in an existing codebase without creating files. Use when the user asks to discover architecture, find what decisions exist in the code, bootstrap ADRs, or reverse-engineer design artifacts from code.
+description: Discover implicit architectural decisions and spec-worthy subsystems in an existing codebase without creating files. Use when the user asks to discover architecture, find what decisions exist in the code, bootstrap ADRs, or reverse-engineer design artifacts from code. Do NOT use for meta or documentation questions asking what sdd-discover outputs or how it works.
 ---
 
 # Discover Implicit Architecture

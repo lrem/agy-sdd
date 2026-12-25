@@ -1,6 +1,6 @@
 ---
 name: sdd-work
-description: Pick up tracker issues and implement them in parallel using git worktrees and worker subagents. Use when the user asks to work on issues, implement a spec, start coding from the backlog, or dispatch parallel agents against planned issues.
+description: Pick up tracker issues and implement them in parallel using git worktrees and worker subagents, opening PRs with automatic post-PR review and fix chaining, or running autonomous --loop backlog execution with --resume crash recovery. Use when the user asks to work on issues, implement a spec, start coding from the backlog, dispatch parallel agents against planned issues, open a PR and automatically chain review/fix steps, grind through the backlog autonomously, or resume an interrupted loop with --resume (unless it is a PR review loop). Do NOT use for questions explaining how sdd-work, its flags, or its output work.
 ---
 
 <!-- Governing: ADR-0017 (Parallel Agent Coordination), ADR-0020 (Governing Comments), SPEC-0015 REQ "Issue Lifecycle Labels", SPEC-0015 REQ "Pre-Flight PR Awareness", SPEC-0015 REQ "Topological Merge Ordering", SPEC-0015 REQ "Design Document Isolation" -->
