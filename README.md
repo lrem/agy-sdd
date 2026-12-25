@@ -10,6 +10,7 @@ Chat context is ephemeral. When you build non-trivial software by prompting an a
 
 **Spec-Driven Development** flips the order so design decisions and requirements live in your repository alongside the code:
 
+- **Ask, don't guess:** Built around a *grill-first* rule — *"facts are yours; decisions are theirs."* Agents look up codebase facts themselves, then ask structured rounds of clarifying questions with recommended answers before drafting a PRD, ADR, or spec. During implementation, workers pause on ambiguous scope rather than improvising (unless covered by standing owner rules in an optional `docs/constitution.md`).
 - **Durable memory across sessions:** Architecture Decision Records (ADRs) capture *why* a choice was made; specs capture *what* the system must do (`MUST`/`SHALL` rules and `WHEN`/`THEN` scenarios). Future sessions load only what's relevant instead of rediscovering your architecture from scratch.
 - **Safer parallel execution:** Breaking a spec into dependency-ordered, story-sized issues lets isolated subagents implement independent stories simultaneously in dedicated `.sdd/worktrees/` branches without colliding.
 - **Faster, stricter code reviews:** Inline `// Governing: ADR-XXXX, SPEC-XXXX` comments link implementation back to the design, so reviews and drift checks catch violations against decisions you actually made.
@@ -27,18 +28,23 @@ Suppose you are adding **signed outbound webhooks** to a web service. Instead of
 2. **Record the architectural decision:**
    > *"Create an ADR for delivering outbound webhooks via a Postgres transactional outbox instead of synchronous HTTP calls."*
 
-   `sdd-adr` drafts `docs/adrs/ADR-0004-webhook-transactional-outbox.md` with context, alternatives considered, trade-offs, and a Mermaid diagram.
+   Before writing a word, `sdd-adr` checks existing ADRs via `qmd`, surfaces related decisions, and asks a short round of clarifying questions with recommended defaults — for example:
+   - *At-least-once delivery or strict per-tenant FIFO ordering?*
+   - *Worker polling on the outbox table or Postgres `LISTEN/NOTIFY`?*
+   - *How long should delivered payloads be retained for debugging?*
+
+   Once you answer, it records the Q&A in the ADR's clarification log and drafts `docs/adrs/ADR-0004-webhook-transactional-outbox.md` with context, alternatives considered, trade-offs, and a Mermaid diagram.
 
 3. **Write a testable specification:**
    > *"Write a spec from ADR-0004 covering HMAC-SHA256 signing, exponential backoff retries, and automatic endpoint disabling."*
 
-   `sdd-spec` produces paired `spec.md` and `design.md` files under `docs/openspec/specs/outbound-webhooks/` with RFC 2119 requirements, `WHEN`/`THEN` scenarios, and security-by-default checklists.
+   `sdd-spec` follows up on edge cases and security decisions left open by the ADR (such as *who can rotate signing secrets*, *replay-protection timestamp tolerance*, and *how many consecutive `5xx` failures disable an endpoint*), then produces paired `spec.md` and `design.md` files under `docs/openspec/specs/outbound-webhooks/` with RFC 2119 requirements, `WHEN`/`THEN` scenarios, security-by-default checklists, and zero placeholders.
 
 4. **Plan and implement in parallel:**
    > *"Break SPEC-0004 into GitHub issues."*
    > *"Work on the SPEC-0004 issues."*
 
-   `sdd-plan` decomposes the spec into story-sized issues (flagging foundation stories and merge-conflict hotspots). `sdd-work` spawns isolated Antigravity subagents in separate `.sdd/worktrees/` branches to implement unblocked stories concurrently, adds `// Governing: ADR-0004, SPEC-0004` comments, and opens PRs.
+   `sdd-plan` decomposes the spec into story-sized issues (flagging foundation stories and merge-conflict hotspots). `sdd-work` proposes the concrete batch of unblocked stories for your approval before spawning isolated Antigravity subagents in separate `.sdd/worktrees/` branches to implement them concurrently, add `// Governing: ADR-0004, SPEC-0004` comments, and open PRs — pausing to ask rather than guessing if a ticket hits genuinely ambiguous scope.
 
 5. **Review and guard against drift:**
    > *"Review the open PRs for SPEC-0004."*
