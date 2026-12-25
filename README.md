@@ -4,44 +4,89 @@ An **Antigravity-native** Spec-Driven Development (SDD) plugin for architecture 
 
 Ported natively from Joe Stump's MIT-licensed [`joestump/claude-plugin-sdd`](https://github.com/joestump/claude-plugin-sdd) (v5.6.0) for Google Antigravity — see [ADR-0038](docs/adrs/ADR-0038-antigravity-native-port.md) for the porting decisions.
 
-## Highlights
+## Why Spec-Driven Development?
 
-- **Antigravity-native skills**: All 22 skills use the `sdd-` prefix to prevent collisions in Antigravity's flat skill namespace, clean `name` + `description` frontmatter, and Antigravity's native tool surface (`read_file`, `edit_file`, `write_file`, `run_command`, `ask_question`, `invoke_subagent`, `send_message`, `run_workflow`, `schedule`, `update_steps`, `update_focus`).
-- **Dual-harness friendly**: Project configuration resolves `AGENTS.md` → `GEMINI.md` → `CLAUDE.md` without duplication, so repositories shared between Antigravity and Claude Code stay in sync. Fresh `sdd-init` writes to `AGENTS.md`.
-- **`qmd` semantic search (required)**: Preserves the upstream v5.0.0+ requirement that [`qmd`](https://github.com/tobi/qmd) is installed on `PATH`.
-- **Native parallel orchestration**: `sdd-work`, `sdd-review`, and `--scrum`/`--review` modes use `invoke_subagent` (with `.sdd/worktrees/` or isolated subagent workspaces), `send_message`, and `run_workflow`; `--loop` mode uses `schedule` paired with `.sdd/loop/` lockfile/budget/telemetry.
+Chat context is ephemeral. When you build non-trivial software by prompting an agent directly into code, architectural reasoning evaporates as soon as the session ends. Later sessions improvise conflicting patterns, parallel agents step on each other's files, and reviewers are left guessing what "correct" actually looks like.
 
-## Prerequisites
+**Spec-Driven Development** flips the order so design decisions and requirements live in your repository alongside the code:
 
-- **Google Antigravity** (desktop app, IDE, or CLI)
-- **[`qmd`](https://github.com/tobi/qmd)** on `PATH` (hard dependency, matching upstream v5.0.0+):
-  ```bash
-  npm install -g @tobilu/qmd
-  # or
-  bun install -g @tobilu/qmd
-  ```
-- **Python 3** (for `skills/sdd-graph/lib/graph.py`)
-- **Tracker CLI** (optional; falls back to `tasks.md`): `gh` (GitHub), `glab` (GitLab), or `tea` (Gitea)
+- **Durable memory across sessions:** Architecture Decision Records (ADRs) capture *why* a choice was made; specs capture *what* the system must do (`MUST`/`SHALL` rules and `WHEN`/`THEN` scenarios). Future sessions load only what's relevant instead of rediscovering your architecture from scratch.
+- **Safer parallel execution:** Breaking a spec into dependency-ordered, story-sized issues lets isolated subagents implement independent stories simultaneously in dedicated `.sdd/worktrees/` branches without colliding.
+- **Faster, stricter code reviews:** Inline `// Governing: ADR-XXXX, SPEC-XXXX` comments link implementation back to the design, so reviews and drift checks catch violations against decisions you actually made.
+- **Living documentation:** Your ADRs, specs, and artifact dependency graph stay versioned in git and can be published straight to a Docusaurus site.
 
-## Installation
+### Example Workflow
 
-### Global install (all workspaces)
+Suppose you are adding **signed outbound webhooks** to a web service. Instead of jumping straight into editing handlers, you drive the workflow with plain prompts in Antigravity:
+
+1. **Initialize the repo (once):**
+   > *"Initialize SDD in this repo and index our codebase."*
+
+   `sdd-init` adds the SDD config block to `AGENTS.md` (and gitignores `.sdd/`), and `sdd-index` builds local semantic search collections for your code and docs.
+
+2. **Record the architectural decision:**
+   > *"Create an ADR for delivering outbound webhooks via a Postgres transactional outbox instead of synchronous HTTP calls."*
+
+   `sdd-adr` drafts `docs/adrs/ADR-0004-webhook-transactional-outbox.md` with context, alternatives considered, trade-offs, and a Mermaid diagram.
+
+3. **Write a testable specification:**
+   > *"Write a spec from ADR-0004 covering HMAC-SHA256 signing, exponential backoff retries, and automatic endpoint disabling."*
+
+   `sdd-spec` produces paired `spec.md` and `design.md` files under `docs/openspec/specs/outbound-webhooks/` with RFC 2119 requirements, `WHEN`/`THEN` scenarios, and security-by-default checklists.
+
+4. **Plan and implement in parallel:**
+   > *"Break SPEC-0004 into GitHub issues."*
+   > *"Work on the SPEC-0004 issues."*
+
+   `sdd-plan` decomposes the spec into story-sized issues (flagging foundation stories and merge-conflict hotspots). `sdd-work` spawns isolated Antigravity subagents in separate `.sdd/worktrees/` branches to implement unblocked stories concurrently, adds `// Governing: ADR-0004, SPEC-0004` comments, and opens PRs.
+
+5. **Review and guard against drift:**
+   > *"Review the open PRs for SPEC-0004."*
+   > *"Check `src/webhooks/` for drift against our ADRs and specs."*
+
+   `sdd-review` pairs reviewers and responders against the governing spec before you merge; `sdd-check` and `sdd-audit` catch divergence later as the codebase evolves.
+
+## Installation & Setup
+
+### 1. Clone the plugin
+
+**Global install (available in all workspaces):**
 
 ```bash
 git clone https://github.com/lrem/agy-sdd.git ~/.gemini/config/plugins/agy-sdd
 ```
 
-### Workspace install (single project)
+**Workspace install (single project):**
 
 ```bash
 git clone https://github.com/lrem/agy-sdd.git .agents/plugins/agy-sdd
 ```
 
-Antigravity discovers the root `plugin.json` automatically and exposes all 22 `sdd-*` skills by name and natural-language description.
+Antigravity discovers the root `plugin.json` automatically — no extra registration is needed.
+
+### 2. Install `qmd` (required)
+
+```bash
+npm install -g @tobilu/qmd
+# or
+bun install -g @tobilu/qmd
+```
+
+`sdd-init` checks for [`qmd`](https://github.com/tobi/qmd) on `PATH` and refuses to run without it. Indexing your ADRs, specs, code, and issues locally with `qmd` (hybrid BM25 + vector search and reranking) saves a ton of tokens by answering simple retrieval queries on your machine instead of stuffing entire directories into model context on every turn.
+
+### 3. Install a tracker CLI (optional)
+
+If you want `sdd-plan`, `sdd-work`, and `sdd-review` to manage real issues and pull requests, install and authenticate the CLI for your forge:
+
+- **GitHub:** [`gh`](https://cli.github.com/) (`gh auth login`)
+- **GitLab:** [`glab`](https://gitlab.com/gitlab-org/cli) (`glab auth login`)
+- **Gitea:** [`tea`](https://gitea.com/gitea/tea) (`tea login add`)
+
+If no tracker CLI is configured, SDD works out of the box using a local `tasks.md` fallback.
 
 ## Skills
 
-Invoke any skill by name (e.g., `sdd-init`, `sdd-adr`) or by describing the task in natural language ("create an ADR for our queue choice", "pick up issue 64 and implement it").
+Invoke any skill by name (e.g., `sdd-init`, `sdd-adr`) or just describe what you want done in natural language ("create an ADR for our queue choice", "pick up issue 64 and implement it"). Every skill uses the `sdd-` prefix to stay collision-free alongside other Antigravity plugins.
 
 | Group | Skill | Description |
 |-------|-------|-------------|
@@ -70,7 +115,7 @@ Invoke any skill by name (e.g., `sdd-init`, `sdd-adr`) or by describing the task
 
 ## Configuration
 
-Run `sdd-init` in your project to initialize `### SDD Configuration` in `AGENTS.md` (or converge into an existing `GEMINI.md` / `CLAUDE.md`):
+Run `sdd-init` in your project to add `### SDD Configuration` to `AGENTS.md`:
 
 ```markdown
 ### SDD Configuration
@@ -90,6 +135,8 @@ Run `sdd-init` in your project to initialize `### SDD Configuration` in `AGENTS.
 - **Enabled**: true
 - **Path**: docs/constitution.md
 ```
+
+`agy-sdd` is also **dual-harness friendly**: it looks for existing SDD sections in `AGENTS.md`, then `GEMINI.md`, then `CLAUDE.md` and updates whichever file already holds them instead of duplicating configuration. If you share a repository between Antigravity and Claude Code (running upstream `claude-plugin-sdd`), both tools work off the exact same config and design artifacts.
 
 See [`references/antigravity-runtime.md`](references/antigravity-runtime.md) for tool mappings, plugin root resolution, memory file precedence, and sequential fallback rules.
 
