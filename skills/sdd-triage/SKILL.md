@@ -112,7 +112,7 @@ Read the `### SDD Configuration` section from the active project memory file (`A
 
 4. **Verdict each issue** (skip with `--size-only`). Classify `BOT` first — by author or title — and set those aside untouched. For every other issue, check the code on `main` (using `read_file` and `run_command` with `rg`/`grep`/`git`) against what the issue asks for, following § "Verify before you close". Record the evidence for each verdict as you go; a verdict without evidence is `OK` by default.
 
-   For large backlogs, optionally delegate read-only evidence verification per issue batch using `invoke_subagent` (`Workspace: "inherit"`) or `run_workflow`, keeping only compact verdicts and file:line evidence in the main context.
+   For large backlogs, optionally delegate read-only evidence verification per issue batch using `define_subagent` (`EnableWriteTools: false`) or `TypeName: "self"` with explicit read-only instructions via `invoke_subagent(..., Workspace: "inherit", Model: "flash")` (or `run_workflow` across batches), keeping only compact verdicts and `file:line` evidence in the main context. Do **not** use `TypeName: "research"` here — `research` runs in a strict no-network sandbox and cannot execute tracker CLIs (`gh`/`glab`/`tea`) via `run_command`.
 
 5. **Size every issue whose verdict leaves it open** using § "The size ladder" and its tie-breakers. Note which tie-breaker, if any, moved the bucket.
 

@@ -43,16 +43,13 @@ You are breaking down an existing specification into trackable work items (epics
 
    **Default (no `--review`)**: Single-agent mode. Analyze the spec, detect the tracker, and create all issues directly. Track progress with `update_steps` / `update_focus`.
 
-   **With `--review`**: Subagent review mode.
+   **With `--review`**: Subagent review mode (do NOT invoke `swarm` unless the user explicitly requested `/swarm`).
    - Tell the user: "Launching a planning and review pair to break down the spec and verify the issue plan. This takes a minute or two."
-   - Use `invoke_subagent` (`Workspace: "inherit"`) to run:
-     - A **planner** subagent to analyze the spec and draft the issue breakdown
-     - A **reviewer** subagent to review the breakdown for completeness, proper acceptance criteria, and correct dependency ordering
-   - Exchange drafts and review comments via `send_message`. Manage active subagents with `manage_subagents`.
-   - The reviewer MUST verify that every spec requirement has at least one corresponding issue.
-   - Do **not** invoke `swarm` unless the user explicitly asked for `/swarm`.
-   - If spawning subagents is unavailable, fall back to single-agent sequential mode (applying the sequential fallback hygiene in `{plugin-root}/references/antigravity-runtime.md`: inspect targeted excerpts, summarize verdicts, and avoid re-quoting raw dumps).
-   - Maximum 2 revision rounds. After that, the reviewer approves with noted concerns.
+   - Register lean read-only types via `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`) and launch via `invoke_subagent`:
+     - **Planner** (`Model: "inherit"`, `Workspace: "inherit"` — use `TypeName: "self"` with read-only instructions only if tracker/shell CLI lookup is needed) to draft the issue breakdown.
+     - **Reviewer** (`Model: "flash"`, `Workspace: "inherit"`) to verify completeness, acceptance criteria, dependency ordering, and that every spec requirement has at least one issue.
+   - Exchange drafts/feedback via `send_message` (max 2 revision rounds; then approve with noted concerns). Release via `manage_subagents`.
+   - If subagents are unavailable, fall back to single-agent sequential mode per `{plugin-root}/references/antigravity-runtime.md`.
 
 ---
 
@@ -82,9 +79,11 @@ Follow the standard story-sizing logic (steps 2, 4–5.5) to produce 3-4 story-s
 
 ### Phase 4: Backlog Grooming Ceremony
 
-Spawn the five specialist reviewer subagents in parallel via `invoke_subagent` (`Workspace: "inherit"`) and distribute all stories for review — or use `run_workflow` to fan out across large multi-spec backlogs. Do **not** invoke `swarm` unless the user explicitly invoked `/swarm`. Each reviewer MUST review every story and send structured feedback back via `send_message` (compact verdict + rationale per story, not raw file dumps).
+Because the five personas only score already-decomposed stories (no repo or CLI access), avoid 5× cloning the parent system prompt, skills, MCP schemas, and `<user_rules>` (do **not** invoke `swarm` unless the user explicitly invoked `/swarm`):
 
-**Sequential fallback hygiene**: If parallel subagents are unavailable, evaluate each persona's checklist in turn while keeping only compact per-story summaries and verdicts in context (per `{plugin-root}/references/antigravity-runtime.md`).
+- **Preferred (`run_workflow`)**: Call `run_workflow` with `parallel([agent(prompt=stories, system_prompt=persona, tools=False), ...])` for the five personas below, then run Phase 5 dissent resolution as a follow-up `agent(..., tools=False)` stage.
+- **Alternative (`define_subagent` + `invoke_subagent`)**: Register each persona with `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`), then invoke in parallel via `invoke_subagent(..., TypeName: ..., Workspace: "inherit", Model: "flash")`; collect compact verdict + rationale per story via `send_message`.
+- **Sequential fallback**: Evaluate each persona inline with compact per-story summaries only (`{plugin-root}/references/antigravity-runtime.md`).
 
 **Spawn the following reviewers with these exact personas:**
 
@@ -112,7 +111,7 @@ Collect all five verdicts per story before proceeding. Stories with all five APP
 For each story with dissent:
 
 1. **Identify the dissenting agent(s)** and extract their specific objection.
-2. **One negotiation round**: Present the dissent to the PO and the dissenting reviewer via `send_message`. Each states their position once. Synthesize a proposed resolution.
+2. **One negotiation round**: Present the dissent to the PO and dissenting reviewer (follow-up `run_workflow` `agent(..., tools=False)` stage, or `send_message` if `invoke_subagent` was used). Each states their position once; synthesize a proposed resolution.
 3. **Outcome**:
    - If the PO accepts the dissenting reviewer's revision → apply the revision, finalize the story.
    - If the dissenting reviewer accepts the PO's justification → finalize the story as-is.
@@ -458,7 +457,7 @@ Ordered for implementation (dependencies respected):
 
 ## Subagent Handoff Protocol (only for `--review` mode)
 
-Follow the standard protocol from `{plugin-root}/references/shared-patterns.md` § "Team Handoff Protocol" using `invoke_subagent` and `send_message`. The drafter is the planner; the reviewer checks that every spec requirement appears in exactly one story, groupings are functionally cohesive, task checklists correctly reference specs, and dependency ordering is logical.
+Follow `{plugin-root}/references/shared-patterns.md` § "Team Handoff Protocol" using `define_subagent` + `invoke_subagent` (valid `TypeName`) and `send_message`. The reviewer checks that every spec requirement appears in exactly one story, groupings are cohesive, task checklists reference specs, and dependency ordering is logical.
 
 ## Rules
 

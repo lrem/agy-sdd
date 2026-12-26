@@ -39,10 +39,12 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
    - Self-review the findings for accuracy and completeness before producing the report.
    - Verify that severity assignments follow the rules in this document.
 
-   **With `--review`** (and no `--scrum`): Multi-agent review mode using `invoke_subagent` and `send_message`.
+   **With `--review`** (and no `--scrum`): Multi-agent review mode using `define_subagent`, `invoke_subagent`, and `send_message`.
    - Tell the user: "Launching auditor and reviewer subagents to analyze and review findings. This takes a few minutes."
-   - Spawn an **auditor** subagent (`invoke_subagent`, `Workspace: "inherit"`, read-only) to perform the full analysis and return a structured draft audit report (without dumping raw file contents into the parent context).
-   - Spawn a **reviewer** subagent (`invoke_subagent`, `Workspace: "inherit"`, read-only) to validate the auditor's findings for accuracy, completeness, and correct severity assignments.
+   - Define/spawn an **auditor** subagent to perform the full analysis and return a structured draft audit report (without dumping raw file contents into the parent context):
+     - Use `define_subagent` (`Name: "sdd-audit-auditor"`, `EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`) when connected `qmd` MCP tools aren't needed, or `define_subagent` (`EnableWriteTools: false`) / `TypeName: "self"` with explicit read-only instructions when running `qmd` or shell CLIs via `run_command` (never `TypeName: "research"`, which runs in a strict no-network read-only sandbox).
+     - Invoke via `invoke_subagent(..., TypeName: ..., Workspace: "inherit", Model: "inherit")`.
+   - Define/spawn a lean **reviewer** subagent via `define_subagent` (`Name: "sdd-audit-reviewer"`, `EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`) + `invoke_subagent(..., TypeName: "sdd-audit-reviewer", Workspace: "inherit", Model: "flash")` to validate the auditor's findings for accuracy, completeness, and correct severity assignments.
    - Coordinate handoffs and revision rounds with `send_message` per the **Subagent Review Handoff Protocol** below. Do **not** invoke `swarm` unless the user explicitly requested `/swarm`.
    - If spawning subagents fails or is unavailable, fall back to single-agent mode following sequential fallback hygiene (`{plugin-root}/references/antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene") and tell the user: "Subagent creation failed. Proceeding with single-agent audit and self-review."
 
@@ -226,7 +228,7 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
 
 ## Scrum Triage Ceremony (`--scrum`)
 
-When `--scrum` is set, run the standard audit analysis (steps 4–8 above) first, then read and follow the Triage Ceremony in `{plugin-root}/skills/sdd-audit/references/triage-ceremony.md`. The triage ceremony groups audit findings into functional themes, spawns a 5-subagent triage team via `invoke_subagent` (with sequential fallback) to prioritize and dispute findings, and produces a triage report with remediation priorities and optional issue creation. Governing: SPEC-0013, ADR-0014.
+When `--scrum` is set, run the standard audit analysis (steps 4–8 above) first, then read and follow the Triage Ceremony in `{plugin-root}/skills/sdd-audit/references/triage-ceremony.md`. The triage ceremony groups audit findings into functional themes, runs a 5-persona triage team via `run_workflow` (`tools=False`) or lean `define_subagent` (`Model: "flash"`) subagents (with sequential fallback) to prioritize and dispute findings, and produces a triage report with remediation priorities and optional issue creation. Governing: SPEC-0013, ADR-0014.
 
 ---
 

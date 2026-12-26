@@ -19,7 +19,7 @@ Most ADRs have **no** PRD upstream, and that is correct — pure engineering dec
 
 ## Process
 
-0. **Grill-first interrogation**: Before drafting, stress-test the request per `{plugin-root}/references/shared-patterns.md` § "Grill-First Interrogation Pattern" — map the design tree, work the question frontier in rounds with recommended answers, explore facts via the repository, reserve decisions for the user, and converge before writing.
+0. **Grill-first interrogation**: Before drafting, stress-test the request per `{plugin-root}/references/shared-patterns.md` § "Grill-First Interrogation Pattern" — map the design tree, look up facts via the repository first, reserve decisions for the user, and work the question frontier in rounds via Antigravity's `ask_question` tool (`questions[]`, putting `(Recommended)` on the first option; built-in `"Other"` handles custom answers). Fall back to numbered `❓ Q1 / ➡️` prose only for purely open-ended questions or non-interactive/eval harnesses. Under Orchestrator Plan Mode, complete all grill rounds before calling `exit_plan_mode` (mention `/grill-me` when an extended interactive stress-test is helpful).
 
    The convergence gate is stricter for a PRD than for an ADR: **do not write the file** until the frontier is empty, every template section fills without a placeholder, *and* the blast radius has been confirmed against the actual codebase (search the surfaces with `run_command` using `rg`/`grep` — do not assume). If the gate does not pass, present the open frontier to the user instead of drafting.
 

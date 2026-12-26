@@ -17,7 +17,7 @@ When creating a new spec from scratch, both files are created together — align
 
 ## Process
 
-0. **Grill-first interrogation**: Before drafting, stress-test the request per `{plugin-root}/references/shared-patterns.md` § "Grill-First Interrogation Pattern" — work the question frontier in rounds, recommend answers, reserve decisions for the user, and converge before writing. Emit a clarification log section if grilling occurred.
+0. **Grill-first interrogation**: Before drafting, stress-test the request per `{plugin-root}/references/shared-patterns.md` § "Grill-First Interrogation Pattern" — map the design tree, look up facts in the repo first, and work the question frontier in rounds via `ask_question` (`questions[]`, `(Recommended)` on the first option; built-in `"Other"` handles custom answers). Fall back to numbered `❓ Q1 / ➡️` prose only for open-ended questions or non-interactive/eval harnesses. Under Orchestrator Plan Mode, complete grill rounds before `exit_plan_mode` (mention `/grill-me` when helpful). Converge before drafting and record Q&A rounds in a clarification log.
 
 <!-- Governing: ADR-0016 (Workspace Mode), SPEC-0014 REQ "Artifact Path Resolution" -->
 
@@ -58,15 +58,12 @@ When creating a new spec from scratch, both files are created together — align
 
    **Default (no `--review`)**: Single-agent mode. Research the codebase (read relevant files with `read_file`, search with `run_command` using `rg`/`find`, understand the current architecture), draft both `spec.md` and `design.md` directly, self-review against the architect's checklist in the Rules section, then write both files.
 
-   **With `--review`**: Subagent review mode (do NOT invoke `swarm` unless the user explicitly requested `/swarm`).
-   - Tell the user: "Starting a spec-writer subagent and architect reviewer subagent to write and review the spec. This takes a minute or two."
-   - Use `invoke_subagent` to coordinate drafting and review:
-     - Spawn a **spec-writer** subagent (`Workspace: "inherit"`) to research the codebase and draft both `spec.md` and `design.md` based on the user's description or ADR. **Remind the spec-writer that specs use `SPEC-XXXX` numbering, NOT `RFC-XXXX`.**
-     - Spawn an **architect** reviewer subagent (`Workspace: "inherit"`) to review both documents (passed via `send_message` or in its prompt) for completeness, accuracy, RFC 2119 keyword compliance, and proper scenario format. **The architect MUST verify the spec uses `SPEC-XXXX` numbering, not `RFC-XXXX`.**
-     - The architect MUST review and approve BOTH documents before they are finalized and written to disk.
-     - If converting from an ADR, the spec-writer should read the ADR and use it as the basis.
-     - Update live progress via `update_focus` / `update_steps` while subagents run.
-     - If subagent invocation fails or is unavailable, fall back to single-agent mode: draft both files directly, then self-review against the architect's checklist in the Rules section before writing.
+   **With `--review`**: Single-reviewer mode (do NOT invoke `swarm` unless the user explicitly requested `/swarm`).
+   - Tell the user: "Drafting `spec.md` and `design.md` directly from our grill session and launching a lean architect reviewer subagent to review both. This takes a minute or two."
+   - **Parent drafts both `spec.md` and `design.md` directly** (preserving Step 0 grill Q&A and confirmed Step 3a `qmd` edges — no separate spec-writer subagent dropping grill context). If converting from an ADR, read it first. Use `SPEC-XXXX` numbering, **not** `RFC-XXXX`.
+   - Register **1** lean read-only reviewer via `define_subagent` (`Name: "sdd-spec-reviewer"`, `EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`) and invoke via `invoke_subagent(..., TypeName: "sdd-spec-reviewer", Workspace: "inherit", Model: "inherit")`.
+   - Pass both drafts (in the prompt or via `send_message`) to verify completeness, RFC 2119 compliance, `####` scenario format, `SPEC-XXXX` numbering (not `RFC-XXXX`), security/a11y/backend injection, and alignment. Run up to **2 revision rounds** via `send_message`; write to disk only after `"APPROVED"` (or after round 2 with noted concerns).
+   - Update live progress via `update_focus` / `update_steps`. If subagents fail or are unavailable, fall back to single-agent self-review against the Rules checklist.
 
 4b. **Optional call graph generation** (v5.1.0+):
 
@@ -179,7 +176,7 @@ When creating a new spec from scratch, both files are created together — align
 
 ### Subagent Handoff Protocol (only for `--review` mode)
 
-Follow the standard handoff protocol from `{plugin-root}/references/shared-patterns.md` § "Team Handoff Protocol", using `invoke_subagent` and `send_message`. The drafter is the spec-writer; the reviewer is the architect who checks both `spec.md` and `design.md` against the Rules checklist below.
+Follow the parent-as-drafter handoff protocol from `{plugin-root}/references/shared-patterns.md` § "Team Handoff Protocol", using `define_subagent` + `invoke_subagent` (`TypeName: "sdd-spec-reviewer"`, `Workspace: "inherit"`, `Model: "inherit"`) and `send_message`. The parent drafts both `spec.md` and `design.md` with full Step 0 grill context; the single lean architect reviewer checks both against the Rules checklist below for up to 2 revision rounds.
 
 ## Web-Facing Detection and Security Injection
 

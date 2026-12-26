@@ -12,11 +12,12 @@
 | Create or overwrite a file | `write_file` | Creates parent directories automatically |
 | Edit an existing file | `edit_file` | Exact `Target`/`Replacement` or batched `Edits` |
 | Run shell commands, search, git, tracker CLIs | `run_command` | Prefer `git grep` / `grep` (use `rg` only after checking `command -v rg`), plus `find`, `git`, `gh`, `glab`, `tea`, `qmd` |
-| Structured multi-choice user decision | `ask_question` | Plain text for simple yes/no; in non-interactive/loop runs, take the documented default |
+| Structured multi-choice user decision | `ask_question` | Multi-choice frontier rounds (`questions[]`, `(Recommended)` first option, built-in `"Other"`); plain text for simple yes/no or open-ended prose; in Plan Mode complete grill rounds before `exit_plan_mode`; in non-interactive/loop runs take the documented default |
 | Web search / external docs lookup | `search_web` | Or `curl -sL {url}` via `run_command` when explicitly fetching a URL |
-| Spawn parallel or isolated subagents | `invoke_subagent` | `Workspace: "share"` or `"branch"` for editing workers; `"inherit"` for read-only reviewers; select `Model` tier (`"flash"` vs `"inherit"`, optional `"pro"` escalation); manage via `manage_subagents` |
+| Define lean custom subagent type | `define_subagent` | Set `EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false` for lean scoring/review personas without cloning the parent prompt, skills, or MCP schemas |
+| Spawn parallel or isolated subagents | `invoke_subagent` | Always pass `TypeName` (`"self"`, `"research"`, or a `define_subagent` type). `Workspace: "share"` or `"branch"` for editing workers; `"inherit"` for read-only reviewers/researchers; select `Model` tier (`"flash"` vs `"inherit"`, optional `"pro"` escalation); manage via `manage_subagents` |
 | Inter-agent messaging | `send_message` | Message sibling/child subagents by `conversationId` |
-| Structured multi-item orchestration | `run_workflow` | Python fan-out/pipeline script when coordinating batches of independent issues or PRs |
+| Structured multi-item orchestration | `run_workflow` | Python fan-out/pipeline script for independent batches or pure scoring/persona ceremonies (`parallel([agent(prompt=..., system_prompt=persona, tools=False)])` → dissent phase) |
 | Progress checklist & live status | `update_steps`, `update_focus` | Maintain ordered checklists and current phase status |
 | Autonomous / recurring loop scheduling | `schedule` | One-shot timers or cron expressions paired with `.sdd/loop/` lockfile, budget, and telemetry |
 | External service tools | Connected Antigravity MCP tools | Prefer CLI equivalents (`gh`, `glab`, `tea`, `qmd`) when an MCP server is absent |
@@ -58,6 +59,18 @@ Skills that orchestrate parallel work (`sdd-work`, `sdd-review`, and `--review`/
 1. **Never pull a full PR diff into the main session by default.** Start with `gh pr diff {N} --name-only` (or tracker equivalent), then inspect targeted per-file excerpts relevant to acceptance criteria.
 2. **Delegate read-heavy verification to a subagent.** Have the subagent return only a structured verdict plus a compact summary rather than raw diffs.
 3. **Summarize, then move on.** Carry forward verdicts and short summaries rather than re-quoting large logs or search dumps in later turns.
+
+### Subagent `TypeName` Selection
+
+`invoke_subagent` requires a valid `TypeName` (`"self"`, `"research"`, or a custom type registered via `define_subagent`). Passing a persona name directly errors, and defaulting to `"self"` for scoring personas clones the full parent system prompt, skill descriptions, MCP schemas, and `<user_rules>` per subagent. Match the mechanism to what the subagent actually needs:
+
+| Workload | Mechanism | `Model` / Sandbox | Examples |
+|----------|-----------|-------------------|----------|
+| Pure scoring / persona ceremonies over already-collected payloads | Prefer `run_workflow` (`parallel([agent(prompt=..., system_prompt=persona, tools=False)])` → dissent phase), or `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`) + `invoke_subagent` | `Model: "flash"` — avoids 5× cloning of parent prompt, skills, MCP schemas, and `<user_rules>` | `sdd-plan --scrum` Phase 4–5, `sdd-audit --scrum` Phase 3–4 |
+| Pure workspace-file research | Built-in `TypeName: "research"` (`Workspace: "inherit"`) | `Model: "flash"` — **strict no-network, read-only sandbox** (unsuitable for `gh`/`glab`/`tea` or network commands) | `sdd-discover` Step 4 |
+| Read-only verification needing tracker/shell CLIs | `define_subagent` (`EnableWriteTools: false`) or `TypeName: "self"` with explicit read-only instructions (never `"research"`) | `Model: "flash"` (batch verification) or `"inherit"` (complex audit) | `sdd-triage` Step 4 batch verification, `sdd-audit --review` auditor when CLI fallback is used |
+| Single-reviewer architectural review | Parent drafts directly from Step 0 grill + confirmed `qmd` edges; spawn 1 lean `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`) architect reviewer (`Workspace: "inherit"`) | `Model: "inherit"` — up to 2 revision rounds via `send_message` | `sdd-adr --review`, `sdd-spec --review` |
+| Isolated editing workers | `TypeName: "self"` with `Workspace: "share"` / `"branch"` (or `.sdd/worktrees/`) | `Model: "flash"` (`size/S`) or `"inherit"` (`size/M`–`size/L`) | `sdd-work`, `sdd-review` responder |
 
 ### Subagent Model Selection
 

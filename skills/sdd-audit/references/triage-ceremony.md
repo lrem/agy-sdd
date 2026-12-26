@@ -2,7 +2,7 @@
 
 <!-- Governing: ADR-0014 (Scrum Triage), SPEC-0013 REQ "Scrum Flag and Mode Activation" -->
 
-The triage ceremony runs after the standard audit analysis (steps 4–8) completes. The raw audit findings are the input. The ceremony groups findings into functional themes, runs a 5-subagent triage team via `invoke_subagent` (with sequential fallback when subagents are unavailable), resolves disputes, and produces a triage report with remediation priorities.
+The triage ceremony runs after the standard audit analysis (steps 4–8) completes. The raw audit findings are the input. The ceremony groups findings into functional themes, runs a 5-persona triage team via `run_workflow` (`tools=False`) or lean `define_subagent` (`Model: "flash"`) subagents (with sequential fallback when orchestration is unavailable), resolves disputes, and produces a triage report with remediation priorities.
 
 Note: These are the same 5 agent roles as the Grooming Ceremony (used by `sdd-plan --scrum`), but with different responsibilities. In grooming, Engineer B challenges vague requirements. In triage, Engineer B challenges whether findings are genuine drift vs intentional evolution.
 
@@ -28,11 +28,16 @@ Group all findings into **4–8 functional themes** by the affected part of the 
 4. Group all INFO-severity-only findings into a single "Technical Debt & Coverage Gaps" theme unless they span heterogeneous functional areas.
 5. If the standard audit found zero findings, skip all remaining triage phases and output only the clean audit result. Do NOT spawn the triage team for a clean audit.
 
-## Phase 3: Spawn Triage Team
+## Phase 3: Run Triage Team
 
-Spawn five read-only specialist subagents in parallel using `invoke_subagent` (`Workspace: "inherit"`) with the following **verbatim personas**. Pass each subagent only the grouped themes and compact finding summaries (do not paste raw source dumps). Use `update_focus` to track progress.
+Because the 5 triage personas only score the already-grouped themes and compact finding summaries (no repo or CLI access needed), avoid cloning the full parent system prompt, skills, MCP schemas, and `<user_rules>` 5 times:
 
-If spawning subagents fails or is unavailable, run the five persona passes sequentially inline following `{plugin-root}/references/antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene", keeping only each role's concise assessment in context before proceeding to the next pass.
+- **Preferred (`run_workflow`)**: Call `run_workflow` with `parallel([agent(prompt=payload, system_prompt=persona, tools=False), ...])` for the five **verbatim personas** below, then feed any Engineer B disputes and PO deferrals into a follow-up `agent(..., tools=False)` resolution stage (Phase 4).
+- **Alternative (`define_subagent` + `invoke_subagent`)**: Register each persona once with `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`), then invoke all five in parallel via `invoke_subagent(..., TypeName: ..., Workspace: "inherit", Model: "flash")`.
+
+Pass each persona only the grouped themes and compact finding summaries (never raw source dumps). Use `update_focus` to track progress.
+
+If spawning subagents or `run_workflow` fails or is unavailable, run the five persona passes sequentially inline following `{plugin-root}/references/antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene", keeping only each role's concise assessment in context before proceeding to the next pass.
 
 **Product Owner (PO)**
 > Assign business priority per theme: P1 (before next release), P2 (within 2 sprints), P3 (tech debt). Assess impact on users, revenue, security, compliance. If deferring a MUST/SHALL violation to P2/P3, provide written justification — Engineer B will object.
@@ -51,15 +56,15 @@ If spawning subagents fails or is unavailable, run the five persona passes seque
 
 ## Phase 4: Collect and Resolve
 
-The parent agent collects all five subagents' feedback (received via `send_message`). Process disputes and resolutions:
+The parent agent collects all five personas' feedback (returned from `run_workflow` or received via `send_message`). Process disputes and resolutions:
 
-1. **For each Engineer B dispute**: Forward the dispute to the Architect subagent via `send_message` (or evaluate under the Architect persona in sequential fallback). The Architect decides: **code fix** (Engineer B is wrong, finding stands) or **artifact update** (Engineer B is right, reclassify). There is no negotiation round — the Architect makes the final call on SoT disputes.
+1. **For each Engineer B dispute**: Pass the dispute to the Architect in the Phase 4 `run_workflow` stage (`agent(..., tools=False)`) or forward via `send_message` to the Architect subagent's `conversationId` (or evaluate under the Architect persona in sequential fallback). The Architect decides: **code fix** (Engineer B is wrong, finding stands) or **artifact update** (Engineer B is right, reclassify). There is no negotiation round — the Architect makes the final call on SoT disputes.
 
 2. **For each PO MUST/SHALL deferral proposal** (where Engineer B has objected): The PO must provide a written justification. Add the finding to the **accepted-for-now list** with: the finding description, Engineer B's objection, and the PO's written justification. The finding is NOT added to the code-fix remediation themes — it is tracked separately.
 
 3. **Finalize themes**: Apply all reclassifications. Each theme now has: priority (P1/P2/P3), effort (XS-XL), finding list (code fixes only), and complexity flag (Engineer A's assessment).
 
-4. **Clean up**: Release completed triage subagents with `manage_subagents`.
+4. **Clean up**: If `invoke_subagent` was used, release completed triage subagents with `manage_subagents`.
 
 ## Phase 5: Emit Triage Report
 

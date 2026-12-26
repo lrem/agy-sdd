@@ -356,15 +356,13 @@ Moved to `{plugin-root}/references/tracker-gitlab.md`. Load that file on demand 
 
 ## Team Handoff Protocol
 
-Used when a skill supports `--review` mode with a drafter/auditor and reviewer agent pair.
+Used when a skill supports `--review` mode. For `sdd-adr` and `sdd-spec`, the **parent agent acts as drafter** (preserving Step 0 grill Q&A and confirmed `qmd` edges) and spawns 1 lean architect reviewer.
 
-1. The drafter writes the output to the target path
-2. The drafter sends a message to the reviewer: "Draft ready for review at [path]"
-3. The reviewer reads the output, reviews against the skill's checklist, and either:
-   a. Sends "APPROVED" to the lead, or
-   b. Sends specific revision requests to the drafter
-4. Maximum 2 revision rounds. After that, the reviewer approves with noted concerns.
-5. The lead agent finalizes only after receiving "APPROVED"
+1. Drafter prepares the output (in memory for `sdd-adr`/`sdd-spec`, or at target path)
+2. Drafter sends the draft (or path) to the reviewer via `send_message`
+3. Reviewer checks against the skill's checklist and returns `"APPROVED"` or specific revision requests
+4. Maximum 2 revision rounds; then approve with noted concerns
+5. Lead finalizes and writes only after `"APPROVED"`
 
 ## Worker Communication Protocol
 
@@ -391,39 +389,34 @@ When multiple worker agents operate in parallel (e.g., `sdd-work`, `sdd-review`)
 
 Skills use different team structures depending on the task:
 
-### Simple Drafter-Reviewer (used by: adr, spec)
-- 2 agents: drafter + reviewer
-- Max 2 revision rounds
-- Reviewer approves or requests changes
+### Parent-Drafter + Architect Reviewer (used by: adr, spec)
+- Parent drafts directly from Step 0 grill + confirmed `qmd` edges (no separate drafter dropping Q&A)
+- Spawns 1 lean `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`) architect reviewer (`Workspace: "inherit"`, `Model: "inherit"`)
+- Max 2 revision rounds via `send_message`
 
 ### Grooming Ceremony (used by: plan --scrum)
-- 5 agents: Product Owner, Scrum Master, Engineer A, Engineer B ("Grumpy"), Architect
-- Full backlog decomposition with dissent resolution
-- Engineer B specifically challenges vague requirements
+- 5 personas: Product Owner, Scrum Master, Engineer A, Engineer B ("Grumpy"), Architect
+- Run via `run_workflow` (`tools=False`) or lean `define_subagent` (`Model: "flash"`) with dissent resolution; Engineer B challenges vague requirements
 
 ### Triage Ceremony (used by: audit --scrum)
-- 5 agents: Same roles as grooming but different responsibilities
-- Engineer B challenges whether findings are genuine drift vs intentional evolution
-- Architect makes final call on source-of-truth disputes
+- 5 personas (same roles, triage responsibilities) via `run_workflow` (`tools=False`) or lean `define_subagent` (`Model: "flash"`)
+- Engineer B challenges drift vs intentional evolution; Architect decides source-of-truth disputes
 
 ### Worker Coordination (used by: work, review)
-- 1 lead + N workers
-- Workers communicate via Worker Communication Protocol (above)
-- Lead manages queue, handles bundle requests, tracks lifecycle labels
+- 1 lead + N workers via Worker Communication Protocol (above); lead manages queue, bundles, and labels
 
-### Subagent Coordination (`invoke_subagent` & `run_workflow`)
+### Subagent Coordination (`TypeName`, `define_subagent`, `run_workflow`)
 
-When a skill spawns 2+ parallel workers in Antigravity:
+Always pass a valid `TypeName` to `invoke_subagent` (`"self"`, `"research"`, or a `define_subagent` type) — see `references/antigravity-runtime.md` § "Subagent `TypeName` Selection":
 
-- Use `invoke_subagent` with `Workspace: "share"` or `"branch"` for isolated editing workers, and `"inherit"` for read-only reviewers/researchers. Manage active subagents with `manage_subagents`.
-- **Model routing policy** (see `references/antigravity-runtime.md` § "Subagent Model Selection"):
-  - `Model: "flash"` for mechanical read-only tasks (conflict-marker scans, reference checks, trigger/assertion eval runners, standard read-only PR reviews) and isolated `size/S` tasks.
-  - `Model: "inherit"` for `size/M`–`size/L` editing workers and contested architectural reviews.
-  - Optional `Model: "pro"` escalation for complex multi-subsystem design.
-- Use `send_message` (addressed by `conversationId`) to relay file claims, created types, and conflict alerts between sibling workers via the lead.
-- For large batches of independent items (issues or PRs), use `run_workflow` for deterministic Python fan-out/pipeline orchestration.
-- Do **not** invoke `swarm` from an SDD skill unless the user explicitly invoked `/swarm` in their message.
-- When running sequentially in a single agent (fallback mode), follow `references/antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene" so raw diffs and large logs stay out of the main session context.
+- **Pure scoring/persona ceremonies over collected payloads** (`sdd-plan --scrum`, `sdd-audit --scrum`): prefer `run_workflow` (`parallel([agent(prompt=..., system_prompt=persona, tools=False)])` → dissent phase) or `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`) + `invoke_subagent(..., Model: "flash")` to avoid 5× cloning parent prompt, skills, MCP schemas, and `<user_rules>`.
+- **Pure workspace-file research** (`sdd-discover` Step 4): built-in `TypeName: "research"`, `Model: "flash"`, `Workspace: "inherit"` — strict no-network read-only sandbox (unsuitable for `gh`/`glab`/`tea` or network CLIs).
+- **Read-only verification needing tracker/shell CLIs** (`sdd-triage`, `sdd-audit --review` auditor CLI fallback): `define_subagent` (`EnableWriteTools: false`) or `TypeName: "self"` with explicit read-only instructions (never `"research"`).
+- **Single-reviewer architectural review** (`sdd-adr --review`, `sdd-spec --review`): parent drafts directly + 1 lean `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`), `Workspace: "inherit"`, `Model: "inherit"`.
+- **Editing workers** (`sdd-work`, `sdd-review` responder): `TypeName: "self"` with `Workspace: "share"` / `"branch"` (or `.sdd/worktrees/`), managed via `manage_subagents`.
+- **Model routing** (`antigravity-runtime.md` § "Subagent Model Selection"): `"flash"` for mechanical/read-only/scoring/`size/S`; `"inherit"` for `size/M`–`size/L` and contested architectural reviews; optional `"pro"` escalation.
+- Relay file claims, created types, and conflicts via `send_message` (`conversationId`). Do **not** invoke `swarm` unless the user explicitly invoked `/swarm`.
+- In sequential fallback mode, follow `references/antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene".
 
 ## Try-Then-Create Label Pattern
 
@@ -672,14 +665,19 @@ Before drafting an ADR or spec, stress-test the request with a systematic interr
 
 ### Format a round
 
+- **Multi-choice frontier rounds (default)**: Call Antigravity's `ask_question` tool with `questions[]` covering the current frontier. Put `(Recommended)` on the **first** option of each question; Antigravity's built-in `"Other"` option handles custom answers (do not add a duplicate "Other" option).
+- **Fallback prose format** (only for purely open-ended questions or non-interactive/eval harnesses):
+
 ```
 ❓ **Q1** — **<title>**: <question body / options>
 ➡️ <recommended answer>
 ```
 
-Ask only about **intent**, **preference**, and **tradeoff tolerance** — never ask the user facts the repo already answers (look them up first).
+Ask only about **intent**, **preference**, and **tradeoff tolerance** — never ask the user facts the repo already answers (look them up first). Record every round's answers in the artifact's clarification log.
+
+**Plan Mode & `/grill-me`**: Under Orchestrator Plan Mode, complete all grill rounds and pass the convergence gate before calling `exit_plan_mode`. When a user wants an extended interactive stress-test before drafting, mention `/grill-me` where appropriate.
 
 ### Cites
 
-`sdd-adr` and `sdd-spec` invoke this pattern before the outline phase. When they do, they emit:
+`sdd-prd`, `sdd-adr`, and `sdd-spec` invoke this pattern before drafting:
 > Grilling per `shared-patterns.md § "Grill-First Interrogation Pattern"`
