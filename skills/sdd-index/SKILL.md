@@ -15,7 +15,7 @@ Create per-repository [qmd](https://github.com/tobi/qmd) collections so agents a
 
 <!-- Governing: ADR-0016 (Workspace Mode), SPEC-0014 REQ "Artifact Path Resolution" -->
 
-0. **Resolve artifact paths**: Follow the **Artifact Path Resolution** pattern from `{plugin-root}/references/shared-patterns.md` § "Artifact Path Resolution". If the user's request includes `--module <name>`, scope to that module; otherwise, in a workspace, iterate all modules. The resolved ADR directory is `{adr-dir}` and spec directory is `{spec-dir}`, both per-module in workspace mode.
+0. **Resolve artifact paths**: Follow the **Artifact Path Resolution** pattern from `{plugin-root}/references/shared-patterns.md` § "Artifact Path Resolution". If the user's request includes `--module <name>`, scope to that module; otherwise, in a workspace, iterate all modules. The resolved directories are `{adr-dir}`, `{spec-dir}`, and (when present) `{prd-dir}`, all per-module in workspace mode.
 
 ### Step 1: Parse Subcommand
 
@@ -25,7 +25,7 @@ Read the user's request. The first positional token (ignoring `--module <name>`)
 |-------|-----------|
 | `add` | Create collections only — do not embed |
 | `update` | Re-index existing collections (`qmd update`) |
-| `embed` | Generate or refresh vector embeddings (`qmd embed --chunk-strategy auto`) |
+| `embed` | Generate or refresh vector embeddings (one `qmd embed --chunk-strategy auto -c <collection>` per collection on qmd 2.5+) |
 | `status` | Show qmd status filtered to this repo's collections |
 | `remove` | Drop this repo's collections (asks for confirmation) |
 | _(none)_ | Default: add (or update if collections exist) → embed |
@@ -40,7 +40,7 @@ Before doing anything else, verify the environment. Each check has its own short
    qmd CLI not found. Install it with `npm install -g @tobilu/qmd` (or `bun install -g @tobilu/qmd`), then re-run this skill. See https://github.com/tobi/qmd for details.
    ```
 
-2. **Inside a git repository**: Run `git rev-parse --show-toplevel` via `run_command`. If it fails, output: "Not inside a git repository. `sdd-index` derives the collection name from the repo root — `cd` into a checkout and try again." Then stop.
+2. **Inside a git repository**: Run `git rev-parse --path-format=absolute --git-common-dir` (or `--show-toplevel`) via `run_command`. If it fails, output: "Not inside a git repository. `sdd-index` derives the collection name from the primary repo root — `cd` into a checkout and try again." Then stop. Linking via `--git-common-dir` ensures linked worktrees match the main checkout's collections.
 
 3. **Project memory file exists with SDD references**: Check `AGENTS.md`, `GEMINI.md`, then `CLAUDE.md` at the project root (or module root if `--module` is set) using `read_file`. If none exists or none references an ADR/spec directory, output:
 
@@ -104,21 +104,28 @@ Before doing anything else, verify the environment. Each check has its own short
 
 ### Step 3: Derive Collection Names
 
-1. Compute the repo slug:
+1. Compute `REPO_ROOT` and the repo slug from the primary repository's common git dir (so main checkouts, Antigravity workspace worktrees, and `.sdd/worktrees/*` share the identical slug and durable source paths), falling back to `--show-toplevel` for submodules and bare-repo worktrees where the common dir is not named `.git`:
 
    ```bash
-   git rev-parse --show-toplevel | xargs basename | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g'
+   COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir)
+   if [ "$(basename "$COMMON_DIR")" = ".git" ]; then
+     REPO_ROOT=$(dirname "$COMMON_DIR")
+   else
+     REPO_ROOT=$(git rev-parse --show-toplevel)
+   fi
+   SLUG=$(basename "$REPO_ROOT" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g')
    ```
 
 2. Build the collection name set (per ADR-0025 / SPEC-0019, the issues collection is the fourth per-repo collection alongside adrs, specs, and code):
    - **Single-module project** (no workspace, or `--module` provided): `{repo}-adrs`, `{repo}-specs`, `{repo}-code`, `{repo}-issues`, and `{repo}-prds` **only when the PRD directory exists and contains at least one `PRD-*.md`**. Where `{repo}` is the slug from step 3.1, plus the module name when `--module` is provided (e.g., `stumpcloud-infra-adrs`). PRDs are optional (ADR-0036): do not create an empty `prds` collection in a repository that has none.
-   - **Workspace aggregate mode** (no `--module`, multiple modules detected): one quadruple per module — `{repo}-{module}-adrs`, `{repo}-{module}-specs`, `{repo}-{module}-code`, `{repo}-{module}-issues`. The skill iterates Steps 4–7 once per module.
+   - **Workspace aggregate mode** (no `--module`, multiple modules detected): one collection set per module — `{repo}-{module}-adrs`, `{repo}-{module}-specs`, `{repo}-{module}-code`, `{repo}-{module}-issues`, plus `{repo}-{module}-prds` **only when `{module}/{prd-dir}` exists and contains at least one `PRD-*.md`**. The skill iterates Steps 4–7 once per module.
 
-3. Resolve absolute paths for each collection's source directory:
+3. Resolve absolute paths for each collection's source directory against `REPO_ROOT` (the primary checkout for linked worktrees, or `{REPO_ROOT}/{module-path}` in workspace mode) — never a temporary linked worktree — so shared collections do not break when a disposable worktree is deleted:
    - `*-adrs` → `{module-root}/{adr-dir}` (from Step 0)
    - `*-specs` → `{module-root}/{spec-dir}` (from Step 0)
-   - `*-code` → `{module-root}` (the entire repo or module root)
+   - `*-code` → `{module-root}` (the primary repo or module root)
    - `*-issues` → `{module-root}/.sdd/issues/` (the local sync cache populated from the configured tracker — see Step 4 `add` operation sub-step 6 and the `update` operation issues sync)
+   - `*-prds` → `{module-root}/{prd-dir}` (when `{prd-dir}` exists with at least one `PRD-*.md`)
 
 ### Step 4: Dispatch to the Operation
 
@@ -160,7 +167,7 @@ For each collection in the name set:
    - **Project domain** — what the project does in plain language ("self-hosted Proton Mail relay", "music library manager with multi-DB persistence", not "this project uses X plugin")
    - **Primary languages with versions where relevant** — "Go 1.22", "TypeScript with React 18 + HTMX", "Python 3.12 with FastAPI" — versions matter for code-collection retrieval
    - **Named libraries, frameworks, or domain technologies** — "Ent ORM, sqlx, goose migrations, Cobra CLI", "Docusaurus theme, MDX, Mermaid", "go-proton-api, OpenPGP, SRP login" — specific names are reranker gold
-   - **Content scope unique to this collection** — for `*-adrs`: dominant decision themes and the MADR format; for `*-specs`: what capabilities the specs govern, OpenSpec spec.md+design.md pairing; for `*-code`: what's in scope (and what qmd's built-in excludes already strip)
+   - **Content scope unique to this collection** — for `*-adrs`: dominant decision themes and the MADR format; for `*-specs`: what capabilities the specs govern, OpenSpec spec.md+design.md pairing; for `*-code`: what's in scope (and what qmd's built-in excludes already strip); for `*-prds`: client-facing product requirements, goals, and acceptance criteria
 
    **Worked example** — context strings actually attached to this very repo's collections, written to the checklist above:
 
@@ -173,6 +180,7 @@ For each collection in the name set:
    - `*-adrs`: "Architecture Decision Records for the {repo} project — {project domain in plain language}. MADR format. Decision themes: {3-5 dominant themes from scanning ADR titles}."
    - `*-specs`: "OpenSpec specifications for the {repo} project — paired spec.md and design.md files with RFC 2119 requirements governing {what the specs govern, derived from spec titles}."
    - `*-code`: "Source for {repo} — {project domain}. Languages: {detected languages with versions}. Named libraries: {top 3-5 from imports/manifests}."
+   - `*-prds`: "Product Requirements Documents for the {repo} project — client-facing capability intent and acceptance goals covering {dominant product areas from PRD titles}."
 
    Attach via:
 
@@ -223,65 +231,57 @@ Per ADR-0026's embed policy, this operation runs silently with a hardware-aware 
    | _any_ | `--foreground` | Foreground (user wants chunk counts inline) |
    | _any_ | `--skip` | No-op — print "Embed skipped per --skip flag" and exit |
 
-3. **Pre-embed scope disclosure** (concrete cross-repo accounting). `qmd embed` operates on the entire qmd index — it generates embeddings for any unembedded chunks across all collections, not just this repo's. Before invoking it, call `qmd status` (or the qmd MCP `status` tool) to get the authoritative scope:
+3. **Pre-embed scope disclosure** (concrete cross-repo accounting). On `qmd` 2.5+, `qmd embed` supports `-c <collection>` (check via `qmd embed --help 2>&1 | grep -q -- '-c <name>'`) so embedding can be scoped to this repo's collections without processing unrelated repos' chunks. On older `qmd` versions without `-c`, `qmd embed` operates on the entire index. Before invoking it, call `qmd status` (or the qmd MCP `status` tool) to get the authoritative scope:
 
    - **Total pending across the index**: the `needsEmbedding` field
-   - **Pending attributable to this repo**: identify this-repo collections via **exact prefix match** on the collection name — a collection belongs to this repo if and only if its name equals `{slug}-adrs`, `{slug}-specs`, `{slug}-code`, or `{slug}-issues` (or `{slug}-{module}-{kind}` in workspace mode, where `{kind}` is one of `adrs`/`specs`/`code`/`issues`). **Do NOT use substring match**: a slug like `myrepo` would otherwise spuriously claim collections like `not-myrepo-adrs` belonging to a sibling repo. Match against the full collection name from `collections[]`. To estimate this-repo-pending, sum `(documents - embedded)` across the matched collections (per-collection embedded count comes from `qmd ls {collection}` or by tracking the diff before/after the most recent `qmd update`).
-   - **Pending attributable to other repos**: total minus this-repo's share. Sample 2-3 of the other repo names from the unmatched collections (strip the trailing `-{kind}` segment to recover the slug) so the user sees concretely *whose* chunks they are about to embed.
-
-   Surface this in the report concretely:
+   - **Pending attributable to this repo**: identify this-repo collections via **exact prefix match** on the collection name — a collection belongs to this repo if and only if its name equals `{slug}-adrs`, `{slug}-specs`, `{slug}-code`, `{slug}-issues`, or `{slug}-prds` (or `{slug}-{module}-{kind}` in workspace mode, where `{kind}` is one of `adrs`/`specs`/`code`/`issues`/`prds`). **Do NOT use substring match**: a slug like `myrepo` would otherwise spuriously claim collections like `not-myrepo-adrs` belonging to a sibling repo. Match against the full collection name from `collections[]`. Estimate this-repo pending by summing `(documents - embedded)` across matched collections.
+   - **Pending attributable to other repos** (when falling back to index-wide `qmd embed`): total minus this-repo's share, sampling 2-3 unmatched repo slugs (strip trailing `-{kind}`). Surface concretely:
 
    > "Pending across the index: **{total} chunks**. Of those, **{this} are from {repo}**; **{other} are from {N} other indexed repos** ({sample-repo-slug-1}, {sample-repo-slug-2}, …). Embedding will process all of them in this run."
 
-   This replaces the abstract "operates on the entire index" callout. Users with a single indexed repo see "0 from other repos" and the line is short; users with several repos see the cross-repo cost upfront and can choose to skip (`--skip`) and batch later.
+   When `-c <name>` is supported, report that only `{repo}`'s collections will be embedded and skip processing other repos' chunks.
 
 4. **Run the chosen mode inside a bounded retry loop** (Governing: ADR-0031). qmd's embed sessions abort at ~30 minutes with `Session expired — skipping N remaining chunks` and exit 0 — a partial completion that the previous version of this skill mistook for full success. The retry loop closes that gap.
 
-   **Single round** is one invocation of:
-
-   ```bash
-   # Foreground
-   qmd embed --chunk-strategy auto
-
-   # Background
-   qmd embed --chunk-strategy auto > /tmp/qmd-embed-{repo}.log 2>&1
-   ```
+   **Per-collection rule (`qmd 2.5+`)**: `qmd embed` only honors the **first** `-c` flag — passing multiple `-c` flags in one invocation silently skips every collection after the first. When `qmd embed --help 2>&1 | grep -q -- '-c <name>'` succeeds, invoke `qmd embed --chunk-strategy auto -c "$col"` **once per existing repo collection** (from Step 3 / `qmd collection list`, omitting `-issues` when trackerless, adding `-prds` when present, and using `{repo}-{module}-{kind}` in workspace mode), each inside its own bounded 5-round retry loop. On older `qmd` without `-c`, run one index-wide 5-round retry loop.
 
    The `--chunk-strategy auto` flag uses tree-sitter for Go/TS/JS/Python/Rust files (cleaner chunks at function/class boundaries) and falls back to regex for everything else, including markdown. This produces dramatically better code-search recall than regex chunking and is non-negotiable for code collections.
 
-   **Loop control** (foreground mode — runs inline in the skill body):
-
-   ```
-   round=1
-   max_rounds=5
-   while round <= max_rounds:
-     run single round, capture stderr to /tmp/qmd-embed-{repo}.log
-     re-read `qmd status` → record `needsEmbedding`
-     if needsEmbedding == 0: break (full success)
-     if NOT (last log contains "Session expired" OR "skipping remaining"): break (genuine error, not a timeout)
-     round += 1
-   ```
-
-   Cap at **5 rounds**. Five 30-minute sessions covers ~2.5 hours of CPU embed wall time, which is enough for any reasonable repo (the user's stumpcloud poly-repo at 1181 chunks finishes in 2-3 rounds). If the cap is hit with `needsEmbedding > 0` still pending, surface in the report:
-
-   ```
-   ⚠ Embed retry cap hit ({max_rounds} rounds, ~{total_minutes}min wall time). {N} chunks still pending.
-   This usually means qmd is hitting the same chunks repeatedly without progress — possible chunk-level error.
-   Inspect /tmp/qmd-embed-{repo}.log for "Failed to embed" lines, then re-run `sdd-index embed` to continue.
-   ```
-
-   **Loop control** (background mode — run via `run_command` with a short `WaitMsBeforeAsync` so it runs as a background task and the user gets the prompt back immediately; do NOT poll — Antigravity notifies on completion):
+   **Loop control** (foreground: run each `run_embed_loop` iteration inline; background: run via `run_command` with a short `WaitMsBeforeAsync` so Antigravity notifies on completion — do NOT poll):
 
    ```bash
-   for round in 1 2 3 4 5; do
-     qmd embed --chunk-strategy auto >> /tmp/qmd-embed-{repo}.log 2>&1
-     pending=$(qmd status | awk '/Pending:/ {print $2}')
-     [ "$pending" = "0" ] && break
-     grep -qE 'Session expired|skipping remaining' /tmp/qmd-embed-{repo}.log || break
-   done
-   ```
+   run_embed_loop() {
+     local col="${1:-}"
+     local round_log="/tmp/qmd-embed-{repo}.round.log"
+     local c_args=()
+     [ -n "$col" ] && c_args=(-c "$col")
+     for round in 1 2 3 4 5; do
+       qmd embed --chunk-strategy auto "${c_args[@]+"${c_args[@]}"}" > "$round_log" 2>&1
+       cat "$round_log" >> /tmp/qmd-embed-{repo}.log
+       pending=$(qmd status | awk '/Pending:/ {print $2}')
+       [ "$pending" = "0" ] && { rm -f "$round_log"; return 0; }
+       grep -qE 'Session expired|skipping remaining' "$round_log" || { rm -f "$round_log"; return 0; }
+       rm -f "$round_log"
+     done
+   }
 
-   The runtime completion notification fires when the background task exits.
+   : > /tmp/qmd-embed-{repo}.log
+   if qmd embed --help 2>&1 | grep -q -- '-c <name>'; then
+     for col in "${repo_collections[@]}"; do
+       run_embed_loop "$col"
+     done
+   else
+     run_embed_loop
+   fi
+   ```
+   _(Cap at **5 rounds** per loop; `qmd status` `Pending:` is index-wide, so scoped `-c` loops stop cleanly once the round exits without `Session expired`.)_
+
+   If any loop hits the 5-round cap with `needsEmbedding > 0` still pending, surface:
+
+   ```
+   ⚠ Embed retry cap hit (5 rounds, ~150min wall time) for {collection or "index"}. {N} chunks still pending.
+   Inspect /tmp/qmd-embed-{repo}.log for "Failed to embed" lines, then re-run `sdd-index embed` to continue.
+   ```
 
 4a. **Surface multi-round nature in the report**. After the loop completes (foreground) OR is launched (background), include in the report:
 
@@ -340,7 +340,7 @@ Per ADR-0026's embed policy, this operation runs silently with a hardware-aware 
 
 #### Operation: remove
 
-1. Compute the same collection name set as Step 3 (so workspace mode removes all per-module triples for the repo unless `--module` narrows it).
+1. Compute the same collection name set as Step 3 (so workspace mode removes all per-module collection sets, including optional `*-prds` when present, unless `--module` narrows it).
 2. Use `ask_question` (or plain text yes/no) to confirm with the exact collection list and document counts. Removing a collection drops its index entries and embeddings — this is destructive and not undoable without re-indexing.
 3. On confirmation, run `qmd collection remove {name}` for each collection in turn. Report which were removed and which did not exist.
 
@@ -385,21 +385,23 @@ Auto-routed: collections did not exist → ran `add` then started `embed` ({fore
 | {repo}-specs | {abs path to spec dir} | {N} | {yes/no/in-progress} |
 | {repo}-code | {abs path to module root} | {N} | {yes/no/in-progress} |
 | {repo}-issues | `.sdd/issues/` (synced from {tracker}) | {N} | {yes/no/in-progress} |
+| {repo}-prds | {abs path to PRD dir} _(when PRDs exist)_ | {N} | {yes/no/in-progress} |
 
 {Optional one-line note: total unique chunks queued for embedding, and a reminder that qmd auto-excludes node_modules/.git/.cache/vendor/dist/build.}
 
 ### Search Examples
-- ADRs only: `qmd query "{topic from a recent ADR title}" -c {repo}-adrs`
-- Code only: `qmd query "{a function or pattern likely in the codebase}" -c {repo}-code`
-- Issues only: `qmd query "{topic from an open issue}" -c {repo}-issues`
-- Across architecture: `qmd query "..." -c {repo}-adrs -c {repo}-specs`
+- ADRs only: `qmd query $'intent: find architecture decision\nlex: {topic}' --json -c {repo}-adrs`
+- Code only: `qmd query $'intent: find implementation\nlex: {symbol}' --json -c {repo}-code`
+- Issues only: `qmd query $'intent: find open issue\nlex: {topic}' --json -c {repo}-issues`
+- PRDs only _(when PRDs exist)_: `qmd query $'intent: find product requirements\nlex: {topic}' --json -c {repo}-prds`
+- Across architecture: `qmd query $'intent: find governing docs\nlex: {topic}' --json -c {repo}-adrs -c {repo}-specs`
 - Via the qmd MCP server: call its `query` tool with `collections: ["{repo}-adrs"]`
 
 ### Next Steps
 {If embed is in-progress: include "Background embed running — log: /tmp/qmd-embed-{repo}.log. Re-run `sdd-index status` to check progress."}
 {If skipped: include "Run `sdd-index embed` — semantic and hybrid search are disabled until vectors exist."}
 - After adding new ADRs/specs/code, re-run `sdd-index update`
-- Connected Antigravity qmd MCP tools (if configured) see new collections immediately — no restart required; otherwise use the `qmd` CLI directly.
+- `agy-sdd` bundles `mcp_config.json`, which launches `qmd mcp` automatically in Antigravity and sees new collections immediately — no restart required; otherwise use the `qmd` CLI directly.
 - No ADR to file for qmd: it is SDD plugin tooling, not a project dependency, and the plugin already records the decision in ADR-0024 (`docs/adrs/ADR-0024-qmd-as-hard-dependency.md` in the plugin repo)
 ```
 
@@ -415,6 +417,7 @@ Auto-routed: collections did not exist → ran `add` then started `embed` ({fore
 | {repo}-specs | {a} | {m} | {r} |
 | {repo}-code | {a} | {m} | {r} |
 | {repo}-issues | {a} | {m} | {r} |
+| {repo}-prds _(when PRDs exist)_ | {a} | {m} | {r} |
 
 {N} documents need re-embedding to become searchable via vector/hybrid query.
 
@@ -439,6 +442,7 @@ Embedded {N} chunks across {M} collections in {duration} ({rounds} round{s}).
 | {repo}-specs | {N} | {C} |
 | {repo}-code | {N} | {C} |
 | {repo}-issues | {N} | {C} |
+| {repo}-prds _(when PRDs exist)_ | {N} | {C} |
 
 {if retry cap was hit with pending > 0: render the retry-cap warning block from Operation: embed Step 4}
 
@@ -472,6 +476,7 @@ While it runs, BM25 keyword search via `qmd search -c {repo}-{...}` is already a
 | {repo}-specs | {N} | {V} | {timestamp} | {abs path} |
 | {repo}-code | {N} | {V} | {timestamp} | {abs path} |
 | {repo}-issues | {N} | {V} | {timestamp} | `.sdd/issues/` (last sync: {iso-timestamp}) |
+| {repo}-prds _(when PRDs exist)_ | {N} | {V} | {timestamp} | {abs path} |
 
 ### Index Health
 - Index: {path to sqlite} ({size})
@@ -495,6 +500,7 @@ While it runs, BM25 keyword search via `qmd search -c {repo}-{...}` is already a
 | {repo}-specs | removed ({N} documents dropped) |
 | {repo}-issues | removed ({N} documents dropped); `.sdd/issues/` cache preserved (gitignored) |
 | {repo}-code | removed ({N} documents dropped) |
+| {repo}-prds _(when PRDs exist)_ | removed ({N} documents dropped) |
 
 To rebuild the index later, run `sdd-index`.
 ```
@@ -512,6 +518,7 @@ In aggregate mode, render one section per module before the report's shared sect
 | {repo}-api-adrs | ... | ... | ... |
 | {repo}-api-specs | ... | ... | ... |
 | {repo}-api-code | ... | ... | ... |
+| {repo}-api-prds _(when PRDs exist)_ | ... | ... | ... |
 
 ### [worker] Collections
 | Name | Source | Documents | Embedded |
@@ -530,11 +537,11 @@ In aggregate mode, render one section per module before the report's shared sect
 ## Rules
 
 - Run preflight checks (`qmd` installed, git repo, active project memory file `AGENTS.md` / `GEMINI.md` / `CLAUDE.md`) before any side-effecting `qmd` command.
-- Derive repo name from `git rev-parse --show-toplevel` (not cwd) and resolve `{adr-dir}` / `{spec-dir}` via `shared-patterns.md` § "Artifact Path Resolution" (ADR-0015). Never create missing `docs/adrs/` or `docs/openspec/specs/` directories — skip with a warning.
-- Create four collections per repo/module (`-adrs`, `-specs`, `-code`, `-issues`; `{repo}-{module}-{kind}` in workspace mode); skip `-issues` with a warning only when no tracker is configured (ADR-0007, ADR-0025, SPEC-0019). Scope `--module` strictly to that module.
+- Derive `REPO_ROOT` from `dirname "$COMMON_DIR"` when `basename "$COMMON_DIR" = ".git"` (falling back to `git rev-parse --show-toplevel` for submodules and bare-repo worktrees), derive `{repo}` from `basename "$REPO_ROOT"`, and resolve collection source paths from `REPO_ROOT` so indexing from temporary worktrees points at the primary checkout (ADR-0015). Never create missing artifact directories — skip with a warning.
+- Create four collections per repo/module (`-adrs`, `-specs`, `-code`, `-issues`; `{repo}-{module}-{kind}` in workspace mode), plus optional `-prds` only when `PRD-*.md` files exist (ADR-0007, ADR-0025, ADR-0036, SPEC-0019). Skip `-issues` with a warning only when no tracker is configured. Scope `--module` strictly to that module.
 - Sync `.sdd/issues/` via `references/tracker-sync.md` **before** `qmd collection add` (in `add`) and **before** `qmd update` (in `update`).
 - Check `qmd collection list` before creating collections; attach a `qmd context add` summary with explicit trailing slash (`qmd://{collection-name}/`) to every collection; use `--chunk-strategy auto` for embeddings; rely on qmd's built-in excludes (no `--ignore` flag exists).
-- Disclose that `qmd update` and `qmd embed` run index-wide (with concrete other-repo counts before embedding). Use `qmd status` — never sum pre-dedup `qmd collection add` hash counts.
+- On `qmd 2.5+`, run one `qmd embed --chunk-strategy auto -c {collection}` per repo collection (each in its own bounded 5-round retry loop, since `qmd embed` only honors the first `-c`); disclose index-wide scope for `qmd update` and for `qmd embed` on older qmd lacking `-c` (with concrete other-repo counts). Use `qmd status` — never sum pre-dedup `qmd collection add` hash counts.
 - Hardware mode & embed defaults (ADR-0026): cache probe at `~/.cache/sdd-plugin/qmd-hardware.json` keyed by `(qmd --version, command -v qmd)` (treat as untrusted JSON; never inspect `qmd status` for CPU warnings or peek inside `~/.cache/qmd/`). Default cold/CPU runs to **background** without prompting; `--foreground` / `--skip` override.
 - Wrap `qmd embed` in a bounded retry loop (max 5 rounds, re-reading `qmd status`, relaunching when `Pending > 0` and stderr shows `Session expired` or `skipping remaining`; ADR-0031). Report round count when `rounds > 1`, and warn with remediation hint if capped with `Pending > 0`.
 - Status report: distinguish `Pending (never tried)` vs `Failed (prior run)` by parsing the latest embed log for `skipping ([0-9]+) remaining chunks` (mark approximate if >24h old). Never read `~/.cache/qmd/index.sqlite` directly (ADR-0024).
