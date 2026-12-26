@@ -1,4 +1,4 @@
-<!-- Governing: ADR-0024 (qmd as hard dependency), ADR-0026 (Tiered Index Freshness Strategy), SPEC-0019 REQ "qmd-helpers Reference" -->
+<!-- Governing: ADR-0024 (qmd as hard dependency), ADR-0026 (Tiered Index Freshness Strategy), ADR-0036 (Product Requirements Documents), ADR-0038 (Antigravity-Native Port), SPEC-0019 REQ "qmd-helpers Reference" -->
 
 # qmd Helpers Reference
 
@@ -8,26 +8,26 @@ This reference assumes qmd is installed and reachable per ADR-0024 (qmd is a har
 
 ## MCP-vs-CLI Selection
 
-Skills MUST prefer connected qmd MCP tools over the `qmd` CLI when both are available. The MCP path is declarative (no shell invocation cost, structured input/output), and both surfaces talk to the same `~/.cache/qmd/index.sqlite` so swapping is transparent for read operations. Write operations (collection-add, embed, update, context-add) are CLI-only at the time of writing.
+Skills MUST prefer connected qmd MCP tools over the `qmd` CLI when both are available. `agy-sdd` bundles a root `mcp_config.json` that launches `qmd mcp` (via the PATH-resilient `scripts/qmd-mcp.sh` wrapper) in the Antigravity Language Server—outside the terminal sandbox, with warm GGUF models, and accessible inside read-only subagents. Both MCP and CLI surfaces talk to the same `~/.cache/qmd/index.sqlite` so swapping is transparent for read operations. Write operations (collection-add, embed, update, context-add) are CLI-only at the time of writing.
 
 ### MCP detection
 
-Check whether a qmd MCP server is connected in Antigravity (per `references/antigravity-runtime.md` § "Tool Surface"). If qmd MCP tools (e.g., `mcp__plugin_qmd_qmd__status` or equivalent) are present in the session's tool list, use them. Otherwise skip MCP and use the `qmd` CLI directly via `run_command`. The CLI path is always sufficient — MCP is an optimization, not a requirement.
+Check whether a qmd MCP server is connected in Antigravity (per `references/antigravity-runtime.md` § "Tool Surface"). `qmd mcp` exposes four tools: `query`, `get`, `multi_get`, and `status`. When loaded from `agy-sdd`'s bundled `mcp_config.json`, Antigravity namespaces the server as `agy-sdd_qmd` (`mcp_agy-sdd_qmd_query`, `mcp_agy-sdd_qmd_get`, `mcp_agy-sdd_qmd_multi_get`, `mcp_agy-sdd_qmd_status`); a user-configured global `qmd` server uses `mcp_qmd_<tool>`. If those tools are present in the session's tool list, use them. Otherwise skip MCP and use the `qmd` CLI directly via `run_command`. The CLI path is always sufficient — MCP is an optimization, not a requirement.
 
 ### Operation routing
 
 | Operation | MCP tool (preferred when loaded) | CLI fallback |
 |-----------|----------------------------------|--------------|
-| Hybrid query | `mcp__plugin_qmd_qmd__query` | `qmd query --json` |
-| Get document | `mcp__plugin_qmd_qmd__get` | `qmd get --json` |
-| Multi-get by glob/list | `mcp__plugin_qmd_qmd__multi_get` | `qmd multi-get --json` |
-| Index status | `mcp__plugin_qmd_qmd__status` | `qmd status --json` |
+| Hybrid query | `query` (`mcp_agy-sdd_qmd_query` / `mcp_qmd_query`) | `qmd query --format json` |
+| Get document | `get` (`mcp_agy-sdd_qmd_get` / `mcp_qmd_get`) | `qmd get --format json` |
+| Multi-get by glob/list | `multi_get` (`mcp_agy-sdd_qmd_multi_get` / `mcp_qmd_multi_get`) | `qmd multi-get --format json` |
+| Index status | `status` (`mcp_agy-sdd_qmd_status` / `mcp_qmd_status`) | `qmd status` _(CLI outputs text; MCP returns structured JSON)_ |
 | Collection add | _(not exposed as MCP tool)_ | `qmd collection add` |
 | Collection list | _(use `status` and read `collections[]`)_ | `qmd collection list` |
 | Collection remove | _(not exposed)_ | `qmd collection remove` |
 | Context add | _(not exposed)_ | `qmd context add` |
 | Update (re-scan) | _(not exposed)_ | `qmd update` |
-| Embed | _(not exposed)_ | `qmd embed --chunk-strategy auto` |
+| Embed | _(not exposed)_ | `qmd embed --chunk-strategy auto -c <collection>` _(per-collection `-c` in qmd 2.2+; index-wide fallback on older versions)_ |
 
 When the MCP is not loaded but the CLI is present, every read operation falls back transparently. When neither is present, that's an init-time failure (per ADR-0024) — `sdd-init` should have caught it.
 
@@ -38,8 +38,9 @@ The canonical pattern for top-K retrieval. qmd's hybrid search combines BM25 key
 ### Calling via MCP
 
 ```typescript
-// Pseudocode — actual invocation uses the tool's parameter shape
-mcp__plugin_qmd_qmd__query({
+// Pseudocode — invoke the connected qmd MCP `query` tool
+// (e.g. mcp_agy-sdd_qmd_query or mcp_qmd_query)
+query({
   searches: [
     { type: "lex", query: "<exact terms or quoted phrases>" },     // first sub-query gets 2x weight
     { type: "vec", query: "<natural language question>" },
@@ -55,14 +56,16 @@ mcp__plugin_qmd_qmd__query({
 ### Calling via CLI
 
 ```bash
-qmd query $'lex: <terms>\nvec: <question>\nintent: <context>' \
-  --json -n 8 --min-score 0.3 \
+qmd query $'intent: <context>\nlex: <terms>\nvec: <question>' \
+  --format json -n 8 --min-score 0.3 \
   -c "{repo}-adrs" -c "{repo}-specs"
 ```
 
-CLI surface rules (verified against qmd 2.x; the CLI and MCP parameter names differ):
+CLI surface rules (verified against qmd 2.2+; the CLI and MCP parameter names differ):
 
+- **`intent:` MUST appear on line 1 before any typed lines.** qmd 2.2+ enforces `query_document = [ intent_line ] { typed_line }` (`lex:`, `vec:`, or `hyde:`); placing `intent:` after typed lines is rejected by the CLI parser.
 - **The positional query MUST come immediately after `query`, before any flags.** Some qmd versions fail to parse the query when flags precede it.
+- **`--format json` is the canonical JSON output flag** (`--json` is a legacy alias). Progress banners print to stderr while JSON prints to stdout.
 - **Flags are kebab-case on the CLI**: `--min-score`, not `--minScore`. `minScore`/`limit` are the MCP tool's parameter names only — never pass them as CLI flags.
 - **The result cap is `-n {K}`** (`--limit` is accepted by some versions but not all; `-n` is the documented flag). `--all` returns every match and pairs with `--min-score`.
 - On any usage error, check `qmd query --help` for the installed version's flag surface rather than retrying permutations.
@@ -102,13 +105,15 @@ If `qmd ls` is unavailable or errors, fall back to direct file enumeration over 
 
 ## This-Repo Collection Identification
 
-Many skills need to filter qmd's global collection list down to "collections belonging to this repo". The plugin's per-repo naming convention (per ADR-0024 / SPEC-0019) is `{slug}-{kind}` where `kind` is one of `adrs`, `specs`, `code`, `issues` — or `{slug}-{module}-{kind}` in workspace mode.
+Many skills need to filter qmd's global collection list down to "collections belonging to this repo". The plugin's per-repo naming convention (per ADR-0024 / ADR-0036 / SPEC-0019) is `{slug}-{kind}` where `kind` is one of `adrs`, `specs`, `code`, `issues`, `prds` (with `prds` created only when the repo has PRDs) — or `{slug}-{module}-{kind}` in workspace mode.
 
 ### Compute the slug
 
 ```bash
-SLUG=$(git rev-parse --show-toplevel | xargs basename | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g')
+SLUG=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)" | xargs basename | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g')
 ```
+
+`--git-common-dir` always resolves to the primary repository's `.git` directory, so main checkouts, Antigravity workspace worktrees (`~/.gemini/antigravity/worktrees/<repo>/<worktree>`), and `.sdd/worktrees/*` all compute the identical `{slug}` (unlike `--show-toplevel`, which returns the linked worktree's directory name).
 
 ### Match collections by exact prefix
 
@@ -118,7 +123,8 @@ A collection belongs to this repo if and only if its name matches one of these e
 - `{slug}-specs`
 - `{slug}-code`
 - `{slug}-issues`
-- `{slug}-{module}-{adrs|specs|code|issues}` (workspace mode)
+- `{slug}-prds` (optional — present only when the repo has PRDs)
+- `{slug}-{module}-{adrs|specs|code|issues|prds}` (workspace mode)
 
 **Use exact prefix match, NOT substring match.** A substring match on `{slug}` would spuriously claim sibling-repo collections — a slug like `myrepo` would match both `myrepo-adrs` (correct) and `not-myrepo-adrs` (wrong; that's a sibling repo).
 
@@ -129,8 +135,8 @@ matches_this_repo() {
   local name=$1
   local slug=$2
   case "$name" in
-    "${slug}-adrs"|"${slug}-specs"|"${slug}-code"|"${slug}-issues") return 0 ;;
-    "${slug}-"*-adrs|"${slug}-"*-specs|"${slug}-"*-code|"${slug}-"*-issues) return 0 ;;
+    "${slug}-adrs"|"${slug}-specs"|"${slug}-code"|"${slug}-issues"|"${slug}-prds") return 0 ;;
+    "${slug}-"*-adrs|"${slug}-"*-specs|"${slug}-"*-code|"${slug}-"*-issues|"${slug}-"*-prds) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -145,7 +151,7 @@ When you have an unknown collection name and need to identify which repo it belo
 ```bash
 strip_kind_suffix() {
   local name=$1
-  echo "$name" | sed -E 's/-(adrs|specs|code|issues)$//'
+  echo "$name" | sed -E 's/-(adrs|specs|code|issues|prds)$//'
 }
 ```
 
@@ -168,11 +174,11 @@ If a CLI call returns "qmd: command not found" or fails to spawn, the install wa
 
 ### No collections for this repo
 
-If `mcp__plugin_qmd_qmd__status` returns no collections matching the **This-Repo Collection Identification** patterns above, this repo isn't indexed. Surface: "No qmd collections found for {repo}. Run `sdd-index` first." Stop the skill — do not fall back to "scan everything" behavior (per ADR-0024, fallback paths were eliminated in v5).
+If the connected qmd MCP `status` tool (or CLI `qmd status`) returns no collections matching the **This-Repo Collection Identification** patterns above, this repo isn't indexed. Surface: "No qmd collections found for {repo}. Run `sdd-index` first." Stop the skill — do not fall back to "scan everything" behavior (per ADR-0024, fallback paths were eliminated in v5).
 
 ### Partial embedding
 
-If `mcp__plugin_qmd_qmd__status` returns collections matching this repo but `needsEmbedding > 0`, the index is partially complete. Vector and hybrid search return BM25-only results for unembedded chunks (qmd handles this gracefully). Continue, but surface a one-line note: "{N} chunks unembedded for this repo — vector/hybrid search degraded until `sdd-index embed` runs."
+If the connected qmd MCP `status` tool (or CLI `qmd status`) returns collections matching this repo but `needsEmbedding > 0`, the index is partially complete. Vector and hybrid search return BM25-only results for unembedded chunks (qmd handles this gracefully). Continue, but surface a one-line note: "{N} chunks unembedded for this repo — vector/hybrid search degraded until `sdd-index embed` runs."
 
 ### Empty result set
 
@@ -206,6 +212,7 @@ Not currently exposed. Use the CLI for now. When the MCP gains an `update` tool,
 |---------|-------------|
 | New ADR file written | `sdd-adr` |
 | New or changed spec.md / design.md | `sdd-spec` |
+| New or updated PRD | `sdd-prd` — `{repo}-prds` |
 | Status field flipped | `sdd-status` (the collection containing the artifact whose status changed) |
 | Code merged via PR | `sdd-work` (after merge) and `sdd-review` (after merge) — `{repo}-code` |
 | Tracker issue mutated | `sdd-plan`, `sdd-enrich`, `sdd-organize`, `sdd-review` — `{repo}-issues` |

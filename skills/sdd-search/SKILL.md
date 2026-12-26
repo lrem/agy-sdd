@@ -41,25 +41,25 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
    Compute the slug per `{plugin-root}/references/qmd-helpers.md` § "This-Repo Collection Identification" using `run_command`:
 
    ```bash
-   SLUG=$(git rev-parse --show-toplevel | xargs basename | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g')
+   SLUG=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)" | xargs basename | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g')
    ```
 
-   - **Standard mode** (no `--module`): target collections `{slug}-adrs`, `{slug}-specs`, `{slug}-code`
-   - **Workspace mode** (`--module <name>` provided): target collections `{slug}-{module}-adrs`, `{slug}-{module}-specs`, `{slug}-{module}-code`
+   - **Standard mode** (no `--module`): target collections `{slug}-adrs`, `{slug}-specs`, `{slug}-code`, plus optional `{slug}-prds` (when present)
+   - **Workspace mode** (`--module <name>` provided): target collections `{slug}-{module}-adrs`, `{slug}-{module}-specs`, `{slug}-{module}-code`, plus optional `{slug}-{module}-prds` (when present)
 
 3. **Validate qmd collections exist**:
 
-   Use connected Antigravity `qmd` MCP status tools if available, or `qmd status --json` via `run_command` as CLI fallback per `{plugin-root}/references/qmd-helpers.md` § "MCP-vs-CLI Selection", to list available collections. Apply exact-prefix match from `{plugin-root}/references/qmd-helpers.md` § "This-Repo Collection Identification".
+   Use the connected Antigravity `qmd` MCP `status` tool if available, or `qmd status` via `run_command` as CLI fallback per `{plugin-root}/references/qmd-helpers.md` § "MCP-vs-CLI Selection", to list available collections. Apply exact-prefix match from `{plugin-root}/references/qmd-helpers.md` § "This-Repo Collection Identification".
 
-   If none of the three target collections exist, stop with: "No qmd collections found for {repo}. Run `sdd-index` first."
+   If none of the target collections (`-adrs`, `-specs`, `-code`, or optional `-prds`) exist, stop with: "No qmd collections found for {repo}. Run `sdd-index` first."
 
-   Note which collections are missing (e.g., only `-adrs` and `-specs` but not `-code`) — search only what exists.
+   Note which collections are missing (e.g., only `-adrs` and `-specs` but not `-code`, or whether the optional `-prds` collection exists) — search only what exists.
 
 4. **Run qmd hybrid retrieval**:
 
-   <!-- Governing: ADR-0024 (qmd as hard dependency), SPEC-0034 REQ "Hybrid Retrieval Across All Collections" -->
+   <!-- Governing: ADR-0024 (qmd as hard dependency), ADR-0036 (Product Requirements Documents), SPEC-0034 REQ "Hybrid Retrieval Across All Collections" -->
 
-   Issue three separate `qmd` queries — one per collection type — so that ADR, spec, and code results are already partitioned when building output sections. Prefer connected Antigravity `qmd` MCP query tools if loaded; otherwise invoke `qmd query --json` via `run_command`.
+   Issue separate `qmd` queries — one per collection type (`-adrs`, `-specs`, `-code`, plus an optional 4th query for `-prds` when it exists) — so that results are already partitioned when building output sections. Prefer connected Antigravity `qmd` MCP `query` tools if loaded; otherwise invoke `qmd query $'intent: ...\nlex: ...\nvec: ...' --format json` via `run_command` (`intent:` MUST appear on line 1 per `{plugin-root}/references/qmd-helpers.md` § "Calling via CLI").
 
    **ADR query** (if `{slug}-adrs` or `{slug}-{module}-adrs` collection exists):
    ```
@@ -97,9 +97,21 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
    minScore: 0.3
    ```
 
-   Filter each result set: keep only items with `score >= 0.3`. Collect the three partitioned result sets.
+   **PRD query** (optional — only if `{slug}-prds` or `{slug}-{module}-prds` collection exists):
+   ```
+   searches: [
+     { type: "lex", query: "<query verbatim>" },
+     { type: "vec", query: "Product requirements and goals for <query>" }
+   ],
+   intent: "sdd-search — find PRDs relevant to: <query>",
+   collections: ["{slug}-prds"],    // or {slug}-{module}-prds
+   limit: 8,
+   minScore: 0.3
+   ```
 
-   **No-matches path**: If all three queries return zero results above `minScore`, output the following and stop — do NOT proceed to `cgg`:
+   Filter each result set: keep only items with `score >= 0.3`. Collect the partitioned result sets (3 sets when `-prds` is absent, 4 when `-prds` exists).
+
+   **No-matches path**: If all queried collections return zero results above `minScore`, output the following and stop — do NOT proceed to `cgg`:
 
    ```
    No relevant ADRs, specs, or code found for '{query}'. Try a broader search term.
@@ -180,6 +192,7 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
    ## Search Results: {query}
 
    Found {A} ADRs, {S} specs, {C} code snippets for "{query}".
+   {When {slug}-prds exists, instead write: Found {A} ADRs, {S} specs, {C} code snippets, {P} PRDs for "{query}".}
 
    ### 1. Matching ADRs
 
@@ -207,6 +220,16 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
 
    {If no code matches:}
    No relevant code found.
+
+   {Only when {slug}-prds (or {slug}-{module}-prds) exists — omit otherwise for backward compatibility:}
+   ### Matching PRDs
+
+   {For each PRD result, sorted by score descending:}
+   - **{PRD-ID}: {title}** (score: {score:.2f})
+     {1-2 sentence relevance note derived from the result snippet and context}
+
+   {If no PRD matches:}
+   No matching PRDs found.
 
    ### 4. Call Graphs
 
@@ -242,6 +265,8 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
    | ADRs      | {A}     |
    | Specs     | {S}     |
    | Code      | {C}     |
+   {Include only when -prds collection exists:}
+   | PRDs      | {P}     |
    | Call graph nodes | {N or "unavailable"} |
 
    {If cgg succeeded:} Refine the call graph with: `cgg {target-path} --filter "{filter}"`
@@ -250,7 +275,7 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
 
    **JSON output** (`--output json`):
 
-   Emit a single JSON object:
+   Emit a single JSON object (include `"prd_matches"` only when `{slug}-prds` or `{slug}-{module}-prds` exists; omit it when absent for backward compatibility):
 
    ```json
    {
@@ -290,6 +315,19 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
    }
    ```
 
+   When the `-prds` collection exists, add `"prd_matches"` with the same shape as `adr_matches` / `spec_matches`:
+   ```json
+   "prd_matches": [
+     {
+       "id": "PRD-XXXX",
+       "title": "<title>",
+       "path": "<path>",
+       "score": 0.80,
+       "snippet": "<snippet text>"
+     }
+   ]
+   ```
+
    For the `call_graphs` array:
    - When `cgg` succeeds: `mermaid` contains the normalized Mermaid string, `error` is `null`
    - When `cgg` is unavailable/fails/times out: `mermaid` is `null`, `error` contains the user-facing message
@@ -299,7 +337,7 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
 
 - This skill is READ-ONLY — it MUST NOT create, modify, or delete any files
 - MUST check `qmd` availability and collections before querying; stop with a clear message pointing to `sdd-index` if none found for this repo
-- MUST issue three separate `qmd` queries (ADRs, specs, code) so result sets are cleanly partitioned by collection type
+- MUST issue three separate `qmd` queries (ADRs, specs, code) plus an optional 4th PRD query when `{slug}-prds` (or `{slug}-{module}-prds`) exists so result sets are cleanly partitioned by collection type
 - MUST use `limit: 8` and `minScore: 0.3` for all `qmd` queries per SPEC-0034
 - MUST gracefully degrade when `cgg` is unavailable or fails — return `qmd` sections 1–3 with a one-line notice in section 4, never fail the skill (Governing: ADR-0033, SPEC-0034 REQ "Graceful Degradation")
 - When `cgg` succeeds, MUST normalize Mermaid output per `{plugin-root}/references/cgg-integration.md` § "Mermaid Output Normalization" before embedding
@@ -307,10 +345,10 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
 - When `--unfiltered` is set, MUST skip filter derivation AND emit the large-graph warning before invoking `cgg`
 - When `--module <name>` is set, MUST scope all `qmd` collections to `{slug}-{module}-{kind}` AND scope `cgg` to the module source directory
 - ADR and spec entries in markdown output MUST include the ID, title, score, and a 1–2 sentence relevance note
-- JSON output MUST match the schema in step 7 exactly — no extra top-level keys
-- No-matches path (zero results above `minScore` across all three collections) MUST output the exact message: `No relevant ADRs, specs, or code found for '{query}'. Try a broader search term.` — and stop before invoking `cgg`
+- JSON output MUST match the schema in step 7 exactly — no extra top-level keys (include `prd_matches` only when the `-prds` collection exists; omit when absent for backward compatibility)
+- No-matches path (zero results above `minScore` across all queried collections) MUST output the exact message: `No relevant ADRs, specs, or code found for '{query}'. Try a broader search term.` — and stop before invoking `cgg`
 - The help/no-args output MUST include a usage line, at least two examples, and a brief explanation
 - Use `##` for the top-level heading and `###` for sections within the report
 - Do NOT invoke `cgg` if the no-matches path is taken
-- MUST prefer connected Antigravity `qmd` MCP query tools when available; fall back to the `qmd` CLI (`qmd query --json` via `run_command`) when no `qmd` MCP server is loaded (per `{plugin-root}/references/qmd-helpers.md` § "MCP-vs-CLI Selection")
+- MUST prefer connected Antigravity `qmd` MCP `query` tools when available; fall back to the `qmd` CLI (`qmd query $'intent: ...\nlex: ...\nvec: ...' --format json` via `run_command`, with `intent:` on line 1) when no `qmd` MCP server is loaded (per `{plugin-root}/references/qmd-helpers.md` § "MCP-vs-CLI Selection")
 - All `cgg` invocation patterns, error messages, filter derivation, timeout handling, and graceful degradation MUST follow `{plugin-root}/references/cgg-integration.md` verbatim — do not inline custom variants

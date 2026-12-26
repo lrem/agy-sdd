@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "qmd": {
+      "command": "bash",
+      "args": ["${PLUGIN_ROOT}/scripts/qmd-mcp.sh"]
+    }
+  }
+}
