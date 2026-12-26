@@ -167,6 +167,8 @@ Instead, detect available CLIs with `command -v git gh glab tea qmd python3` via
 | `qmd` | Required semantic indexing and search across ADRs, specs, PRDs, issues, and code |
 | `python3` | Running `skills/sdd-graph/lib/graph.py` |
 
+**Optional Antigravity sandbox tip (informational only — never blocking):** Users may optionally whitelist `~/.config/qmd`, `~/.cache/qmd`, and `~/.gnupg` in Antigravity sandbox settings so `qmd` and GPG-signed `git commit` calls succeed without sandbox retry round-trips. This note is strictly informational — `sdd-init` MUST NOT fail if these paths are absent or restricted, and MUST NOT modify any file outside the project memory file (and `.gitignore` per Step 3.5).
+
 See `{plugin-root}/references/antigravity-runtime.md` § "Approvals and Commands".
 
 ### Step 3.5: `.sdd/` Gitignore Enforcement
@@ -227,6 +229,9 @@ Output a component-level status table showing what was done, plus the recommende
 ### Recommended Commands to Approve in Antigravity:
 - `git`, `{detected tracker CLI}`, `qmd`, `python3`
 
+### Optional Sandbox Tip (non-blocking):
+- Consider whitelisting `~/.config/qmd`, `~/.cache/qmd`, and `~/.gnupg` in Antigravity sandbox settings so `qmd` and GPG-signed `git commit` calls avoid sandbox retry round-trips.
+
 ### Next steps:
 - Prime a session with context: `sdd-prime [topic]`
 - Review your architecture: `sdd-check`
@@ -267,6 +272,9 @@ Created AGENTS.md with architecture context.
 
 ### Recommended Commands to Approve in Antigravity:
 - `git`, `{detected tracker CLI}`, `qmd`, `python3`
+
+### Optional Sandbox Tip (non-blocking):
+- Consider whitelisting `~/.config/qmd`, `~/.cache/qmd`, and `~/.gnupg` in Antigravity sandbox settings so `qmd` and GPG-signed `git commit` calls avoid sandbox retry round-trips.
 
 ### Next steps:
 - Create your first ADR: `sdd-adr [description]`

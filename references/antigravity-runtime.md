@@ -11,10 +11,10 @@
 | Read a file | `read_file` | Supports line ranges (`StartLine`, `EndLine`) |
 | Create or overwrite a file | `write_file` | Creates parent directories automatically |
 | Edit an existing file | `edit_file` | Exact `Target`/`Replacement` or batched `Edits` |
-| Run shell commands, search, git, tracker CLIs | `run_command` | Use `rg`, `grep`, `find`, `git`, `gh`, `glab`, `tea`, `qmd` |
+| Run shell commands, search, git, tracker CLIs | `run_command` | Prefer `git grep` / `grep` (use `rg` only after checking `command -v rg`), plus `find`, `git`, `gh`, `glab`, `tea`, `qmd` |
 | Structured multi-choice user decision | `ask_question` | Plain text for simple yes/no; in non-interactive/loop runs, take the documented default |
 | Web search / external docs lookup | `search_web` | Or `curl -sL {url}` via `run_command` when explicitly fetching a URL |
-| Spawn parallel or isolated subagents | `invoke_subagent` | `Workspace: "share"` or `"branch"` for editing workers; `"inherit"` for read-only reviewers; manage via `manage_subagents` |
+| Spawn parallel or isolated subagents | `invoke_subagent` | `Workspace: "share"` or `"branch"` for editing workers; `"inherit"` for read-only reviewers; select `Model` tier (`"flash"` vs `"inherit"`, optional `"pro"` escalation); manage via `manage_subagents` |
 | Inter-agent messaging | `send_message` | Message sibling/child subagents by `conversationId` |
 | Structured multi-item orchestration | `run_workflow` | Python fan-out/pipeline script when coordinating batches of independent issues or PRs |
 | Progress checklist & live status | `update_steps`, `update_focus` | Maintain ordered checklists and current phase status |
@@ -58,6 +58,14 @@ Skills that orchestrate parallel work (`sdd-work`, `sdd-review`, and `--review`/
 1. **Never pull a full PR diff into the main session by default.** Start with `gh pr diff {N} --name-only` (or tracker equivalent), then inspect targeted per-file excerpts relevant to acceptance criteria.
 2. **Delegate read-heavy verification to a subagent.** Have the subagent return only a structured verdict plus a compact summary rather than raw diffs.
 3. **Summarize, then move on.** Carry forward verdicts and short summaries rather than re-quoting large logs or search dumps in later turns.
+
+### Subagent Model Selection
+
+Pass `Model` explicitly to `invoke_subagent` so lightweight tasks do not incur execution-model latency or retry stalls:
+
+- **`Model: "flash"`**: Mechanical read-only tasks (conflict-marker scans, reference checks, trigger/assertion eval runners, standard read-only PR reviews) and isolated `size/S` tasks.
+- **`Model: "inherit"`**: `size/M`–`size/L` editing workers and contested architectural reviews requiring full execution-model reasoning.
+- **`Model: "pro"`** (optional escalation): Complex multi-subsystem design, cross-cutting architectural trade-offs, or ambiguous `size/XL` investigations.
 
 ## Approvals and Commands
 

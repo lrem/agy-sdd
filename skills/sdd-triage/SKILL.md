@@ -19,10 +19,10 @@ Every open issue carries **exactly one** `size/*` label. It answers one question
 
 | Label | Default anchor model | What lands here |
 |---|---|---|
-| `size/S` | an older Haiku | Mechanical and localized. Docs, config, a rename, a dependency bump, a one-line fix whose location the issue already names. No design judgment, no cross-file reasoning. |
-| `size/M` | Opus 4.6 Max | One subsystem, a handful of files. The design is already decided in the issue or an existing spec; the work is implementing and testing it. Bug fixes needing real diagnosis but in a bounded area. |
-| `size/L` | Sonnet 5 | Spans subsystems, or introduces a new component inside an established architecture. Design choices within stated constraints, schema/state migrations, concurrency or protocol work, substantial test surface. |
-| `size/XL` | Opus 5 / Fable 5 | Epics. Cross-repo or cross-service work. New architecture, protocol, or security model. Anything that needs an ADR or spec written first. Anything whose problem statement is still ambiguous and needs investigation before implementation. |
+| `size/S` | `flash / flash_lite` | Mechanical and localized. Docs, config, a rename, a dependency bump, a one-line fix whose location the issue already names. No design judgment, no cross-file reasoning. |
+| `size/M` | `inherit` (default execution model) | One subsystem, a handful of files. The design is already decided in the issue or an existing spec; the work is implementing and testing it. Bug fixes needing real diagnosis but in a bounded area. |
+| `size/L` | `inherit / pro` (execution with planning guidance) | Spans subsystems, or introduces a new component inside an established architecture. Design choices within stated constraints, schema/state migrations, concurrency or protocol work, substantial test surface. |
+| `size/XL` | `pro` (planning / architecture tier) | Epics. Cross-repo or cross-service work. New architecture, protocol, or security model. Anything that needs an ADR or spec written first. Anything whose problem statement is still ambiguous and needs investigation before implementation. |
 
 The anchors are a default. A project MAY replace them — models move faster than backlogs — via `#### Sizing` in its SDD configuration (see § "Configuration"). The bucket descriptions in the third column are the stable part; the anchor is a calibration point for them.
 
@@ -35,7 +35,7 @@ The anchors are a default. A project MAY replace them — models move faster tha
 
 ### One scale only
 
-Do not run `size/*` alongside a second capability or effort scale — `model/haiku`, `sonnet-ready`, t-shirt sizes, story points in labels, and friends. Two scales that disagree are worse than no scale, because nobody knows which one is current. When you meet a second scale, fold it into `size/*` and remove the old labels (on a project that has not asked to keep them, ask first via `ask_question`).
+Do not run `size/*` alongside a second capability or effort scale — `model/flash`, `pro-ready`, t-shirt sizes, story points in labels, and friends. Two scales that disagree are worse than no scale, because nobody knows which one is current. When you meet a second scale, fold it into `size/*` and remove the old labels (on a project that has not asked to keep them, ask first via `ask_question`).
 
 ## Verdicts — is it still real?
 
@@ -83,10 +83,10 @@ Read the `### SDD Configuration` section from the active project memory file (`A
 ```markdown
 #### Sizing
 - **Enabled**: true
-- **S**: an older Haiku
-- **M**: Opus 4.6 Max
-- **L**: Sonnet 5
-- **XL**: Opus 5 / Fable 5
+- **S**: flash / flash_lite
+- **M**: inherit
+- **L**: inherit / pro
+- **XL**: pro
 ```
 
 - `Enabled: false` turns off size labelling here and in `sdd-plan`, `sdd-organize`, and `sdd-enrich`. Verdicts still run.
