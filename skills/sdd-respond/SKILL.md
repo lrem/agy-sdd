@@ -51,7 +51,7 @@ This is the standalone counterpart to `sdd-review`. Where `sdd-review` is **revi
      - **Gitea**: `tea api --login {login} repos/{owner}/{repo}/pulls/{number}`.
      - **GitLab**: `glab mr view {number} -R {owner}/{repo} --output json` (`source_branch`, `target_branch`, `description`, `state`, `diff_refs`).
    - **Review threads and line comments** — the substance of the feedback:
-     - **GitHub**: `gh api repos/{owner}/{repo}/pulls/{number}/comments` (review comments, with `path`, `line`, `body`, `in_reply_to_id`) and `gh api repos/{owner}/{repo}/pulls/{number}/reviews` (review summaries with `state` = `APPROVED` / `CHANGES_REQUESTED` / `COMMENTED`).
+     - **GitHub**: `gh api repos/{owner}/{repo}/pulls/{number}/comments` (review comments, with `path`, `line`, `body`, `in_reply_to_id`) and `gh api repos/{owner}/{repo}/pulls/{number}/reviews` (review summaries with `state` = `APPROVED` / `CHANGES_REQUESTED` / `COMMENTED`). For `COMMENTED` reviews (including same-author / bot PRs), parse standardized headers `## SDD Review Verdict: APPROVE` and `## SDD Review Verdict: REQUEST_CHANGES` equivalently to native `APPROVED` and `CHANGES_REQUESTED` states.
      - **Gitea**: `tea pulls review-comments --login {login} --repo {owner}/{repo} {number}` and `tea api --login {login} repos/{owner}/{repo}/pulls/{number}/reviews`.
      - **GitLab**: `glab mr note list {number} -R {owner}/{repo} --state unresolved --output json` — one entry per discussion, with its `id` (needed to reply and resolve) and `notes[]` carrying `body`, `position.new_path` and `position.new_line` for line comments. Drop `--state unresolved` to see resolved threads too.
    - **Top-level PR comments**:
@@ -73,7 +73,7 @@ This is the standalone counterpart to `sdd-review`. Where `sdd-review` is **revi
    - **reject** — a requested change you should NOT make (conflicts with a spec/ADR, or is technically wrong); the reply explains why, citing the governing artifact.
    - **defer** — legitimate but out of scope for this PR; capture it as a tracked follow-up issue (Step 9) and link it in the reply.
 
-   Resolved/outdated threads and already-addressed comments are skipped. Approving reviews with no change requests need no response.
+   Resolved/outdated threads and already-addressed comments are skipped. Native `APPROVED` reviews and `COMMENTED` reviews carrying `## SDD Review Verdict: APPROVE` (with no open change requests) need no response; `COMMENTED` reviews carrying `## SDD Review Verdict: REQUEST_CHANGES` are treated identically to native `CHANGES_REQUESTED` (most recent verdict per reviewer wins).
 
    Where `{constitution}` carries a rule that answers a feedback item, classify the item on the rule's decision and record the citation for the reply (step 9) and, when code changed, for the PR body. A feedback item that asks for something listed under the constitution's `## Always ask the owner` is classified **reply** and put to the owner rather than answered from the file. A rule never overrides a spec, an ADR, or a reviewer's explicit instruction: those outrank it, and the rule is not applied (Governing: ADR-0037).
 
@@ -154,3 +154,4 @@ This is the standalone counterpart to `sdd-review`. Where `sdd-review` is **revi
 - **One round, not a loop.** Like the responder in `sdd-review` (ADR-0010's bounded-iteration invariant), this skill performs a single, complete response pass over the feedback that exists now. If new feedback arrives after you push, re-invoke `sdd-respond` (or schedule follow-up checks with `schedule` / `sdd-review --loop --pr {number}`).
 - **Never auto-merge.** Responding to feedback is not approving it. Merging is the reviewer's call (`sdd-review`) or the user's.
 - **Stay in scope.** Address the feedback; resist unrelated refactors. Out-of-scope but valid suggestions become **defer** items with a proposed follow-up issue.
+- **Structured comment verdicts.** Treat `COMMENTED` GitHub reviews carrying `## SDD Review Verdict: APPROVE` or `## SDD Review Verdict: REQUEST_CHANGES` equivalently to native `APPROVED` / `CHANGES_REQUESTED` review states (used by `sdd-review` on same-author / bot PRs).

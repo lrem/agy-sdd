@@ -65,8 +65,9 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
    3. **If ANY conflict markers are found:**
       - Collect all offending file paths and line numbers.
-      - Submit a `REQUEST_CHANGES` review immediately:
-        - **GitHub**: `gh api repos/{owner}/{repo}/pulls/{number}/reviews -f event=REQUEST_CHANGES -f body="..."` with the rejection message below.
+      - Submit a `REQUEST_CHANGES` review immediately (on GitHub, resolve viewer identity once per run via `gh api user --jq .login` — `HTTP 403` indicates a GitHub App installation token — and fetch `pr.author` via `gh pr view {number} --json author`; treat the PR as **same-author / bot-authored** when `viewer == pr.author.login` OR (`gh api user` returned `HTTP 403` AND (`pr.author.is_bot == true` or `pr.author.login` matches `app/*` / `*[bot]`)), submitting `event=COMMENT` **directly** with `## SDD Review Verdict: REQUEST_CHANGES` as line 1 to avoid HTTP 422; never try `event=REQUEST_CHANGES` first on same-author / bot PRs):
+        - **GitHub (other author)**: `gh api repos/{owner}/{repo}/pulls/{number}/reviews -f event=REQUEST_CHANGES -f body="..."` with the rejection message below.
+        - **GitHub (same author / bot)**: `gh api repos/{owner}/{repo}/pulls/{number}/reviews -f event=COMMENT -f body="..."` with `## SDD Review Verdict: REQUEST_CHANGES` followed by the rejection message below.
         - **Gitea**: `tea pulls reject --login {login} --repo {owner}/{repo} {number} "..."`, or `tea api -X POST .../pulls/{number}/reviews` with `{"event":"REQUEST_CHANGES","body":"..."}`.
         - **GitLab**: post the rejection message below as a resolvable thread with `glab mr note create {number} -R {owner}/{repo} -m "..."`, and `glab mr revoke {number}` if this reviewer approved earlier (GitLab has no request-changes verdict; see `{plugin-root}/references/tracker-gitlab.md`).
       - Rejection message:
@@ -145,9 +146,9 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
    **Adaptive pair count**: If the number of PRs is less than the configured pair count, reduce to `min(PR count, configured pairs)` to avoid idle subagents. If only 1 PR, use 1 pair.
 
-   Use `invoke_subagent` (and `send_message` to coordinate handoffs between reviewer and responder by `conversationId`), or `run_workflow` when orchestrating a large batch of independent PRs:
-   - N **reviewer** subagents (`Workspace: "inherit"` — read-only diff inspection and review submission) — one per pair
-   - N **responder** subagents (`Workspace: "share"` or `"branch"`, or operating in `.sdd/worktrees/{branch-name}`) — one per pair
+   Use `invoke_subagent` (and `send_message` to coordinate handoffs between reviewer and responder by `conversationId`), or `run_workflow` when orchestrating a large batch of independent PRs. Select `Model` per `{plugin-root}/references/antigravity-runtime.md` § "Subagent Model Selection":
+   - N **reviewer** subagents (`Workspace: "inherit"` — read-only diff inspection and review submission) — default `Model: "flash"` for Stage 1 conflict-marker checks and `size/S`–`size/M` PRs; `Model: "inherit"` for `size/L+` or contested architectural findings
+   - N **responder** subagents (`Workspace: "share"` or `"branch"`, or operating in `.sdd/worktrees/{branch-name}`) — `Model: "inherit"` for code fixes
    - Do **not** invoke `swarm` unless the user explicitly requested `/swarm`.
    - Manage lifecycle and status with `manage_subagents` (`list` / `kill`). Track pair progress in the lead session with `update_steps` / `update_focus`.
 
@@ -196,10 +197,10 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
        A blocking owner-rule finding is submitted as `REQUEST_CHANGES` with the rule number, the decision text quoted, and the file/line evidence, like any other blocking finding; it is not a comment on the side.
    5. Submit a review via the tracker's review API:
-      - **GitHub**: `gh api repos/{owner}/{repo}/pulls/{number}/reviews` — submit review with event `APPROVE`, `COMMENT`, or `REQUEST_CHANGES`, including line-level comments where applicable.
+      - **GitHub**: Compare the cached viewer identity (`gh api user --jq .login`, fetched once per run; `HTTP 403` indicates a GitHub App installation token) against `pr.author` (`gh pr view {number} --json author`) **before** submitting. When `viewer == pr.author.login` OR (`gh api user` returned `HTTP 403` AND (`pr.author.is_bot == true` or `pr.author.login` matches `app/*` / `*[bot]`)), submit `event=COMMENT` **directly** with a standardized first-line verdict header (`## SDD Review Verdict: APPROVE` or `## SDD Review Verdict: REQUEST_CHANGES`) — never call `event=APPROVE` or `event=REQUEST_CHANGES` first (avoids HTTP 422). Otherwise submit native `APPROVE`, `COMMENT`, or `REQUEST_CHANGES` via `gh api repos/{owner}/{repo}/pulls/{number}/reviews` (line-level comments where applicable; same header optional for consistency).
       - **Gitea**: `tea api --login {login} -X POST repos/{owner}/{repo}/pulls/{number}/reviews -d @-` with `{"event":"APPROVED"|"COMMENT"|"REQUEST_CHANGES","body":"...","comments":[...]}` on stdin; re-read `.../reviews` to confirm it posted.
       - **GitLab**: line comments with `glab mr note create {number} -R {owner}/{repo} --file {path} --line {n} -m "..."`, a summary thread with `glab mr note create {number} -m "..."`, then `glab mr approve {number}` for `APPROVE`, or for `REQUEST_CHANGES` leave the findings as unresolved threads (and `glab mr revoke {number}` any earlier approval). Re-read `glab mr note list {number} --output json` to confirm they posted (see `{plugin-root}/references/tracker-gitlab.md`).
-   6. If the PR is clean (no issues found), submit `APPROVE` and skip the response round for that PR.
+   6. If the PR is clean (no issues found), submit `APPROVE` (or `event=COMMENT` with `## SDD Review Verdict: APPROVE` when same-author / bot per Step 9.5) and skip the response round for that PR.
    7. Report outcome to lead via `send_message`.
 
    **Review quality rules:**
@@ -226,10 +227,11 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
     1. Fetch the updated PR diff.
     2. **Re-check CI status**: Verify all status checks are green after the responder's push. If checks are failing, report as blocked (do not approve or merge).
-    3. If all issues are addressed and CI is green, submit `APPROVE`.
-    4. If unresolved issues remain or CI is failing, leave a summary comment listing what remains and report to the lead that the PR requires human follow-up.
+    3. If all issues are addressed and CI is green, submit `APPROVE` (using the same viewer-vs-author / bot pre-check as Step 9.5 — `event=COMMENT` directly with `## SDD Review Verdict: APPROVE` on same-author / bot PRs, never calling `APPROVE` first).
+    4. If unresolved issues remain or CI is failing, leave a summary comment listing what remains (include `## SDD Review Verdict: REQUEST_CHANGES` on same-author PRs) and report to the lead that the PR requires human follow-up.
     5. If approved and `--no-merge` is NOT set:
-       - Merge the PR using the configured strategy (default: squash).
+       - **GitHub pre-check**: Before calling `gh pr merge`, inspect `gh pr view {number} --json mergeStateStatus,mergeable`. If `mergeStateStatus == "BLOCKED"` (e.g., branch protection requires non-author approval or external checks), **skip** `gh pr merge` cleanly and report `"Approved — ready for human merge (branch protection: BLOCKED)"`.
+       - Otherwise merge the PR using the configured strategy (default: squash).
        - **GitHub**: `gh pr merge {number} --squash` (or `--merge` / `--rebase` per config).
        - **Gitea**: `tea pulls merge --login {login} --repo {owner}/{repo} --style squash {number}` (or `merge` / `rebase`), then confirm `.merged` from `tea api .../pulls/{number}`.
        - **GitLab**: `glab mr merge {number} -R {owner}/{repo} --yes --auto-merge=false --squash` (or `--rebase`, or neither for a merge commit, per config), with `--sha {reviewed-head-sha}`; then confirm `.state == "merged"` from `glab mr view {number} --output json`. `--auto-merge` defaults to on and would only *schedule* the merge (see `{plugin-root}/references/tracker-gitlab.md`).
@@ -309,7 +311,9 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 | CI checks pass after re-evaluation but code issues remain | Report as "CI green, code changes requested" — do not merge |
 | Epic closure fails (API error) | Log warning, report in final summary — epic remains open for manual closure |
 | Cannot determine parent epic from PR body | Skip epic closure check for that PR — no error |
-| Conflict markers detected in PR diff | Reject with REQUEST_CHANGES listing file paths and line numbers; skip all further review for that PR |
+| Conflict markers detected in PR diff | Reject with `REQUEST_CHANGES` (or `event=COMMENT` with `## SDD Review Verdict: REQUEST_CHANGES` if same-author / bot per Step 9.5) listing file paths and line numbers; skip all further review for that PR |
+| Same-author / bot PR (`viewer == pr.author.login`, or `gh api user` HTTP 403 + `is_bot` / `app/*` / `*[bot]`) | Submit `event=COMMENT` directly with `## SDD Review Verdict: APPROVE` or `REQUEST_CHANGES` header — never call `APPROVE` / `REQUEST_CHANGES` first |
+| Branch protection blocks merge (`mergeStateStatus: BLOCKED`) | Skip `gh pr merge` cleanly and report `"Approved — ready for human merge (branch protection: BLOCKED)"` |
 
 ## Rules
 
@@ -320,7 +324,9 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 - Verify all CI/CD checks are green before reviewing and re-verify after responder pushes; never merge with failing checks.
 - Distribute PRs round-robin across adaptive pairs (`min(PR count, configured pairs)`); limit to **exactly one** review-response round per PR (ADR-0010).
 - Reviewers evaluate against spec acceptance criteria (no non-spec style nits); responders reuse existing `sdd-work` worktrees and reply to each comment with how it was addressed.
-- Merge only reviewer-approved PRs with passing CI, unless `--no-merge` is set (default strategy: `squash`). After each merge, auto-close the parent epic only if all child stories are closed.
+- Merge only reviewer-approved PRs with passing CI, unless `--no-merge` is set (default strategy: `squash`). On GitHub, check `mergeStateStatus` before `gh pr merge` and skip cleanly when `BLOCKED` (hand off for human merge). After each merge, auto-close the parent epic only if all child stories are closed.
+- Check viewer identity (`gh api user --jq .login`, cached once per run; `HTTP 403` indicates a GitHub App installation token) against `pr.author` (`{is_bot, login}`) before submitting any GitHub review: when `viewer == pr.author.login` OR (`HTTP 403` AND (`pr.author.is_bot == true` or `pr.author.login` matches `app/*` / `*[bot]`)), submit `event=COMMENT` directly with first-line header `## SDD Review Verdict: APPROVE` or `## SDD Review Verdict: REQUEST_CHANGES` (zero HTTP 422 retries).
+- Route subagent `Model` per `antigravity-runtime.md` § "Subagent Model Selection": default `Model: "flash"` for Stage 1 and `size/S`–`size/M` read-only reviewers; `Model: "inherit"` for `size/L+`, contested reviews, and responder fixes.
 - Trigger Tier 4 issues sync on entry (5-min dedup, warn-and-fallback), run qmd missing-reference retrieval in step 4a (`{repo}-adrs`, `{repo}-issues`; ADR-0024), and trigger Tier 1 updates of `{repo}-code` and `{repo}-issues` after merge (best-effort; ADR-0026, SPEC-0019).
 - `--dry-run` submits no reviews, pushes no commits, creates no team, and merges nothing. Report all failures with actionable details.
 - Do NOT invoke `swarm` unless the user explicitly requested `/swarm`. If subagents are unavailable, fall back sequentially per `antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene".
