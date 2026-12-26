@@ -2,7 +2,7 @@
 
 # Loop Telemetry and Resume Contract
 
-This reference defines the **per-iteration telemetry record** (`.sdd/loop/{skill}.history.jsonl`), the **stdout status block** every iteration emits, and the **`--resume` reconciliation contract** that crash-recovers a loop run from the most recent history line. It complements `references/loop-primitives.md` (lockfile + budget) — that file covers iteration-entry / counter primitives; this file covers iteration-record / recovery primitives.
+This reference defines the **per-iteration telemetry record** (`{sdd-root}/.sdd/loop/{skill}.history.jsonl`, resolved via `$(git rev-parse --path-format=absolute --git-common-dir)/..`), the **stdout status block** every iteration emits, and the **`--resume` reconciliation contract**. Use the bundled stdlib helper `python3 {plugin-root}/scripts/sdd-telemetry.py` (`append` / `validate`) rather than improvising inline JSON scripts. It complements `references/loop-primitives.md` (lease lockfile + `run_workflow` budget).
 
 This is the implementation contract for SPEC-0020 story #140 and feeds the wiring stories #144, #145, and #148.
 
@@ -22,7 +22,7 @@ Backlog: {unblocked} unblocked, {blocked} blocked, {in-progress} in-progress    
 Iteration plan: {short summary of what will be attempted}                         # sdd-work only
 Tracked PR: #{N} ({state}, head_sha {short})                                      # sdd-review --pr only
 
-Budget remaining: {iters_left} iterations, {prs_left} PRs, {minutes_left} minutes, ${dollars_left:.2f}
+Budget remaining: {iters_left} iterations, {prs_left} PRs, {minutes_left} minutes, {dollars_left_or_na}
 Stop conditions evaluated: {list or "none triggered"}
 Concurrency: {lock-state-summary}
 
@@ -34,7 +34,7 @@ Next tick: scheduled via schedule tool                                          
 For a **skipped** tick (lockfile held), the block MUST include the spec-quoted skip note in the `Outcome` line:
 
 ```
-Outcome: Previous iteration {N-1} still active (pid {pid}) — skipping this tick
+Outcome: Previous iteration {N-1} still active (owner {owner_id}, lease until {lease_expires_at}) — skipping this tick
 ```
 
 The status block is informational; durable state lives in `history.jsonl`.
@@ -43,7 +43,7 @@ The status block is informational; durable state lives in `history.jsonl`.
 
 ### Path
 
-`.sdd/loop/{skill}.history.jsonl` (append-only)
+`{sdd-root}/.sdd/loop/{skill}.history.jsonl` (append-only; written and validated via `scripts/sdd-telemetry.py`)
 
 ### Per-line schema
 
@@ -58,9 +58,9 @@ Each line is a complete JSON object representing one iteration. Required fields 
 | `outcome` | string | One of `"ok"`, `"halted"`, `"skipped_lock"`, `"errored"` |
 | `prs_touched_this_iter` | string[] | PR identifiers (e.g., `"#142"`) touched in this iteration only |
 | `agents_dispatched_this_iter` | int | Worker / reviewer / responder `invoke_subagent` spawns this iteration |
-| `tokens_in_this_iter` | int | Input tokens consumed this iteration |
-| `tokens_out_this_iter` | int | Output tokens produced this iteration |
-| `dollars_this_iter` | number | Cost attributed to this iteration |
+| `tokens_in_this_iter` | int \| null | Exact input tokens from `run_workflow` `tokens_used()`, or `null` when unavailable (never fake `0`) |
+| `tokens_out_this_iter` | int \| null | Exact output tokens from `run_workflow` `tokens_used()`, or `null` when unavailable (never fake `0`) |
+| `dollars_this_iter` | number \| null | Cost when `#### Loop Cost Rates` is configured and tokens are known, else `null` |
 | `budget_snapshot` | object | Mirror of `budget.json` after this iteration's writes |
 | `tracked_prs` | object[] | Typed PR-state input for resume (see below) |
 | `active_worktrees` | object[] | Typed worktree-state input for resume (see below) |
@@ -75,10 +75,10 @@ These are emitted by `sdd-work --loop` per ADR-0030. They are part of the `histo
 |-------|------|---------------|
 | `chain_invoked` | bool | Always present in `sdd-work` lines (`true` unless `--no-chain` or `--dry-run` skipped the chain) |
 | `review_outcome` | string | Present only when `chain_invoked == true`. One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"errored"` |
-| `autofix_pr_invoked` | bool | Present only when `chain_invoked == true` |
-| `autofix_pr_invocation_status` | string | Present only when `autofix_pr_invoked == true`. One of `"accepted"`, `"unavailable"`, `"errored"`. Absent when `sdd-review` errored (`autofix_pr_invoked: false` per SPEC-0020 REQ "Post-PR Chain Invocation") |
+| `respond_invoked` | bool | Present only when `chain_invoked == true` |
+| `respond_invocation_status` | string | Present only when `chain_invoked == true` and `review_outcome != "errored"`. One of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"`. Omitted when `sdd-review` errored (`respond_invoked: false` per SPEC-0020 REQ "Post-PR Chain Invocation") |
 
-When `--no-chain` is set, the line MUST record `chain_invoked: false` and MUST OMIT `review_outcome`, `autofix_pr_invoked`, and `autofix_pr_invocation_status` (per SPEC-0020 REQ "Chain Outcome Telemetry").
+When `--no-chain` is set, the line MUST record `chain_invoked: false` and MUST OMIT `review_outcome`, `respond_invoked`, and `respond_invocation_status` (per SPEC-0020 REQ "Chain Outcome Telemetry"). Deprecated `autofix_*` aliases are rejected by `scripts/sdd-telemetry.py`.
 
 ### `gates[]` schema
 
@@ -181,8 +181,8 @@ A complete `history.jsonl` line from a successful `sdd-work --loop` iteration th
   ],
   "chain_invoked": true,
   "review_outcome": "approve",
-  "autofix_pr_invoked": true,
-  "autofix_pr_invocation_status": "accepted",
+  "respond_invoked": true,
+  "respond_invocation_status": "accepted",
   "gates": [],
   "stop_conditions_fired": []
 }
@@ -203,9 +203,9 @@ When the lockfile is held and `--lock=skip` returns `SKIP_TICK` (per `references
   "outcome": "skipped_lock",
   "prs_touched_this_iter": [],
   "agents_dispatched_this_iter": 0,
-  "tokens_in_this_iter": 0,
-  "tokens_out_this_iter": 0,
-  "dollars_this_iter": 0.00,
+  "tokens_in_this_iter": null,
+  "tokens_out_this_iter": null,
+  "dollars_this_iter": null,
   "budget_snapshot": { ... unchanged from previous line ... },
   "tracked_prs": [],
   "active_worktrees": [],
@@ -279,7 +279,7 @@ When no `#### Loop Logging` block is present, no redaction is applied — the fi
 | Next iteration's gate evaluation | The no-replay rule (below) — stale judgments do NOT carry over |
 | Per-iteration timestamp (`started_at` of the new iteration) | A resumed iteration is a new wall-clock event |
 | Elapsed-since-last-tick wall-clock delta | The pause duration is irrelevant; only `minutes_elapsed` from `budget_snapshot` matters |
-| Lockfile state | Treated as stale per the PID-liveness rule from `references/loop-primitives.md` § PID-liveness check. The resumed iteration MUST reap a stale lock and acquire a fresh one. If the recorded PID is alive, resume aborts (see below). |
+| Lockfile state | Treated as stale per the lease-expiry rule from `references/loop-primitives.md` § Lease-expiry check (`now_utc > lease_expires_at`). The resumed iteration MUST reap an expired lease and acquire a fresh one. If the recorded lease is still active, resume aborts (see below). |
 
 ### No-replay rule (gate answers)
 
@@ -287,12 +287,12 @@ Recorded `gates[]` answers are loaded as **audit context only**. They MUST NOT b
 
 If a gate fires in the first iteration of the resumed run, the wrapped skill MUST call `ask_question` again — even if the same gate answered `continue` (or `raise`, etc.) in the prior session. The trade is explicit: a stale "continue" answer in a different session context could rubber-stamp work the user no longer wants. Re-asking is the conservative default.
 
-### Resume entry abort: live recorded PID
+### Resume entry abort: active lease
 
-If the lockfile's recorded PID is **alive** on resume, this is an extremely rare anomaly (the prior process did not actually crash). The resumed run MUST abort with a one-line note directing the user to use `--lock=force` or wait for the live process to exit:
+If the lockfile's recorded lease has not expired (`now_utc <= lease_expires_at`), the prior run may still be active. The resumed run MUST abort with a one-line note directing the user to use `--lock=force` or wait for the lease to expire:
 
 ```
-Resume aborted: lockfile recorded pid {pid} is still alive. Either wait for the previous run to exit, or pass --lock=force to override.
+Resume aborted: lockfile lease for {owner_id} is active until {lease_expires_at}. Wait for expiry or pass --lock=force to override.
 ```
 
 The resume run MUST NOT proceed to the iteration body in this case.
@@ -377,6 +377,6 @@ A skill body that satisfies SPEC-0020 story #140 MUST implement (or its language
 - `reconcile_active_worktrees(wts)` — silent re-attach on full match; one-line note on mismatch / missing
 - `apply_logging_redactions(text, memory_file_path)` — `#### Loop Logging` redaction pass; pass-through if no block declared
 - `record_gate(name, question, answer, at)` — adds the entry to the in-progress iteration record so it lands in the next history-line append
-- `record_chain_outcome(chain_invoked, review_outcome, autofix_pr_invoked, autofix_pr_invocation_status)` — sets the post-PR chain fields per SPEC-0020 REQ "Chain Outcome Telemetry" presence rules
+- `record_chain_outcome(chain_invoked, review_outcome, respond_invoked, respond_invocation_status)` — sets the post-PR chain fields per SPEC-0020 REQ "Chain Outcome Telemetry" presence rules (implemented in `scripts/sdd-telemetry.py`)
 
 These helpers consume the budget surface from `references/loop-primitives.md` (e.g., `budget_snapshot` is a structured copy of the budget after the iteration's writes) and are consumed by the wiring stories #144 (work loop), #145 (review loop), and #148 (post-PR chain).

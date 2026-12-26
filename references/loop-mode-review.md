@@ -34,16 +34,16 @@ The first write of `budget.json` records the active ceilings (per `{plugin-root}
 
 Each tick follows this canonical flow:
 
-1. **Acquire lockfile** at `.sdd/loop/review.lock` per `{plugin-root}/references/loop-primitives.md` § Acquisition flow (skip / wait / force per `--lock`).
-2. **Read budget** from `.sdd/loop/review.budget.json`; on first write, initialize ceilings, `started_at`, and `rate_table_source`.
+1. **Acquire lease lockfile** at `{sdd-root}/.sdd/loop/review.lock` per `{plugin-root}/references/loop-primitives.md` § Acquisition flow (`lease_expires_at` heartbeat/lease check; skip / wait / force per `--lock`).
+2. **Read budget** from `{sdd-root}/.sdd/loop/review.budget.json`; on first write, initialize ceilings, `started_at`, and `rate_table_source`. Prefer `run_workflow` with `with_budget(max_tokens=..., max_agents=..., max_seconds=...)` for multi-iteration runs.
 3. **Evaluate stop conditions on entry** (see "Stop conditions" below). Any matching condition halts the loop (cancel any active recurring `schedule` task via `manage_task`), emits the final report, and releases the lockfile.
 4. **Run the gate block** (see "Gates" below).
 5. **Discover or fetch the target PR(s)** — the existing flow (Steps 3–11 above) runs as the iteration body, scoped to either the discovered PR set (multi-PR mode) or the single PR named by `--pr` (single-PR mode).
 6. **Apply the head-SHA concurrency invariant** (see below) — defer review of any PR whose remote HEAD matches the prior iteration's recorded `head_sha_at_iteration_end`.
 7. **Run the review round** for each non-deferred PR — exactly one round per PR per iteration (ADR-0010 invariant).
 8. **Before merging an APPROVED PR**, evaluate the **Post-Feedback-Merge** gate (see below).
-9. **Update budget** — increment `iterations_used`, `comments_pushed` (top-level + replies both count, per SPEC-0020 REQ "Budget Schema — comments_pushed Definition"), `merges_attempted`, `agents_dispatched`, `tokens_in`/`tokens_out`, recompute `dollars_estimate`, evaluate exit-time stop conditions 3 / 5 / 12 (and #4 in multi-PR mode).
-10. **Emit telemetry** — append a line to `.sdd/loop/review.history.jsonl` (per `{plugin-root}/references/loop-telemetry.md`) and emit the stdout status block.
+9. **Update budget** — increment `iterations_used`, `comments_pushed` (top-level + replies both count, per SPEC-0020 REQ "Budget Schema — comments_pushed Definition"), `merges_attempted`, `agents_dispatched`, exact `tokens_in`/`tokens_out` from `run_workflow` `tokens_used()` (or `null` outside `run_workflow`), recompute `dollars_estimate` only when `#### Loop Cost Rates` is configured, evaluate exit-time stop conditions 3 / 5 / 12 (and #4 in multi-PR mode).
+10. **Emit telemetry** — append via `python3 {plugin-root}/scripts/sdd-telemetry.py append --skill review ...` to `{sdd-root}/.sdd/loop/review.history.jsonl` (per `{plugin-root}/references/loop-telemetry.md`) and emit the stdout status block.
 11. **Release lockfile** and allow `schedule` to trigger the next tick (unless a stop condition halted the loop).
 
 ### Stop conditions
@@ -58,10 +58,10 @@ Active stop conditions for `sdd-review --loop`. Note: condition #1 (backlog empt
 | 5 | `minutes_elapsed >= max_minutes` (clock anchored at `started_at`, persists across `--resume`) | `stop_conditions_fired: ["wall_clock_budget"]` (SPEC-0020 REQ "Wall-Clock Budget Stop") |
 | 6 | Same PR failed twice consecutively with the same root cause | Fire the **Repeated-Failure** gate (does NOT silently halt) (SPEC-0020 REQ "Repeated-Failure Stop") |
 | 8 | User interrupt (Ctrl-C / session close / canceling the `schedule` task via `manage_task`) | Drain in-flight responder pushes, release lock, emit final report, no half-states (SPEC-0020 REQ "User Interrupt Stop") |
-| 9 | Lockfile holds a live PID under `--lock=skip` | Emit one-line skip note; do NOT increment counters (SPEC-0020 REQ "Lockfile Contention Skip"). `--lock=wait` blocks bounded by `max_minutes`; `--lock=force` fires the Force-Unlock gate. |
+| 9 | Lockfile holds an active lease (`now_utc <= lease_expires_at`) under `--lock=skip` | Emit one-line skip note; do NOT increment counters (SPEC-0020 REQ "Lockfile Contention Skip"). `--lock=wait` blocks bounded by `max_minutes`; `--lock=force` fires the Force-Unlock gate. |
 | 10 | Any prior `gates[]` entry recorded `answer == "stop"` | "Loop already stopped at gate {name} in iteration {N}"; release lock; do NOT increment counters (SPEC-0020 REQ "Prior-Gate-Stop Honor") |
 | 11 | qmd unreachable for **2 consecutive** iterations | Halt with the ADR-0024 remediation message; the wrapped skill signals via stderr token `qmd-unreachable` OR exit code `EX_QMD_UNREACHABLE=78`; any successful iteration resets `qmd_failures_consecutive` to 0 (SPEC-0020 REQ "qmd-Unreachable Stop") |
-| 12 | `dollars_estimate >= max_dollars` (and `max_dollars > 0`) | "Cost budget reached: \$X / \$Y"; `--max-dollars 0` disables but `dollars_estimate` is still tracked (SPEC-0020 REQ "Cost Budget Stop") |
+| 12 | `dollars_estimate != null && dollars_estimate >= max_dollars` (and `max_dollars > 0`) | "Cost budget reached: \$X / \$Y" (active only with `run_workflow` token counts + configured `#### Loop Cost Rates`; `--max-dollars 0` disables; SPEC-0020 REQ "Cost Budget Stop") |
 
 ### qmd-unreachable detection protocol
 
@@ -149,7 +149,7 @@ When the loop halts for any reason, the wrapped skill MUST emit a final report *
 
 ### Resume
 
-`--resume` recovers state from the most recent `history.jsonl` line per `{plugin-root}/references/loop-telemetry.md` § Resume Contract. Counters are restored; gate evaluations are recomputed; the lockfile is treated as stale per the PID-liveness rule; `tracked_prs[]` is reconciled by SHA equality (silent re-attach on match, resume-divergence gate on mismatch, skip on terminal state) — no external probing substituted.
+`--resume` recovers state from the most recent `{sdd-root}/.sdd/loop/review.history.jsonl` line per `{plugin-root}/references/loop-telemetry.md` § Resume Contract. Counters are restored; gate evaluations are recomputed; the lockfile is treated as stale per the lease-expiry rule (`now_utc > lease_expires_at`); `tracked_prs[]` is reconciled by SHA equality (silent re-attach on match, resume-divergence gate on mismatch, skip on terminal state) — no external probing substituted.
 
 ### Telemetry
 
@@ -159,7 +159,8 @@ Every iteration appends a line to `.sdd/loop/review.history.jsonl` and emits the
 
 - Pair `sdd-review --loop` with Antigravity's `schedule` tool for tick cadence — the skill enforces only intra-iteration semantics
 - MUST acquire the lockfile on entry, before any other work, per `{plugin-root}/references/loop-primitives.md` § Acquisition flow
-- MUST evaluate PID liveness as the **sole** staleness signal
+- MUST evaluate lease expiry (`now_utc > lease_expires_at`) as the **sole** staleness signal; renew heartbeats during long steps
+- Prefer `/goal` for single-session completion, `/schedule` (`automation` skill) for cross-session ticks, and `run_workflow` (`with_budget` + `tokens_used()`) for hard-capped multi-iteration runs; record `null` (never fake `0`) when token counts are unavailable outside `run_workflow`
 - MUST persist the budget atomically (write-temp + rename) on every tick
 - MUST record active ceilings on first write so `--resume` cannot silently widen them
 - In multi-PR mode, MUST deduplicate `prs_touched` (a PR re-reviewed across iterations counts once)

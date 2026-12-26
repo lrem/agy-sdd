@@ -74,7 +74,7 @@ Pass `Model` explicitly to `invoke_subagent` so lightweight tasks do not incur e
 - `git` (worktrees, branches, commits, diffs, pushes)
 - `gh` / `glab` / `tea` (whichever tracker CLI the repository uses)
 - `qmd` (required for semantic indexing and search)
-- `python3` (for `skills/sdd-graph/lib/graph.py`)
+- `python3` (for `skills/sdd-graph/lib/graph.py` and bundled stdlib helpers under `scripts/`: `sdd-check-conflicts.py`, `sdd-tracker-sync.py`, `sdd-telemetry.py`, and opt-in `sdd-stash-guard.py`)
 
 ## Worktrees
 
