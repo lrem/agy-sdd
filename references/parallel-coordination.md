@@ -123,13 +123,13 @@ Run this before dispatching worker agents in `sdd-work` (after spawning subagent
 
 ### Algorithm
 
-1. **Query the tracker for open PRs in the sprint/epic.** Use the PR Search by Spec pattern (above) or equivalent tracker query to find all open PRs associated with the current batch of work. Include PRs from previous `sdd-work` runs that haven't merged yet.
+1. **Query the tracker for open PRs and pre-PR sibling work.** Use the PR Search by Spec pattern (or `gh pr list --state open --json number,title,headRefName,body,url,labels --limit 50`) to find open PRs from current and prior `sdd-work` runs. Also check concurrent `in-progress` issues (`gh issue list --label in-progress --json number,title,body --limit 50`) and `git worktree list` entries so pre-PR sibling edits are surfaced before a PR exists.
 
-2. **For each open PR, extract:**
-   - PR number and associated issue number
-   - Files modified (`gh pr diff {number} --name-only`; GitLab: `glab api --hostname {host} projects/{encoded-path}/merge_requests/{number}/diffs --paginate --output ndjson | jq -r .new_path`, per `references/tracker-gitlab.md`)
+2. **For each open PR or pre-PR sibling, extract:**
+   - PR number (or `in-progress (no PR yet)`) and associated issue number
+   - Files modified (`gh pr diff {number} --name-only`; GitLab: `glab api --hostname {host} projects/{encoded-path}/merge_requests/{number}/diffs --paginate --output ndjson | jq -r .new_path`, per `references/tracker-gitlab.md`). For `in-progress` issues without an open PR, extract likely/claimed paths from the issue body (`### Serialization Constraint`, file lists) and, when a linked sibling worktree is readable locally, `git -C {sibling-worktree} diff --name-only`.
    - New types, structs, interfaces, or shared helpers introduced (scan the diff for type/struct/interface/class/function definitions)
-   - Current status (draft, ready for review, approved, merged)
+   - Current status (in-progress (no PR yet), draft, ready for review, approved, merged)
 
 3. **For each foundation PR (labeled `foundation`), extract shared artifacts:**
    - Types and interfaces defined
@@ -170,7 +170,8 @@ The static manifest is a snapshot. Workers keep it current by broadcasting updat
 
 ### Edge Cases
 
-- **No open sibling PRs**: Manifest is empty — workers operate independently. Live broadcasting still applies for new claims during the session.
+- **No open sibling PRs**: If there are also no other `in-progress` issues or active sibling worktrees, the manifest is empty and workers operate independently. Live broadcasting still applies for new claims during the session.
+- **Pre-PR `in-progress` sibling**: List its issue/branch/worktree and any declared or modified paths under "Files Currently Being Modified" with status `in-progress (no PR yet)` so collisions are caught before either branch opens a PR.
 - **Foundation PR not yet merged**: Types are listed as "in-progress" — workers should plan to import from the expected location once merged, and avoid recreating.
 - **Stale manifest**: If a worker detects that a claimed file has been merged and released, it should treat the file as available for modification (file avoidance is lifted).
 
