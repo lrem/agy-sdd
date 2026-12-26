@@ -30,7 +30,7 @@ Each scenario is a JSON file in this directory. Schema:
   "setup": {
     "repo_strategy": "local-tmp-init",
     "seed": {
-      "claude_md": "<contents of AGENTS.md to seed the disposable repo with>",
+      "agents_md": "<contents of AGENTS.md to seed the disposable repo with>",
       "files": []
     }
   },
@@ -55,11 +55,11 @@ Field reference:
 
 - `id` — kebab-case identifier, must match the filename stem
 - `description` — short human-readable purpose
-- `cost_class` — `"low"` (default; local-tmp scenarios, no real API calls beyond Claude) or `"high"` (scenarios that create real GitHub repos/PRs and run reviewer-responder pairs). The `report` job surfaces a cost notice for `"high"` scenarios.
+- `cost_class` — `"low"` (default; local-tmp scenarios, no external tracker API calls) or `"high"` (scenarios that create real GitHub repos/PRs and run reviewer-responder pairs). The `report` job surfaces a cost notice for `"high"` scenarios.
 - `setup.repo_strategy`:
   - `local-tmp-init` — `git init` in a temp dir; no GitHub interaction; preferred for skill-handoff testing
-  - `gh-disposable` — creates a real private repo via `gh repo create --private joestump/sdd-eval-{scenario-id}-{run-id}`, seeds it with a local push, then deletes it in `final_assertions` cleanup. Required when a scenario needs real GitHub PRs (e.g., `sdd-review`). No template repo is needed — the strategy seeds the repo from `setup.seed` directly.
-- `setup.seed.claude_md` — content for the seed `AGENTS.md`. For `local-tmp-init` scenarios, tracker config MUST select `tasks.md` fallback so the scenario doesn't pollute real issue trackers. For `gh-disposable` scenarios, tracker config points to the disposable repo itself.
+  - `gh-disposable` — creates a real private repo via `gh repo create --private {owner}/sdd-eval-{scenario-id}-{run-id}`, seeds it with a local push, then deletes it in `final_assertions` cleanup. Required when a scenario needs real GitHub PRs (e.g., `sdd-review`). No template repo is needed — the strategy seeds the repo from `setup.seed` directly.
+- `setup.seed.agents_md` — content for the seed `AGENTS.md`. For `local-tmp-init` scenarios, tracker config MUST select `tasks.md` fallback so the scenario doesn't pollute real issue trackers. For `gh-disposable` scenarios, tracker config points to the disposable repo itself.
 - `setup.seed.files` — additional seed files (e.g., a starter ADR if the scenario needs one)
 - `steps` — ordered skill invocations. Each step's `verify` list is checked before the next step runs
 - `final_assertions` — cross-step checks verifying artifacts flowed correctly between skills; for `gh-disposable` scenarios, the cleanup `gh repo delete` runs here
@@ -71,16 +71,16 @@ Field reference:
 ## Running locally
 
 ```bash
-# From the plugin root, with claude-code installed:
+# From the plugin root, using your Antigravity runner:
 mkdir -p /tmp/sdd-pipeline-eval && cd /tmp/sdd-pipeline-eval
 git init
-# ...seed files per the scenario's setup section...
-# ...invoke each skill via `claude -p "/sdd:<skill> <prompt>"`...
+# ...seed files per the scenario's setup section (write setup.seed.agents_md to AGENTS.md)...
+# ...invoke each skill via `<skill> <prompt>` in a clean Antigravity session...
 # Verify artifacts after each step.
 # Clean up: rm -rf /tmp/sdd-pipeline-eval
 ```
 
-The CI runner (`eval-pipeline` job in `skill-evals.yml`) automates all of the above using `claude-code-action`.
+The eval harness automates the same sequence using clean-context Antigravity sessions.
 
 ## Adding a new scenario
 

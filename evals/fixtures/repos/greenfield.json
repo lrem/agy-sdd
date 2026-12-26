@@ -1,0 +1,11 @@
+{
+  "name": "greenfield",
+  "description": "Empty initialized git repository with only README.md — no AGENTS.md, no docs/adrs/, and no docs/openspec/specs/. Used for init and missing-artifact evals.",
+  "isolated": true,
+  "files": [
+    {
+      "path": "README.md",
+      "content": "# Greenfield App\n\nA brand-new repository with no SDD configuration or design artifacts yet.\n"
+    }
+  ]
+}

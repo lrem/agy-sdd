@@ -40,7 +40,7 @@
     "should_trigger": true
   },
   {
-    "query": "/loop sdd-work --loop",
+    "query": "/schedule sdd-work --loop",
     "should_trigger": true
   },
   {
@@ -56,7 +56,7 @@
     "should_trigger": true
   },
   {
-    "query": "open the PR and run sdd-review then /autofix-pr automatically",
+    "query": "open the PR and run sdd-review then sdd-respond automatically",
     "should_trigger": true
   },
   {
@@ -100,7 +100,7 @@
     "should_trigger": false
   },
   {
-    "query": "what is /loop?",
+    "query": "what is /schedule?",
     "should_trigger": false
   },
   {

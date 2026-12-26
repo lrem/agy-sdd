@@ -1,0 +1,60 @@
+{
+  "repo": "example/agy-sdd",
+  "description": "Open SPEC-0010 issues for sdd-work --dry-run eval (#6): epic, ready stories, blocked story, and story missing ### Branch.",
+  "labels": [
+    { "name": "epic", "color": "3E4B9E", "description": "Grouping epic" },
+    { "name": "story", "color": "0075CA", "description": "Implementation story" },
+    { "name": "size/S", "color": "C2E0C6", "description": "Small story" },
+    { "name": "size/M", "color": "FEF2C0", "description": "Medium story" },
+    { "name": "in-progress", "color": "FBCA04", "description": "Agent is actively working" }
+  ],
+  "projects": [],
+  "issues": [
+    {
+      "number": 50,
+      "title": "Implement SPEC-0010 Story-Sized Issue Granularity",
+      "state": "OPEN",
+      "labels": [{ "name": "epic" }],
+      "assignees": [],
+      "body": "## Epic\n\nGroups all stories implementing SPEC-0010.\n",
+      "comments": []
+    },
+    {
+      "number": 51,
+      "title": "Add story size ladder definitions",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/S" }, { "name": "in-progress" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Define XS/S/M/L/XL size ladder per SPEC-0010\n\n### Branch\n`feature/51-add-story-size-ladder-definitions`\n\n### PR Convention\nCloses #51\nPart of #50\nSPEC-0010\n",
+      "comments": []
+    },
+    {
+      "number": 52,
+      "title": "Enforce story count ceiling during planning",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Warn when a spec decomposes into oversized stories per SPEC-0010\n\n### Branch\n`feature/52-enforce-story-count-ceiling`\n\n### PR Convention\nCloses #52\nPart of #50\nSPEC-0010\n",
+      "comments": []
+    },
+    {
+      "number": 53,
+      "title": "Report size distribution in sprint summary",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/S" }],
+      "assignees": [],
+      "body": "## Dependencies\n\nDepends on #51\n\n## Requirements\n\n- [ ] Print counts per size label in sprint report per SPEC-0010\n\n### Branch\n`feature/53-report-size-distribution`\n\n### PR Convention\nCloses #53\nPart of #50\nSPEC-0010\n",
+      "comments": []
+    },
+    {
+      "number": 54,
+      "title": "Document size label guidelines in README",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/S" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Add size label explanation per SPEC-0010\n",
+      "comments": []
+    }
+  ],
+  "pull_requests": []
+}

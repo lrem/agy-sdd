@@ -1,0 +1,15 @@
+{
+  "name": "initialized-empty",
+  "description": "SDD-initialized repository whose AGENTS.md references docs/adrs/ and docs/openspec/specs/, with no ADRs or specs created yet. Used by eval #207 (sdd-list).",
+  "isolated": true,
+  "files": [
+    {
+      "path": "README.md",
+      "content": "# Empty Initialized Project\n\nInitialized with SDD references but no artifacts authored yet.\n"
+    },
+    {
+      "path": "AGENTS.md",
+      "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
+    }
+  ]
+}

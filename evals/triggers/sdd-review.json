@@ -40,7 +40,7 @@
     "should_trigger": true
   },
   {
-    "query": "/loop sdd-review --loop --pr 142",
+    "query": "/schedule sdd-review --loop --pr 142",
     "should_trigger": true
   },
   {
@@ -96,7 +96,7 @@
     "should_trigger": false
   },
   {
-    "query": "what is /loop and how does it differ from --loop?",
+    "query": "what is /schedule and how does it differ from --loop?",
     "should_trigger": false
   },
   {

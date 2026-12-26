@@ -1,6 +1,6 @@
 [
   {
-    "query": "Plan SPEC-0015 into trackable issues for joestump/joe-links",
+    "query": "Plan SPEC-0015 into trackable issues for example/sample-app",
     "should_trigger": true
   },
   {

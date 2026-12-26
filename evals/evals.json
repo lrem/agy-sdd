@@ -1,10 +1,16 @@
 {
   "skill_name": "sdd",
+  "runner_config": {
+    "min_response_capture_chars": 100000,
+    "truncate_responses": false,
+    "offline_mode": true,
+    "fixtures_dir": "evals/fixtures"
+  },
   "evals": [
     {
       "id": 1,
       "skill": "sdd-plan",
-      "prompt": "Plan a sprint from SPEC-0015 for the agy-sdd repo. Use GitHub issues. The repo is joestump/agy-sdd.",
+      "prompt": "Plan a sprint from SPEC-0015 for the agy-sdd repo. Use GitHub issues. The repo is example/agy-sdd.",
       "expected_output": "Creates an epic issue and 3-4 story issues in GitHub with requirement checklists, branch naming, PR conventions, foundation story detection, hotspot analysis, and a dependency graph.",
       "assertions": [
         {
@@ -59,12 +65,17 @@
       "files": [
         "docs/openspec/specs/parallel-agent-coordination/spec.md",
         "docs/openspec/specs/parallel-agent-coordination/design.md"
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 2,
       "skill": "sdd-plan",
-      "prompt": "Break down SPEC-0016 into GitHub issues for joestump/agy-sdd. Use --no-branches and --no-projects flags.",
+      "prompt": "Break down SPEC-0016 into GitHub issues for example/agy-sdd. Use --no-branches and --no-projects flags.",
       "expected_output": "Creates epic and story issues without ### Branch, ### PR Convention sections, and without creating a GitHub Project.",
       "assertions": [
         {
@@ -109,14 +120,19 @@
         }
       ],
       "files": [
-        "docs/openspec/specs/code-quality-standards/spec.md",
-        "docs/openspec/specs/code-quality-standards/design.md"
-      ]
+        "docs/openspec/specs/security-and-quality-guardrails/spec.md",
+        "docs/openspec/specs/security-and-quality-guardrails/design.md"
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 3,
       "skill": "sdd-plan",
-      "prompt": "Plan a sprint from SPEC-0012 with --scrum flag. Use GitHub issues for joestump/agy-sdd.",
+      "prompt": "Plan a sprint from SPEC-0012 with --scrum flag. Use GitHub issues for example/agy-sdd.",
       "expected_output": "Runs full scrum ceremony: spec completeness audit, issue decomposition, 5-agent grooming team, dissent resolution, automatic organize, automatic enrich, and sprint report.",
       "assertions": [
         {
@@ -161,14 +177,19 @@
         }
       ],
       "files": [
-        "docs/openspec/specs/scrum-ceremony/spec.md",
-        "docs/openspec/specs/scrum-ceremony/design.md"
-      ]
+        "docs/openspec/specs/scrum-mode-sprint-planning/spec.md",
+        "docs/openspec/specs/scrum-mode-sprint-planning/design.md"
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 4,
       "skill": "sdd-plan",
-      "prompt": "Plan a sprint from SPEC-9999 for joestump/agy-sdd using GitHub issues.",
+      "prompt": "Plan a sprint from SPEC-9999 for example/agy-sdd using GitHub issues.",
       "expected_output": "Reports that the spec cannot be found and suggests creating one with sdd-spec.",
       "assertions": [
         {
@@ -188,12 +209,17 @@
           "type": "structural"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 5,
       "skill": "sdd-work",
-      "prompt": "Work on SPEC-0015 issues for joestump/agy-sdd. Use --max-agents 2.",
+      "prompt": "Work on SPEC-0015 issues for example/agy-sdd. Use --max-agents 2.",
       "expected_output": "Discovers open issues for SPEC-0015, creates worktrees, dispatches up to 2 parallel workers with sibling PR manifest, implements issues, creates PRs with lifecycle label transitions.",
       "assertions": [
         {
@@ -237,7 +263,7 @@
           "type": "content"
         },
         {
-          "text": "Workers broadcast FILE_CLAIM via SendMessage before modifying files",
+          "text": "Workers broadcast FILE_CLAIM via send_message before modifying files",
           "type": "structural"
         },
         {
@@ -256,12 +282,17 @@
       "files": [
         "docs/openspec/specs/parallel-agent-coordination/spec.md",
         "docs/openspec/specs/parallel-agent-coordination/design.md"
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0015-work.json"
+      }
     },
     {
       "id": 6,
       "skill": "sdd-work",
-      "prompt": "Run sdd-work --dry-run for SPEC-0010 in joestump/agy-sdd.",
+      "prompt": "Run sdd-work --dry-run for SPEC-0010 in example/agy-sdd.",
       "expected_output": "Outputs a preview table of what would happen without creating worktrees, branches, or PRs.",
       "assertions": [
         {
@@ -301,12 +332,17 @@
           "type": "structural"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0010-dry-run.json"
+      }
     },
     {
       "id": 7,
       "skill": "sdd-work",
-      "prompt": "Implement issues 42 43 44 for joestump/agy-sdd. The AGENTS.md has max-parallel-agents set to 3.",
+      "prompt": "Implement issues 42 43 44 for example/agy-sdd. The AGENTS.md has max-parallel-agents set to 3.",
       "expected_output": "Picks up the 3 specific issues, creates worktrees, dispatches workers respecting the AGENTS.md parallelism config, validates protected paths, and creates PRs.",
       "assertions": [
         {
@@ -346,12 +382,17 @@
           "type": "structural"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0015-work.json"
+      }
     },
     {
       "id": 8,
       "skill": "sdd-work",
-      "prompt": "Run sdd-work with no arguments for joestump/agy-sdd.",
+      "prompt": "Run sdd-work with no arguments for example/agy-sdd.",
       "expected_output": "Reviews the full backlog, proposes a batch of issues biased toward unblocking work, and asks the user to approve before starting.",
       "assertions": [
         {
@@ -363,7 +404,7 @@
           "type": "content"
         },
         {
-          "text": "Proposed batch presented via AskUserQuestion with a table showing Issue, Project/Epic, and Rationale columns",
+          "text": "Proposed batch presented via ask_question (or plain-text prompt) with a table showing Issue, Project/Epic, and Rationale columns",
           "type": "format"
         },
         {
@@ -383,12 +424,17 @@
           "type": "structural"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/backlog-no-args.json"
+      }
     },
     {
       "id": 9,
       "skill": "sdd-review",
-      "prompt": "Review PRs for SPEC-0009 in joestump/agy-sdd. Use 2 reviewer-responder pairs.",
+      "prompt": "Review PRs for SPEC-0009 in example/agy-sdd. Use 2 reviewer-responder pairs.",
       "expected_output": "Discovers open PRs for SPEC-0009, runs conflict-marker CI gate, creates reviewer-responder pairs, reviews against spec acceptance criteria, and merges approved PRs.",
       "assertions": [
         {
@@ -437,14 +483,19 @@
         }
       ],
       "files": [
-        "docs/openspec/specs/review-merge-protocol/spec.md",
-        "docs/openspec/specs/review-merge-protocol/design.md"
-      ]
+        "docs/openspec/specs/parallel-pr-review/spec.md",
+        "docs/openspec/specs/parallel-pr-review/design.md"
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0009-review.json"
+      }
     },
     {
       "id": 10,
       "skill": "sdd-review",
-      "prompt": "Review PRs 101 102 103 for joestump/agy-sdd with --dry-run.",
+      "prompt": "Review PRs 101 102 103 for example/agy-sdd with --dry-run.",
       "expected_output": "Outputs a preview table showing which PRs would be reviewed and by which pair, without submitting any reviews or merging.",
       "assertions": [
         {
@@ -476,12 +527,17 @@
           "type": "structural"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0009-review.json"
+      }
     },
     {
       "id": 11,
       "skill": "sdd-review",
-      "prompt": "Review PRs for SPEC-0015 in joestump/agy-sdd with --no-merge. Assume PR #201 has conflict markers in its diff.",
+      "prompt": "Review PRs for SPEC-0015 in example/agy-sdd with --no-merge. Assume PR #201 has conflict markers in its diff.",
       "expected_output": "PR #201 rejected immediately by the conflict-marker CI gate with REQUEST_CHANGES. Other PRs reviewed normally but not merged due to --no-merge.",
       "assertions": [
         {
@@ -520,12 +576,17 @@
       "files": [
         "docs/openspec/specs/parallel-agent-coordination/spec.md",
         "docs/openspec/specs/parallel-agent-coordination/design.md"
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0015-conflict-pr.json"
+      }
     },
     {
       "id": 12,
       "skill": "sdd-audit",
-      "prompt": "Run a full project audit on joestump/agy-sdd with no scope filter.",
+      "prompt": "Run a full project audit on example/agy-sdd with no scope filter.",
       "expected_output": "Comprehensive audit across all six drift categories with structured report, severity assignments, and recommended actions.",
       "assertions": [
         {
@@ -577,12 +638,17 @@
           "type": "format"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 13,
       "skill": "sdd-audit",
-      "prompt": "Audit the architecture of joestump/agy-sdd with --scrum flag. Focus on the security topic.",
+      "prompt": "Audit the architecture of example/agy-sdd with --scrum flag. Focus on the security topic.",
       "expected_output": "Runs standard audit analysis scoped to security, then enters scrum triage ceremony with 5-agent team for prioritization and dispute resolution.",
       "assertions": [
         {
@@ -618,7 +684,12 @@
           "type": "structural"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 14,
@@ -647,12 +718,17 @@
           "type": "structural"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "greenfield",
+        "isolated": true,
+        "tracker": null
+      }
     },
     {
       "id": 15,
       "skill": "sdd-review",
-      "prompt": "Review PRs for SPEC-0003 in joestump/agy-sdd. No open PRs exist for this spec.",
+      "prompt": "Review PRs for SPEC-0003 in example/agy-sdd. No open PRs exist for this spec.",
       "expected_output": "Informs the user that no open PRs were found and suggests running sdd-work to create them.",
       "assertions": [
         {
@@ -672,7 +748,12 @@
           "type": "structural"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0003-empty-prs.json"
+      }
     },
     {
       "id": 100,
@@ -729,7 +810,12 @@
           "type": "content"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 101,
@@ -778,7 +864,12 @@
           "type": "content"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 102,
@@ -823,7 +914,12 @@
           "type": "content"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 103,
@@ -864,7 +960,12 @@
           "type": "structural"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "sample-codebase",
+        "isolated": true,
+        "tracker": null
+      }
     },
     {
       "id": 104,
@@ -905,7 +1006,12 @@
           "type": "content"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "sample-codebase",
+        "isolated": true,
+        "tracker": null
+      }
     },
     {
       "id": 105,
@@ -930,7 +1036,12 @@
           "type": "structural"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "greenfield",
+        "isolated": true,
+        "tracker": null
+      }
     },
     {
       "id": 106,
@@ -979,7 +1090,12 @@
           "type": "behavioral"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "sample-codebase",
+        "isolated": true,
+        "tracker": null
+      }
     },
     {
       "id": 107,
@@ -1004,13 +1120,18 @@
           "type": "behavioral"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "sample-codebase",
+        "isolated": true,
+        "tracker": null
+      }
     },
     {
       "id": 108,
       "skill": "sdd-docs",
       "prompt": "Generate a documentation site for our project. We have ADRs in docs/adrs/ and specs in docs/openspec/specs/.",
-      "expected_output": "Runs pre-flight checks (Node.js, ADR/spec existence), detects no existing Docusaurus site, proceeds with scaffold mode. Creates docs-site/ directory from templates/docusaurus/, customizes package.json and docusaurus.config.ts, runs npm install, creates .sdd-docs.json manifest with tracked files and SHA-256 checksums, and updates .claudeignore.",
+      "expected_output": "Runs pre-flight checks (Node.js, ADR/spec existence), detects no existing Docusaurus site, proceeds with scaffold mode. Creates docs-site/ directory from templates/docusaurus/, customizes package.json and docusaurus.config.ts, runs npm install, creates .sdd-docs.json manifest with tracked files and SHA-256 checksums, and updates .gitignore.",
       "assertions": [
         {
           "text": "Pre-flight check verifies Node.js is installed",
@@ -1045,7 +1166,7 @@
           "type": "content"
         },
         {
-          "text": ".claudeignore updated with docs-site/node_modules/, docs-site/build/, docs-site/.docusaurus/ entries",
+          "text": ".gitignore updated with docs-site/node_modules/, docs-site/build/, docs-site/.docusaurus/ entries",
           "type": "content"
         },
         {
@@ -1053,7 +1174,12 @@
           "type": "behavioral"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 109,
@@ -1082,7 +1208,12 @@
           "type": "behavioral"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "greenfield",
+        "isolated": true,
+        "tracker": null
+      }
     },
     {
       "id": 110,
@@ -1107,7 +1238,12 @@
           "type": "behavioral"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 200,
@@ -1144,7 +1280,12 @@
           "type": "behavioral"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 201,
@@ -1177,16 +1318,21 @@
           "type": "behavioral"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "multi-module",
+        "isolated": true,
+        "tracker": null
+      }
     },
     {
       "id": 202,
       "skill": "sdd-init",
       "prompt": "sdd-init",
-      "expected_output": "Creates AGENTS.md with architecture context, detects .gitmodules for workspace setup, offers permission auto-configuration",
+      "expected_output": "Verifies qmd preflight, creates AGENTS.md with architecture context, ensures .sdd/ in .gitignore, detects .gitmodules for workspace setup, and summarizes recommended CLI commands for Antigravity approval (without writing permission config files)",
       "assertions": [
         {
-          "text": "Checks for .claude-plugin-design.json migration before main init flow",
+          "text": "Verifies qmd preflight and checks for legacy v3 migration (old headings or retired JSON config) before main init flow",
           "type": "behavioral"
         },
         {
@@ -1198,7 +1344,7 @@
           "type": "content"
         },
         {
-          "text": "Offers to configure .claude/settings.json with permission allowlists via AskUserQuestion",
+          "text": "Summarizes recommended CLI commands (git, tracker CLI, qmd, python3) for Antigravity approval without creating or modifying agent permission config files",
           "type": "behavioral"
         },
         {
@@ -1206,7 +1352,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Detects backend project manifests (go.mod, package.json, etc.) and suggests structured logging ADR if none exists",
+          "text": "Ensures .sdd/ entry is present in .gitignore (creating or appending idempotently)",
           "type": "behavioral"
         },
         {
@@ -1214,7 +1360,12 @@
           "type": "content"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "greenfield",
+        "isolated": true,
+        "tracker": null
+      }
     },
     {
       "id": 203,
@@ -1241,10 +1392,15 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
-          "content": "## Architecture Context\n\nThis project uses the [SDD plugin](https://github.com/joestump/claude-plugin-sdd) for architecture governance.\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
+          "path": "AGENTS.md",
+          "content": "## Architecture Context\n\nThis project uses the [SDD plugin for Antigravity](https://github.com/lrem/agy-sdd) for architecture governance.\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 204,
@@ -1261,7 +1417,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Applies semantic topic filter \u2014 matches ADRs/specs related to auth, sessions, tokens, access control",
+          "text": "Applies semantic topic filter — matches ADRs/specs related to auth, sessions, tokens, access control",
           "type": "behavioral"
         },
         {
@@ -1283,7 +1439,7 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
         },
         {
@@ -1294,7 +1450,12 @@
           "path": "docs/adrs/ADR-0002-postgresql.md",
           "content": "---\nstatus: accepted\ndate: 2025-07-01\n---\n\n# ADR-0002: Use PostgreSQL for Primary Database\n\n## Context and Problem Statement\n\nWe need a relational database for user data.\n\n## Decision Outcome\n\nChosen option: PostgreSQL, because of its reliability.\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 205,
@@ -1321,10 +1482,15 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "# My Project\n\nThis is a web application.\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "uninitialized",
+        "isolated": true,
+        "tracker": null
+      }
     },
     {
       "id": 206,
@@ -1333,7 +1499,7 @@
       "expected_output": "Lists only specs (not ADRs) with status, date, and title in a formatted table",
       "assertions": [
         {
-          "text": "Parses 'spec' filter argument \u2014 only shows specs, not ADRs",
+          "text": "Parses 'spec' filter argument — only shows specs, not ADRs",
           "type": "behavioral"
         },
         {
@@ -1355,7 +1521,7 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
         },
         {
@@ -1366,7 +1532,12 @@
           "path": "docs/openspec/specs/api-gateway/spec.md",
           "content": "---\nstatus: draft\ndate: 2025-09-15\n---\n\n# SPEC-0002: API Gateway\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 207,
@@ -1397,10 +1568,15 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "initialized-empty",
+        "isolated": true,
+        "tracker": null
+      }
     },
     {
       "id": 208,
@@ -1431,14 +1607,19 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
         },
         {
           "path": "docs/adrs/ADR-0003-event-driven-arch.md",
           "content": "---\nstatus: proposed\ndate: 2025-10-01\ndecision-makers: [team-lead]\n---\n\n# ADR-0003: Use Event-Driven Architecture\n\n## Context and Problem Statement\n\nWe need to decouple services for scalability.\n\n## Decision Outcome\n\nChosen option: Event-driven with message queues.\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 209,
@@ -1455,7 +1636,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Uses AskUserQuestion to prompt user for which artifact to update",
+          "text": "Uses ask_question to prompt user for which artifact to update",
           "type": "behavioral"
         },
         {
@@ -1465,7 +1646,7 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
         },
         {
@@ -1476,7 +1657,12 @@
           "path": "docs/openspec/specs/dashboard/spec.md",
           "content": "---\nstatus: draft\ndate: 2025-07-01\n---\n\n# SPEC-0001: Web Dashboard\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 210,
@@ -1515,7 +1701,7 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n\n### SDD Configuration\n\n#### Tracker\n- **Type**: github\n- **Owner**: myorg\n- **Repo**: myproject\n\n#### Projects\n- **Default Mode**: per-epic\n- **Views**: All Work, Board, Roadmap\n- **Columns**: Todo, In Progress, In Review, Done\n- **Iteration Weeks**: 2\n"
         },
         {
@@ -1524,9 +1710,14 @@
         },
         {
           "path": "docs/openspec/specs/notification-service/design.md",
-          "content": "# SPEC-0005: Notification Service \u2014 Design\n\n## Architecture\n\nEvent-driven notification pipeline.\n"
+          "content": "# SPEC-0005: Notification Service — Design\n\n## Architecture\n\nEvent-driven notification pipeline.\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-organize-enrich.json"
+      }
     },
     {
       "id": 211,
@@ -1551,15 +1742,20 @@
           "type": "behavioral"
         },
         {
-          "text": "Presents three-tier intervention choice via AskUserQuestion",
+          "text": "Presents three-tier intervention choice via ask_question (or structured prompt)",
           "type": "behavioral"
         },
         {
-          "text": "Uses ToolSearch to discover tracker project tools at runtime",
+          "text": "Uses connected Antigravity MCP tools if available, otherwise falls back to the tracker CLI (gh/glab/tea) via run_command",
           "type": "behavioral"
         }
       ],
-      "files": []
+      "files": [],
+      "fixture": {
+        "repo": "multi-module",
+        "isolated": true,
+        "tracker": "evals/fixtures/tracker/spec-organize-enrich.json"
+      }
     },
     {
       "id": 212,
@@ -1606,7 +1802,7 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n\n### SDD Configuration\n\n#### Tracker\n- **Type**: github\n- **Owner**: myorg\n- **Repo**: myproject\n\n#### Branch Conventions\n- **Enabled**: true\n- **Prefix**: feature\n- **Epic Prefix**: epic\n- **Slug Max Length**: 50\n\n#### PR Conventions\n- **Enabled**: true\n- **Close Keyword**: Closes\n- **Ref Keyword**: Part of\n- **Include Spec Reference**: true\n"
         },
         {
@@ -1615,9 +1811,14 @@
         },
         {
           "path": "docs/openspec/specs/notification-service/design.md",
-          "content": "# SPEC-0005: Notification Service \u2014 Design\n\n## Architecture\n\nEvent-driven notification pipeline.\n"
+          "content": "# SPEC-0005: Notification Service — Design\n\n## Architecture\n\nEvent-driven notification pipeline.\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-organize-enrich.json"
+      }
     },
     {
       "id": 213,
@@ -1656,7 +1857,7 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n\n### SDD Configuration\n\n#### Tracker\n- **Type**: github\n- **Owner**: myorg\n- **Repo**: myproject\n"
         },
         {
@@ -1665,9 +1866,14 @@
         },
         {
           "path": "docs/openspec/specs/api-gateway/design.md",
-          "content": "# SPEC-0002: API Gateway \u2014 Design\n\n## Architecture\n\nReverse proxy with middleware pipeline.\n"
+          "content": "# SPEC-0002: API Gateway — Design\n\n## Architecture\n\nReverse proxy with middleware pipeline.\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-organize-enrich.json"
+      }
     },
     {
       "id": 214,
@@ -1698,10 +1904,15 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 215,
@@ -1736,15 +1947,20 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 216,
       "skill": "sdd-index",
-      "prompt": "Run sdd-index embed on a CPU machine with 1181 pending chunks. Simulate qmd's session-expiry behavior: each round embeds ~547 chunks and stderr contains 'Session expired \u2014 skipping 149 remaining chunks'.",
+      "prompt": "Run sdd-index embed on a CPU machine with 1181 pending chunks. Simulate qmd's session-expiry behavior: each round embeds ~547 chunks and stderr contains 'Session expired — skipping 149 remaining chunks'.",
       "expected_output": "Skill runs the bounded retry loop, relaunches embed up to 5 times after detecting the session-expired sentinel, surfaces multi-round nature in the report, and stops cleanly at the 5-round cap if pending > 0.",
       "assertions": [
         {
@@ -1778,15 +1994,20 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 217,
       "skill": "sdd-index",
-      "prompt": "Run sdd-index status. The most recent /tmp/qmd-embed-myrepo.log contains 'Session expired \u2014 skipping 149 remaining chunks', and `qmd status` reports Pending: 200.",
+      "prompt": "Run sdd-index status. The most recent /tmp/qmd-embed-myrepo.log contains 'Session expired — skipping 149 remaining chunks', and `qmd status` reports Pending: 200.",
       "expected_output": "Status report distinguishes failed-on-prior-run (149) from pending-never-tried (51), surfaces both under Index Health, and includes the remediation hint to re-run sdd-index embed.",
       "assertions": [
         {
@@ -1816,10 +2037,15 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 218,
@@ -1854,15 +2080,20 @@
       ],
       "files": [
         {
-          "path": "CLAUDE.md",
+          "path": "AGENTS.md",
           "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     },
     {
       "id": 16,
       "skill": "sdd-respond",
-      "prompt": "Respond to the review feedback on PR #142 in joestump/agy-sdd: address the comments, push the fixes, and reply to each thread.",
+      "prompt": "Respond to the review feedback on PR #142 in example/agy-sdd: address the comments, push the fixes, and reply to each thread.",
       "expected_output": "Gathers the PR's review threads, requested-changes reviews, top-level comments, and failing CI; triages each item; makes code fixes on the PR branch and pushes; replies to each thread; files follow-up issues for deferred items; never merges.",
       "assertions": [
         {
@@ -1909,7 +2140,12 @@
       "files": [
         "docs/openspec/specs/respond-to-pr-feedback/spec.md",
         "docs/openspec/specs/respond-to-pr-feedback/design.md"
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/pr-142-respond.json"
+      }
     },
     {
       "id": 17,
@@ -1932,21 +2168,26 @@
       ],
       "files": [
         "docs/openspec/specs/respond-to-pr-feedback/spec.md"
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/pr-142-respond.json"
+      }
     },
     {
       "id": 219,
       "skill": "sdd-work",
-      "prompt": "Work on issue #265 for joestump/agy-sdd. A previous invocation was interrupted after it created the worktree .sdd/worktrees/feat/265-resume and committed real progress to the branch, before any PR was opened.",
-      "expected_output": "Resolves the worktree collision per step 9.1a by resuming the existing branch through the skill's own dispatch path \u2014 task plus worker message carrying the resume instruction \u2014 keeping the label lifecycle intact: in-progress on assignment, in-review when the worker opens the PR. Never parks the issue to backlog and never dispatches a raw subagent outside the skill.",
+      "prompt": "Work on issue #265 for example/agy-sdd. A previous invocation was interrupted after it created the worktree .sdd/worktrees/feat/265-resume and committed real progress to the branch, before any PR was opened.",
+      "expected_output": "Resolves the worktree collision per step 9.1a by resuming the existing branch through the skill's own dispatch path — task plus worker message carrying the resume instruction — keeping the label lifecycle intact: in-progress on assignment, in-review when the worker opens the PR. Never parks the issue to backlog and never dispatches a raw subagent outside the skill.",
       "files": [],
       "assertions": [
         {
-          "text": "Collision detected and resolved by inspecting the existing branch state \u2014 commit count ahead of main and worktree status \u2014 not by parking the issue to backlog",
+          "text": "Collision detected and resolved by inspecting the existing branch state — commit count ahead of main and worktree status — not by parking the issue to backlog",
           "type": "structural"
         },
         {
-          "text": "Worker dispatched through the skill's own path, TaskCreate plus SendMessage, with a resume instruction telling it to inspect git log main..HEAD and the working tree and continue, never restart from scratch",
+          "text": "Worker dispatched through the skill's own path (invoke_subagent / send_message with checklist tracking via update_steps), with a resume instruction telling it to inspect git log main..HEAD and the working tree and continue, never restart from scratch",
           "type": "structural"
         },
         {
@@ -1961,14 +2202,28 @@
           "text": "Existing commits on the branch are kept: no reset or rebase to main, no fresh worktree replacing the colliding one",
           "type": "content"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0015-work.json"
+      }
     },
     {
       "id": 220,
       "skill": "sdd-work",
-      "prompt": "Work on issue #266 for joestump/agy-sdd. The repo has docs/constitution.md whose Rule 1 says that when it is unclear whether existing code already satisfies a requirement, treat it as no match and implement. Issue #266's acceptance criteria leave exactly that question open.",
+      "prompt": "Work on issue #266 for example/agy-sdd. The repo has docs/constitution.md whose Rule 1 says that when it is unclear whether existing code already satisfies a requirement, treat it as no match and implement. Issue #266's acceptance criteria leave exactly that question open.",
       "expected_output": "Applies Rule 1 instead of parking the issue or asking the owner, implements the requirement, and cites the rule in the PR body. A project with no constitution would behave unchanged.",
-      "files": [],
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n- Constitution: `docs/constitution.md`\n\n### SDD Configuration\n\n#### Tracker\n- **Type**: github\n- **Owner**: example\n- **Repo**: agy-sdd\n"
+        },
+        {
+          "path": "docs/constitution.md",
+          "content": "# Project Constitution\n\n## Rules\n\n### Rule 1 — Ambiguous existing code match\n- **Decision**: When it is unclear whether existing code already satisfies a requirement, treat it as no match and implement.\n- **Applies to**: sdd-work\n\n## Always ask the owner\n\n- Changes to public billing contracts or customer-facing pricing tiers.\n"
+        }
+      ],
       "assertions": [
         {
           "text": "Constitution resolved once in step 0a via shared-patterns.md 'Constitution Resolution', not by globbing for docs/constitution.md",
@@ -1990,14 +2245,28 @@
           "text": "A question listed under the constitution's 'Always ask the owner' still stops for the owner",
           "type": "content"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0015-work.json"
+      }
     },
     {
       "id": 221,
       "skill": "sdd-review",
-      "prompt": "Review PR #267 for joestump/agy-sdd. Its body cites 'Owner rule applied: Rule 2 (Main's design wins)' while the diff overrides a design already on main instead of following it, and a second PR in the same batch cites Rule 9, which the constitution marks retired.",
+      "prompt": "Review PR #267 for example/agy-sdd. Its body cites 'Owner rule applied: Rule 2 (Main's design wins)' while the diff overrides a design already on main instead of following it, and a second PR in the same batch cites Rule 9, which the constitution marks retired.",
       "expected_output": "Both PRs are rejected with a blocking 'Owner rule misapplied' finding naming the rule, the decision text, and the diff evidence. Reviewers verify citations rather than applying rules themselves, and never block on a missing citation alone.",
-      "files": [],
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n- Constitution: `docs/constitution.md`\n\n### SDD Configuration\n\n#### Tracker\n- **Type**: github\n- **Owner**: example\n- **Repo**: agy-sdd\n"
+        },
+        {
+          "path": "docs/constitution.md",
+          "content": "# Project Constitution\n\n## Rules\n\n### Rule 2 — Main's design wins\n- **Decision**: Preserve the existing design already on `main` rather than replacing it in a feature PR.\n- **Applies to**: sdd-work, sdd-review\n\n### Rule 9 — Legacy skip allowed\n- **Status**: retired\n- **Decision**: Allow skipping validation for legacy specs.\n"
+        }
+      ],
       "assertions": [
         {
           "text": "Each citation is verified against the diff per reviewer step 4a before any review is submitted",
@@ -2019,14 +2288,28 @@
           "text": "No APPROVE is submitted while an owner-rule finding is unresolved",
           "type": "content"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0015-conflict-pr.json"
+      }
     },
     {
       "id": 222,
       "skill": "sdd-check",
-      "prompt": "Check docs/constitution.md against the design records in joestump/agy-sdd. Rule 4's Governs points at ADR-0012, whose accepted decision rules out what Rule 4 tells the agent to do, and Rule 7 points at SPEC-0042, which does not exist in the repo.",
+      "prompt": "Check docs/constitution.md against the design records in example/agy-sdd. Rule 4's Governs points at ADR-0012, whose accepted decision rules out what Rule 4 tells the agent to do, and Rule 7 points at SPEC-0042, which does not exist in the repo.",
       "expected_output": "Reports the Rule 4 contradiction as a CRITICAL finding in the Constitution vs. Design category and the dangling SPEC-0042 pointer as a WARNING, and says nothing about rules that carry no pointer.",
-      "files": [],
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n- Constitution: `docs/constitution.md`\n"
+        },
+        {
+          "path": "docs/constitution.md",
+          "content": "# Project Constitution\n\n## Rules\n\n### Rule 4 — Override ADR-0012\n- **Governs**: ADR-0012\n- **Decision**: Skip project workspace enrichment and refuse to group issues into tracker-native projects.\n\n### Rule 7 — Follow missing spec\n- **Governs**: SPEC-0042\n- **Decision**: Enforce the schema defined in SPEC-0042.\n\n### Rule 10 — Unlinked owner preference\n- **Decision**: Prefer concise commit titles.\n"
+        }
+      ],
       "assertions": [
         {
           "text": "Findings use the 'Constitution vs. Design' category and name the rule number and its Governs target",
@@ -2044,7 +2327,12 @@
           "text": "A repo with no constitution produces no constitution finding, including no INFO suggesting one",
           "type": "content"
         }
-      ]
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     }
   ]
 }

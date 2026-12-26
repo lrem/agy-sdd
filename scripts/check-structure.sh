@@ -13,7 +13,8 @@
 # - constitution files parse and hold decisions only (no code blocks)
 # - shellcheck passes on scripts/*.sh (when installed)
 #
-# Governing: ADR-0029 (skills/_index.json drives skill page generation),
+# Governing: ADR-0021 (eval validation),
+#            ADR-0029 (skills/_index.json drives skill page generation),
 #            ADR-0038 (Antigravity-Native Port)
 
 set -euo pipefail
@@ -263,6 +264,33 @@ else:
             elif any(not isinstance(a.get("text"), str) or not a["text"] for a in assertions):
                 errors.append(f"{evals_path}: eval {label} has an assertion with no text")
 
+            for file_ref in entry.get("files") or []:
+                if isinstance(file_ref, str) and not os.path.exists(file_ref):
+                    errors.append(
+                        f"{evals_path}: eval {label} references missing file '{file_ref}'"
+                    )
+
+            fixture = entry.get("fixture")
+            if fixture is not None:
+                if not isinstance(fixture, dict):
+                    errors.append(f"{evals_path}: eval {label} fixture must be an object")
+                else:
+                    repo_preset = fixture.get("repo")
+                    if not isinstance(repo_preset, str) or not repo_preset:
+                        errors.append(f"{evals_path}: eval {label} fixture missing repo preset")
+                    else:
+                        preset_path = f"evals/fixtures/repos/{repo_preset}.json"
+                        if not os.path.exists(preset_path):
+                            errors.append(
+                                f"{evals_path}: eval {label} references missing repo fixture '{preset_path}'"
+                            )
+                    tracker = fixture.get("tracker")
+                    if tracker is not None:
+                        if not isinstance(tracker, str) or not os.path.exists(tracker):
+                            errors.append(
+                                f"{evals_path}: eval {label} references missing tracker fixture '{tracker}'"
+                            )
+
 for path in sorted(glob.glob("evals/triggers/*.json")):
     name = os.path.basename(path)[: -len(".json")]
     if name not in known:
@@ -343,6 +371,17 @@ if [ -n "$leaky_hits" ]; then
   done <<<"$leaky_hits"
 else
   pass "no stray Claude Code symbols in skills/"
+fi
+
+eval_leaky_pattern='AskUserQuestion|ToolSearch|SendMessage|TaskCreate|TeamCreate|EnterWorktree|CLAUDE_PLUGIN_ROOT|\.claudeignore|\.claude/settings\.json|/autofix-pr|joestump/agy-sdd|/sdd:'
+eval_leaky_hits=$(grep -rnE "$eval_leaky_pattern" evals/evals.json evals/triggers/*.json 2>/dev/null || true)
+if [ -n "$eval_leaky_hits" ]; then
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    fail "Stale Claude-era token in evals: ${line:0:200}"
+  done <<<"$eval_leaky_hits"
+else
+  pass "no stale Claude-era tokens in evals/evals.json or evals/triggers/"
 fi
 
 # --- Constitutions ----------------------------------------------------------

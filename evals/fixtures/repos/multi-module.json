@@ -1,0 +1,35 @@
+{
+  "name": "multi-module",
+  "description": "Multi-module workspace with .gitmodules declaring services/api and services/worker submodules. Supports eval #201 (sdd-adr --module api) and eval #211 (sdd-organize --module worker).",
+  "isolated": true,
+  "files": [
+    {
+      "path": ".gitmodules",
+      "content": "[submodule \"services/api\"]\n\tpath = services/api\n\turl = https://github.com/example/multi-module-api.git\n[submodule \"services/worker\"]\n\tpath = services/worker\n\turl = https://github.com/example/multi-module-worker.git\n"
+    },
+    {
+      "path": "AGENTS.md",
+      "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n\n### Workspace Modules\n\n| Module | Path |\n|--------|------|\n| api | `services/api` |\n| worker | `services/worker` |\n\n### SDD Configuration\n\n#### Tracker\n- **Type**: github\n- **Owner**: example\n- **Repo**: multi-module-app\n\n#### Projects\n- **Default Mode**: per-epic\n- **Views**: All Work, Board, Roadmap\n- **Columns**: Todo, In Progress, In Review, Done\n- **Iteration Weeks**: 2\n"
+    },
+    {
+      "path": "services/api/AGENTS.md",
+      "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n"
+    },
+    {
+      "path": "services/api/docs/adrs/ADR-0001-rest-api.md",
+      "content": "---\nstatus: accepted\ndate: 2026-01-15\ndecision-makers: [api-team]\n---\n\n# ADR-0001: Use REST for Public API Endpoints\n\n## Context and Problem Statement\n\nExternal clients need a predictable public API contract.\n\n## Decision Outcome\n\nChosen option: REST over JSON/HTTPS for external clients.\n"
+    },
+    {
+      "path": "services/worker/AGENTS.md",
+      "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n\n### SDD Configuration\n\n#### Tracker\n- **Type**: github\n- **Owner**: example\n- **Repo**: multi-module-app\n"
+    },
+    {
+      "path": "services/worker/docs/openspec/specs/job-queue/spec.md",
+      "content": "---\nstatus: approved\ndate: 2026-02-01\n---\n\n# SPEC-0003: Background Job Queue\n\n## Overview\n\nAsynchronous background job processing for email, billing, and report generation.\n\n### Requirement: Job Enqueueing\n\nThe worker MUST persist enqueued jobs before acknowledging submission.\n\n#### Scenario: Enqueue success\n\n- **WHEN** a producer submits a valid job payload\n- **THEN** the job is stored in the durable queue and an ID is returned\n\n### Requirement: Retry Backoff\n\nThe worker SHOULD retry transient failures with exponential backoff.\n\n#### Scenario: Transient failure\n\n- **WHEN** a job handler returns a retryable error\n- **THEN** the job is re-queued with increasing delay up to the retry limit\n"
+    },
+    {
+      "path": "services/worker/docs/openspec/specs/job-queue/design.md",
+      "content": "# SPEC-0003: Background Job Queue — Design\n\n## Architecture\n\nDurable queue consumers pulling jobs with bounded concurrency and dead-letter handling.\n"
+    }
+  ]
+}

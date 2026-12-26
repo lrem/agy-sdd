@@ -1,0 +1,97 @@
+{
+  "repo": "example/agy-sdd",
+  "description": "Clean open PRs #101, #102, and #103 referencing SPEC-0009 with passing CI for sdd-review evals (#9, #10).",
+  "labels": [
+    { "name": "in-review", "color": "0E8A16", "description": "PR created, awaiting review" },
+    { "name": "merged", "color": "6E40C9", "description": "PR has been merged" }
+  ],
+  "projects": [],
+  "issues": [
+    {
+      "number": 70,
+      "title": "Implement SPEC-0009 Parallel PR Review and Response",
+      "state": "OPEN",
+      "labels": [{ "name": "epic" }],
+      "assignees": [],
+      "body": "Epic tracking SPEC-0009 implementation.\n",
+      "comments": []
+    },
+    {
+      "number": 71,
+      "title": "Add conflict-marker CI gate helper",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "in-review" }],
+      "assignees": [],
+      "body": "### Branch\n`feature/71-conflict-marker-gate`\n\n### PR Convention\nCloses #71\nPart of #70\nSPEC-0009\n",
+      "comments": []
+    },
+    {
+      "number": 72,
+      "title": "Add round-robin PR pair distribution",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "in-review" }],
+      "assignees": [],
+      "body": "### Branch\n`feature/72-round-robin-distribution`\n\n### PR Convention\nCloses #72\nPart of #70\nSPEC-0009\n",
+      "comments": []
+    },
+    {
+      "number": 73,
+      "title": "Add parent epic closure check on merge",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "in-review" }],
+      "assignees": [],
+      "body": "### Branch\n`feature/73-epic-closure-check`\n\n### PR Convention\nCloses #73\nPart of #70\nSPEC-0009\n",
+      "comments": []
+    }
+  ],
+  "pull_requests": [
+    {
+      "number": 101,
+      "title": "Add conflict-marker CI gate helper",
+      "headRefName": "feature/71-conflict-marker-gate",
+      "baseRefName": "main",
+      "url": "https://github.com/example/agy-sdd/pull/101",
+      "state": "OPEN",
+      "labels": [],
+      "body": "Closes #71\nPart of #70\n\nGoverning: SPEC-0009, ADR-0010\n",
+      "files": ["scripts/check-conflicts.sh"],
+      "diff": "diff --git a/scripts/check-conflicts.sh b/scripts/check-conflicts.sh\nnew file mode 100755\n--- /dev/null\n+++ b/scripts/check-conflicts.sh\n@@ -0,0 +1,6 @@\n+#!/usr/bin/env bash\n+# Governing: SPEC-0009, ADR-0010\n+set -euo pipefail\n+echo \"conflict gate ok\"\n",
+      "statusCheckRollup": [{ "name": "ci / lint", "conclusion": "SUCCESS" }, { "name": "ci / test", "conclusion": "SUCCESS" }],
+      "reviews": [],
+      "reviewThreads": [],
+      "comments": []
+    },
+    {
+      "number": 102,
+      "title": "Add round-robin PR pair distribution",
+      "headRefName": "feature/72-round-robin-distribution",
+      "baseRefName": "main",
+      "url": "https://github.com/example/agy-sdd/pull/102",
+      "state": "OPEN",
+      "labels": [],
+      "body": "Closes #72\nPart of #70\n\nGoverning: SPEC-0009, ADR-0010\n",
+      "files": ["scripts/assign-pairs.py"],
+      "diff": "diff --git a/scripts/assign-pairs.py b/scripts/assign-pairs.py\nnew file mode 100644\n--- /dev/null\n+++ b/scripts/assign-pairs.py\n@@ -0,0 +1,5 @@\n+# Governing: SPEC-0009, ADR-0010\n+def assign_pairs(prs, count):\n+    return {pr: (idx % count) + 1 for idx, pr in enumerate(prs)}\n",
+      "statusCheckRollup": [{ "name": "ci / lint", "conclusion": "SUCCESS" }, { "name": "ci / test", "conclusion": "SUCCESS" }],
+      "reviews": [],
+      "reviewThreads": [],
+      "comments": []
+    },
+    {
+      "number": 103,
+      "title": "Add parent epic closure check on merge",
+      "headRefName": "feature/73-epic-closure-check",
+      "baseRefName": "main",
+      "url": "https://github.com/example/agy-sdd/pull/103",
+      "state": "OPEN",
+      "labels": [],
+      "body": "Closes #73\nPart of #70\n\nGoverning: SPEC-0009, ADR-0010\n",
+      "files": ["scripts/check-epic-closure.py"],
+      "diff": "diff --git a/scripts/check-epic-closure.py b/scripts/check-epic-closure.py\nnew file mode 100644\n--- /dev/null\n+++ b/scripts/check-epic-closure.py\n@@ -0,0 +1,4 @@\n+# Governing: SPEC-0009, ADR-0010\n+def can_close_epic(open_children):\n+    return len(open_children) == 0\n",
+      "statusCheckRollup": [{ "name": "ci / lint", "conclusion": "SUCCESS" }, { "name": "ci / test", "conclusion": "SUCCESS" }],
+      "reviews": [],
+      "reviewThreads": [],
+      "comments": []
+    }
+  ]
+}

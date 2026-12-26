@@ -1,0 +1,15 @@
+{
+  "name": "uninitialized",
+  "description": "Repository with a plain AGENTS.md lacking ## Architecture Context or SDD plugin references, and no docs/adrs/ or docs/openspec/specs/ directories. Used by eval #205 (sdd-prime).",
+  "isolated": true,
+  "files": [
+    {
+      "path": "README.md",
+      "content": "# My Project\n\nWeb application without SDD initialization.\n"
+    },
+    {
+      "path": "AGENTS.md",
+      "content": "# My Project\n\nThis is a web application.\n"
+    }
+  ]
+}

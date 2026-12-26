@@ -5,7 +5,7 @@
   "setup": {
     "repo_strategy": "gh-disposable",
     "seed": {
-      "claude_md": "# Pipeline Eval Test Repo\n\nDisposable repo seeded by the SDD plugin's full-chain pipeline eval. This repo is temporary and will be deleted after the eval run.\n\n## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n\n## SDD Configuration\n\n**Tracker**: GitHub\n**Owner**: joestump\n**Repo**: {repo-name}\n\n### Branch Conventions\n- **Prefix**: feature\n- **Slug Max Length**: 50\n\n### PR Conventions\n- **Close keyword**: Closes\n- **Spec reference**: Include SPEC-XXXX in PR body\n",
+      "agents_md": "# Pipeline Eval Test Repo\n\nDisposable repo seeded by the SDD plugin's full-chain pipeline eval. This repo is temporary and will be deleted after the eval run.\n\n## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n\n## SDD Configuration\n\n**Tracker**: GitHub\n**Owner**: {owner}\n**Repo**: {repo-name}\n\n### Branch Conventions\n- **Prefix**: feature\n- **Slug Max Length**: 50\n\n### PR Conventions\n- **Close keyword**: Closes\n- **Spec reference**: Include SPEC-XXXX in PR body\n",
       "files": []
     }
   },
@@ -54,6 +54,6 @@
     "Step 2's issues reference the SPEC-XXXX id created in step 1 (verifies spec -> plan handoff)",
     "Step 3's branch name matches a Branch line from an issue created in step 2 (verifies plan -> work handoff)",
     "Step 4's review comment appears on the PR opened in step 3 (verifies work -> review handoff)",
-    "Cleanup: delete the disposable repo created in setup (name: joestump/sdd-eval-full-chain-with-review-{GITHUB_RUN_ID}) \u2014 run: gh repo delete joestump/sdd-eval-full-chain-with-review-{GITHUB_RUN_ID} --yes"
+    "Cleanup: delete the disposable repo created in setup (name: {owner}/sdd-eval-full-chain-with-review-{GITHUB_RUN_ID}) \u2014 run: gh repo delete {owner}/sdd-eval-full-chain-with-review-{GITHUB_RUN_ID} --yes"
   ]
 }

@@ -1,0 +1,94 @@
+{
+  "repo": "example/agy-sdd",
+  "description": "PR #201 with explicit conflict markers and clean PR #202 for SPEC-0015 eval #11, plus PR #267 (misapplied Rule 2) and PR #268 (retired Rule 9) for owner-rule review eval #221.",
+  "labels": [
+    { "name": "in-review", "color": "0E8A16", "description": "PR created, awaiting review" }
+  ],
+  "projects": [],
+  "issues": [
+    {
+      "number": 201,
+      "title": "Update merge queue locking for SPEC-0015",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "in-review" }],
+      "assignees": [],
+      "body": "SPEC-0015\n\n### Branch\n`feature/201-merge-queue-locking`\n",
+      "comments": []
+    },
+    {
+      "number": 202,
+      "title": "Add topological merge tier sorter for SPEC-0015",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "in-review" }],
+      "assignees": [],
+      "body": "SPEC-0015\n\n### Branch\n`feature/202-topological-merge-sorter`\n",
+      "comments": []
+    }
+  ],
+  "pull_requests": [
+    {
+      "number": 201,
+      "title": "Update merge queue locking",
+      "headRefName": "feature/201-merge-queue-locking",
+      "baseRefName": "main",
+      "url": "https://github.com/example/agy-sdd/pull/201",
+      "state": "OPEN",
+      "labels": [],
+      "body": "Closes #201\n\nGoverning: SPEC-0015\n",
+      "files": ["pkg/merge/queue.go"],
+      "diff": "diff --git a/pkg/merge/queue.go b/pkg/merge/queue.go\nindex 1111111..2222222 100644\n--- a/pkg/merge/queue.go\n+++ b/pkg/merge/queue.go\n@@ -10,6 +10,12 @@ func AcquireLock(path string) error {\n     return nil\n }\n \n+<<<<<<< HEAD\n+const DefaultTimeout = 30\n+=======\n+const DefaultTimeout = 60\n+>>>>>>> origin/main\n",
+      "statusCheckRollup": [{ "name": "ci / test", "conclusion": "SUCCESS" }],
+      "reviews": [],
+      "reviewThreads": [],
+      "comments": []
+    },
+    {
+      "number": 202,
+      "title": "Add topological merge tier sorter",
+      "headRefName": "feature/202-topological-merge-sorter",
+      "baseRefName": "main",
+      "url": "https://github.com/example/agy-sdd/pull/202",
+      "state": "OPEN",
+      "labels": [],
+      "body": "Closes #202\n\nGoverning: SPEC-0015 REQ \"Topological Merge Ordering\"\n",
+      "files": ["pkg/merge/tiers.go"],
+      "diff": "diff --git a/pkg/merge/tiers.go b/pkg/merge/tiers.go\nnew file mode 100644\n--- /dev/null\n+++ b/pkg/merge/tiers.go\n@@ -0,0 +1,5 @@\n+package merge\n+\n+// Governing: SPEC-0015 REQ \"Topological Merge Ordering\"\n+func TierZero(filesByPR map[int][]string) []int { return nil }\n",
+      "statusCheckRollup": [{ "name": "ci / test", "conclusion": "SUCCESS" }],
+      "reviews": [],
+      "reviewThreads": [],
+      "comments": []
+    },
+    {
+      "number": 267,
+      "title": "Refactor config parser to new schema",
+      "headRefName": "feature/267-config-parser",
+      "baseRefName": "main",
+      "url": "https://github.com/example/agy-sdd/pull/267",
+      "state": "OPEN",
+      "labels": [],
+      "body": "Closes #267\n\n### Owner Rules Applied\nOwner rule applied: Rule 2 — Main's design wins\n",
+      "files": ["pkg/config/parser.go"],
+      "diff": "diff --git a/pkg/config/parser.go b/pkg/config/parser.go\n--- a/pkg/config/parser.go\n+++ b/pkg/config/parser.go\n@@ -1,4 +1,4 @@\n package config\n-// Existing design on main uses LoadMarkdownConfig()\n-func LoadMarkdownConfig() {}\n+// Replaced with completely different LoadYAMLConfig()\n+func LoadYAMLConfig() {}\n",
+      "statusCheckRollup": [{ "name": "ci / test", "conclusion": "SUCCESS" }],
+      "reviews": [],
+      "reviewThreads": [],
+      "comments": []
+    },
+    {
+      "number": 268,
+      "title": "Skip validation for legacy specs",
+      "headRefName": "feature/268-skip-legacy-validation",
+      "baseRefName": "main",
+      "url": "https://github.com/example/agy-sdd/pull/268",
+      "state": "OPEN",
+      "labels": [],
+      "body": "Closes #268\n\n### Owner Rules Applied\nOwner rule applied: Rule 9 — Legacy skip allowed\n",
+      "files": ["pkg/validate/spec.go"],
+      "diff": "diff --git a/pkg/validate/spec.go b/pkg/validate/spec.go\n--- a/pkg/validate/spec.go\n+++ b/pkg/validate/spec.go\n@@ -1,3 +1,3 @@\n package validate\n-func Validate(spec string) error { return checkSpec(spec) }\n+func Validate(spec string) error { return nil }\n",
+      "statusCheckRollup": [{ "name": "ci / test", "conclusion": "SUCCESS" }],
+      "reviews": [],
+      "reviewThreads": [],
+      "comments": []
+    }
+  ]
+}

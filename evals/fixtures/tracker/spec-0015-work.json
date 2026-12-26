@@ -1,0 +1,96 @@
+{
+  "repo": "example/agy-sdd",
+  "description": "Open SPEC-0015 epic and stories for sdd-work evals (#5, #7, #219, #220), including sibling PR #99 modifying pkg/sync/manifest.go, interrupted resume issue #265, and constitution ambiguity issue #266.",
+  "labels": [
+    { "name": "epic", "color": "3E4B9E", "description": "Grouping epic" },
+    { "name": "story", "color": "0075CA", "description": "Implementation story" },
+    { "name": "foundation", "color": "D93F0B", "description": "Foundation story" },
+    { "name": "size/S", "color": "C2E0C6", "description": "Small story" },
+    { "name": "size/M", "color": "FEF2C0", "description": "Medium story" },
+    { "name": "queued", "color": "CCCCCC", "description": "Issue is queued for work" },
+    { "name": "in-progress", "color": "FBCA04", "description": "Agent is actively working" },
+    { "name": "in-review", "color": "0E8A16", "description": "PR created, awaiting review" },
+    { "name": "merged", "color": "6E40C9", "description": "PR has been merged" }
+  ],
+  "projects": [
+    {
+      "number": 1,
+      "title": "SPEC-0015: Parallel Agent Coordination",
+      "url": "https://github.com/orgs/example/projects/1"
+    }
+  ],
+  "issues": [
+    {
+      "number": 40,
+      "title": "Implement SPEC-0015 Parallel Agent Coordination",
+      "state": "OPEN",
+      "labels": [{ "name": "epic" }],
+      "assignees": [],
+      "body": "## Epic\n\nImplements SPEC-0015: Parallel Agent Coordination.\n\n### Stories\n- #42\n- #43\n- #44\n",
+      "comments": []
+    },
+    {
+      "number": 42,
+      "title": "Add lifecycle label transitions to sdd-work",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Enforce single active lifecycle label per SPEC-0015 REQ \"Issue Lifecycle Labels\"\n\n### Acceptance Criteria\n- Remove outgoing label before applying incoming label (`queued` -> `in-progress` -> `in-review` -> `merged`).\n\n### Branch\n`feature/42-add-lifecycle-label-transitions`\n\n### PR Convention\nCloses #42\nPart of #40\nSPEC-0015\n",
+      "comments": []
+    },
+    {
+      "number": 43,
+      "title": "Build pre-flight sibling PR manifest before worker dispatch",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Catalog open PR file ownership per SPEC-0015 REQ \"Pre-Flight PR Awareness\"\n\n### Acceptance Criteria\n- Collect modified files and shared types from open PRs into the manifest injected into workers.\n\n### Branch\n`feature/43-build-sibling-pr-manifest`\n\n### PR Convention\nCloses #43\nPart of #40\nSPEC-0015\n",
+      "comments": []
+    },
+    {
+      "number": 44,
+      "title": "Validate worker diff against protected design paths",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/S" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Revert protected path edits per SPEC-0015 REQ \"Design Document Isolation\"\n\n### Acceptance Criteria\n- Check `git diff --name-only`, revert protected files, and record them in `### Deferred Design Doc Updates`.\n\n### Branch\n`feature/44-validate-protected-paths`\n\n### PR Convention\nCloses #44\nPart of #40\nSPEC-0015\n",
+      "comments": []
+    },
+    {
+      "number": 265,
+      "title": "Resume interrupted worktree for manifest checksum validation",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/S" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Complete manifest checksum validation per SPEC-0015\n\n### Acceptance Criteria\n- Existing branch commits ahead of `main` MUST be preserved and continued rather than restarted.\n\n### Branch\n`feat/265-resume`\n\n### PR Convention\nCloses #265\nSPEC-0015\n",
+      "comments": []
+    },
+    {
+      "number": 266,
+      "title": "Ensure idempotent cache helper matches requirement",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/S" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Ensure cache key normalization exists for SPEC-0015 sync operations.\n\n### Acceptance Criteria\n- Cache keys are normalized consistently. (Unclear whether the existing helper in `pkg/sync/cache.go` already satisfies this requirement.)\n\n### Branch\n`feature/266-idempotent-cache-helper`\n\n### PR Convention\nCloses #266\nSPEC-0015\n",
+      "comments": []
+    }
+  ],
+  "pull_requests": [
+    {
+      "number": 99,
+      "title": "Add shared PR manifest types",
+      "headRefName": "feature/99-shared-manifest-types",
+      "baseRefName": "main",
+      "url": "https://github.com/example/agy-sdd/pull/99",
+      "state": "OPEN",
+      "labels": [{ "name": "foundation" }],
+      "body": "Closes #99\n\nGoverning: SPEC-0015 REQ \"Pre-Flight PR Awareness\"\n",
+      "files": ["pkg/sync/manifest.go"],
+      "diff": "diff --git a/pkg/sync/manifest.go b/pkg/sync/manifest.go\nnew file mode 100644\n--- /dev/null\n+++ b/pkg/sync/manifest.go\n@@ -0,0 +1,8 @@\n+package sync\n+\n+type SiblingPRManifest struct {\n+    FilesByPR   map[int][]string\n+    SharedTypes []string\n+}\n",
+      "statusCheckRollup": [{ "name": "ci / test", "conclusion": "SUCCESS" }],
+      "reviews": [],
+      "reviewThreads": [],
+      "comments": []
+    }
+  ]
+}

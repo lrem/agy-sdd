@@ -1,0 +1,11 @@
+{
+  "name": "populated",
+  "description": "Standard populated SDD repository (uses the checked-out agy-sdd repository artifacts or seeded inline files). Configured against the placeholder tracker example/agy-sdd with max-parallel-agents: 3 for offline eval runs.",
+  "isolated": false,
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "content": "## Architecture Context\n\nThis project uses the [SDD plugin for Antigravity](https://github.com/lrem/agy-sdd) for architecture governance.\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n\n### SDD Configuration\n\n- **Max parallel agents**: 3\n\n#### Tracker\n- **Type**: github\n- **Owner**: example\n- **Repo**: agy-sdd\n\n#### Branch Conventions\n- **Enabled**: true\n- **Prefix**: feature\n- **Epic Prefix**: epic\n- **Slug Max Length**: 50\n\n#### Worktrees\n- **Base Dir**: .sdd/worktrees/\n- **Max Agents**: 3\n- **Auto Cleanup**: false\n- **PR Mode**: ready\n"
+    }
+  ]
+}
