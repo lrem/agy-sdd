@@ -15,7 +15,7 @@ Create per-repository [qmd](https://github.com/tobi/qmd) collections so agents a
 
 <!-- Governing: ADR-0016 (Workspace Mode), SPEC-0014 REQ "Artifact Path Resolution" -->
 
-0. **Resolve artifact paths**: Follow the **Artifact Path Resolution** pattern from `{plugin-root}/references/shared-patterns.md` § "Artifact Path Resolution". If the user's request includes `--module <name>`, scope to that module; otherwise, in a workspace, iterate all modules. The resolved ADR directory is `{adr-dir}` and spec directory is `{spec-dir}`, both per-module in workspace mode.
+0. **Resolve artifact paths**: Follow the **Artifact Path Resolution** pattern from `{plugin-root}/references/shared-patterns.md` § "Artifact Path Resolution". If the user's request includes `--module <name>`, scope to that module; otherwise, in a workspace, iterate all modules. The resolved directories are `{adr-dir}`, `{spec-dir}`, and (when present) `{prd-dir}`, all per-module in workspace mode.
 
 ### Step 1: Parse Subcommand
 
@@ -225,10 +225,10 @@ Per ADR-0026's embed policy, this operation runs silently with a hardware-aware 
    | _any_ | `--foreground` | Foreground (user wants chunk counts inline) |
    | _any_ | `--skip` | No-op — print "Embed skipped per --skip flag" and exit |
 
-3. **Pre-embed scope disclosure** (concrete cross-repo accounting). On `qmd` 2.2+, `qmd embed` supports `-c <collection>` (check via `qmd --help | grep -q -- '-c <name>'`) so embedding can be scoped to this repo's collections without processing unrelated repos' chunks. On older `qmd` versions without `-c`, `qmd embed` operates on the entire index. Before invoking it, call `qmd status` (or the qmd MCP `status` tool) to get the authoritative scope:
+3. **Pre-embed scope disclosure** (concrete cross-repo accounting). On `qmd` 2.2+, `qmd embed` supports `-c <collection>` (check via `qmd embed --help | grep -q -- '-c <name>'`) so embedding can be scoped to this repo's collections without processing unrelated repos' chunks. On older `qmd` versions without `-c`, `qmd embed` operates on the entire index. Before invoking it, call `qmd status` (or the qmd MCP `status` tool) to get the authoritative scope:
 
    - **Total pending across the index**: the `needsEmbedding` field
-   - **Pending attributable to this repo**: identify this-repo collections via **exact prefix match** on the collection name — a collection belongs to this repo if and only if its name equals `{slug}-adrs`, `{slug}-specs`, `{slug}-code`, `{slug}-issues`, or `{slug}-prds` (or `{slug}-{module}-{kind}` in workspace mode, where `{kind}` is one of `adrs`/`specs`/`code`/`issues`/`prds`). **Do NOT use substring match**: a slug like `myrepo` would otherwise spuriously claim collections like `not-myrepo-adrs` belonging to a sibling repo. Match against the full collection name from `collections[]`.
+   - **Pending attributable to this repo**: identify this-repo collections via **exact prefix match** on the collection name — a collection belongs to this repo if and only if its name equals `{slug}-adrs`, `{slug}-specs`, `{slug}-code`, `{slug}-issues`, or `{slug}-prds` (or `{slug}-{module}-{kind}` in workspace mode, where `{kind}` is one of `adrs`/`specs`/`code`/`issues`/`prds`). **Do NOT use substring match**: a slug like `myrepo` would otherwise spuriously claim collections like `not-myrepo-adrs` belonging to a sibling repo. Match against the full collection name from `collections[]`. Estimate this-repo pending by summing `(documents - embedded)` across matched collections.
    - **Pending attributable to other repos** (when falling back to index-wide `qmd embed`): total minus this-repo's share, sampling 2-3 unmatched repo slugs (strip trailing `-{kind}`). Surface concretely:
 
    > "Pending across the index: **{total} chunks**. Of those, **{this} are from {repo}**; **{other} are from {N} other indexed repos** ({sample-repo-slug-1}, {sample-repo-slug-2}, …). Embedding will process all of them in this run."
@@ -237,14 +237,21 @@ Per ADR-0026's embed policy, this operation runs silently with a hardware-aware 
 
 4. **Run the chosen mode inside a bounded retry loop** (Governing: ADR-0031). qmd's embed sessions abort at ~30 minutes with `Session expired — skipping N remaining chunks` and exit 0 — a partial completion that the previous version of this skill mistook for full success. The retry loop closes that gap.
 
-   **Single round** scopes with `-c {collection}` per repo collection when `qmd --help | grep -q -- '-c <name>'` succeeds (qmd 2.2+); otherwise falls back to index-wide `qmd embed --chunk-strategy auto`:
+   **Single round**: build `embed_c_flags` from this repo's **existing** collections (from Step 3 / `qmd collection list`, omitting `-issues` when trackerless, adding `-prds` when present, and using `{repo}-{module}-{kind}` in workspace mode) when `qmd embed --help | grep -q -- '-c <name>'` succeeds (qmd 2.2+); leave `embed_c_flags=()` on older `qmd` for index-wide fallback:
 
    ```bash
-   # Foreground (qmd 2.2+ per-collection; drop -c flags on older qmd)
-   qmd embed --chunk-strategy auto -c "{repo}-adrs" -c "{repo}-specs" -c "{repo}-code" -c "{repo}-issues"
+   embed_c_flags=()
+   if qmd embed --help 2>&1 | grep -q -- '-c <name>'; then
+     for col in "${repo_collections[@]}"; do
+       embed_c_flags+=(-c "$col")
+     done
+   fi
 
-   # Background (add -c "{repo}-prds" when the PRD collection exists)
-   qmd embed --chunk-strategy auto -c "{repo}-adrs" -c "{repo}-specs" -c "{repo}-code" -c "{repo}-issues" > /tmp/qmd-embed-{repo}.log 2>&1
+   # Foreground (use ${embed_c_flags[@]+"..."} for Bash 3.2 + set -u safety)
+   qmd embed --chunk-strategy auto "${embed_c_flags[@]+"${embed_c_flags[@]}"}"
+
+   # Background
+   qmd embed --chunk-strategy auto "${embed_c_flags[@]+"${embed_c_flags[@]}"}" > /tmp/qmd-embed-{repo}.log 2>&1
    ```
 
    The `--chunk-strategy auto` flag uses tree-sitter for Go/TS/JS/Python/Rust files (cleaner chunks at function/class boundaries) and falls back to regex for everything else, including markdown. This produces dramatically better code-search recall than regex chunking and is non-negotiable for code collections.
@@ -273,13 +280,20 @@ Per ADR-0026's embed policy, this operation runs silently with a hardware-aware 
    **Loop control** (background mode — run via `run_command` with a short `WaitMsBeforeAsync` so it runs as a background task and the user gets the prompt back immediately; do NOT poll — Antigravity notifies on completion):
 
    ```bash
+   # Assumes embed_c_flags was populated above; grep only the current round's log
+   # so a prior round's "Session expired" never triggers extra retries.
+   : > /tmp/qmd-embed-{repo}.log
    for round in 1 2 3 4 5; do
-     qmd embed --chunk-strategy auto "${embed_c_flags[@]}" >> /tmp/qmd-embed-{repo}.log 2>&1
+     round_log=/tmp/qmd-embed-{repo}.round.log
+     qmd embed --chunk-strategy auto "${embed_c_flags[@]+"${embed_c_flags[@]}"}" > "$round_log" 2>&1
+     cat "$round_log" >> /tmp/qmd-embed-{repo}.log
      pending=$(qmd status | awk '/Pending:/ {print $2}')
-     [ "$pending" = "0" ] && break
-     grep -qE 'Session expired|skipping remaining' /tmp/qmd-embed-{repo}.log || break
+     [ "$pending" = "0" ] && { rm -f "$round_log"; break; }
+     grep -qE 'Session expired|skipping remaining' "$round_log" || { rm -f "$round_log"; break; }
+     rm -f "$round_log"
    done
    ```
+   _(Note: `qmd status` `Pending:` is index-wide, so scoped `-c` runs stop cleanly once the current round exits without `Session expired`.)_
 
    The runtime completion notification fires when the background task exits.
 

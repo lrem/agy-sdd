@@ -192,7 +192,7 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
    ## Search Results: {query}
 
    Found {A} ADRs, {S} specs, {C} code snippets for "{query}".
-   {When {slug}-prds exists, instead write: Found {A} ADRs, {S} specs, {C} code snippets, {P} PRDs for "{query}".}
+   {When {slug}-prds (or {slug}-{module}-prds) exists, instead write: Found {A} ADRs, {S} specs, {C} code snippets, {P} PRDs for "{query}".}
 
    ### 1. Matching ADRs
 
