@@ -1,0 +1,50 @@
+{
+  "repo": "example/agy-sdd",
+  "description": "Mixed open backlog for spec-less sdd-enrich --backlog eval (#223): labeled epic, already-enriched story, non-epic 'Implement ...' story missing branch/PR/size, and unenriched story with existing size/S.",
+  "labels": [
+    { "name": "epic", "color": "6E40C9", "description": "Grouping epic" },
+    { "name": "story", "color": "0075CA", "description": "Implementation story" },
+    { "name": "size/S", "color": "C2E0C6", "description": "Small story" },
+    { "name": "size/M", "color": "FEF2C0", "description": "Medium story" }
+  ],
+  "projects": [],
+  "issues": [
+    {
+      "number": 70,
+      "title": "Implement Billing Module",
+      "state": "OPEN",
+      "labels": [{ "name": "epic" }],
+      "assignees": [],
+      "body": "## Epic\n\nTracking epic for billing.\n",
+      "comments": []
+    },
+    {
+      "number": 71,
+      "title": "Add invoice PDF export",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Summary\n\nAlready enriched issue.\n\n### Branch\n`feature/71-add-invoice-pdf-export`\n\n### PR Convention\n- **Close keyword**: `Closes #71`\n",
+      "comments": []
+    },
+    {
+      "number": 72,
+      "title": "Implement dark mode toggle",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }],
+      "assignees": [],
+      "body": "## Summary\n\nStandalone backlog item titled 'Implement ...' without an epic label, missing branch, PR convention, and size label.\n",
+      "comments": []
+    },
+    {
+      "number": 73,
+      "title": "Clean up deprecated log helpers",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/S" }],
+      "assignees": [],
+      "body": "## Summary\n\nStandalone maintenance issue missing branch and PR convention, already sized size/S.\n",
+      "comments": []
+    }
+  ],
+  "pull_requests": []
+}

@@ -1,6 +1,6 @@
 ---
 name: sdd-enrich
-description: Retroactively add branch naming, PR convention sections, and missing size labels to existing tracker issue bodies without overwriting existing content. Use when adding branch names to issues, enriching issues, or applying developer workflow conventions to existing issues.
+description: Retroactively add branch naming, PR convention sections, and missing size labels to existing tracker issue bodies without overwriting existing content — supporting spec-scoped (SPEC-XXXX), explicit issue numbers, and spec-less --backlog open issues. Use when adding branch names to issues, enriching spec or backlog issues, or applying developer workflow conventions to existing issues.
 ---
 
 <!-- Governing: ADR-0009 (Branch Naming Conventions), ADR-0015 (Markdown-Native Configuration), SPEC-0011 (Project Organization and Workspace Enrichment), SPEC-0014 REQ "Config Resolution Pattern" -->
@@ -76,7 +76,7 @@ Before iterating issues, sync the `{repo}-issues` qmd collection from the tracke
      - **Linear**: Use connected Linear MCP tools to search issues containing the spec number
      - **Beads**: Use `bd list` or similar via `run_command` to find tasks referencing the spec
    - **Explicit issue-number mode**: Fetch each named issue directly (GitHub: `gh issue view {n} --json number,title,body,labels`; Gitea/GitLab: `references/tracker-gitea.md` / `references/tracker-gitlab.md`).
-   - **Backlog mode (`--backlog`)**: List open issues (GitHub: `gh issue list --state open --json number,title,body,labels --limit 100`; Gitea/GitLab: `references/tracker-gitea.md` / `references/tracker-gitlab.md`), skip epics (`epic` label or `"Implement ..."` title), and keep issues missing `### Branch`, `### PR Convention`, or a `size/*` label.
+   - **Backlog mode (`--backlog`)**: List open issues (GitHub: `gh issue list --state open --json number,title,body,labels --limit 100`; Gitea/GitLab: `references/tracker-gitea.md` / `references/tracker-gitlab.md`), skip issues carrying the `epic` label (do **not** skip on `"Implement ..."` title prefixes — ordinary backlog issues often start with `"Implement"`), and keep issues missing `### Branch`, `### PR Convention`, or a `size/*` label. If the query returns the full limit (e.g., 100 items), warn the user that older unenriched issues may exist beyond the cap and suggest paginating (`gh api --paginate` / `--page`) or re-running `--backlog` after enriching this batch.
 
 7. **For each issue**:
 
@@ -92,8 +92,8 @@ Before iterating issues, sync the `{repo}-issues` qmd collection from the tracke
       - Remove trailing hyphens after truncation
 
    e. Determine if the issue is an epic:
-      - Title starts with "Implement " → epic
       - Has an `epic` label → epic
+      - In spec-scoped mode only: title starts with `"Implement "` → epic (in `--backlog` and explicit-issue modes, rely on the `epic` label alone so ordinary issues like `"Implement dark mode"` are not misclassified)
       - Otherwise → task
 
    f. If `### Branch` section is missing and `branches.enabled` is not `false`, append:
@@ -105,15 +105,13 @@ Before iterating issues, sync the `{repo}-issues` qmd collection from the tracke
       - For epics: `epic` (or `Branch Conventions > Epic Prefix` or `--branch-prefix`)
       - For tasks: `feature` (or `Branch Conventions > Prefix` or `--branch-prefix`)
 
-   g. If `### PR Convention` section is missing and `pr_conventions.enabled` is not `false`, append:
-      ```
+   g. If `### PR Convention` section is missing and `pr_conventions.enabled` is not `false`, append the clean section below (never put template comments inside the block):
+      ```markdown
       ### PR Convention
       - **Close keyword**: `{close-keyword} #{issue-number}`
-      - **Parent epic**: `{ref-keyword} #{epic-number}`   # omit when no parent epic exists
-      - **Spec reference**: `Implements SPEC-XXXX`         # omit when no governing spec exists or Include Spec Reference is false
       ```
+      When a parent epic exists, also add `- **Parent epic**: \`{ref-keyword} #{epic-number}\``. When a governing spec exists and `Include Spec Reference` is not `false`, also add `- **Spec reference**: \`Implements SPEC-XXXX\``. Omit either line whenever absent — never emit placeholder `#{epic-number}` or `SPEC-XXXX` text.
       Tracker-specific close keywords: see `{plugin-root}/references/shared-patterns.md` § "PR Close Keywords".
-      For spec-less standalone backlog issues (no parent epic and no governing spec), emit only the close-keyword line — never emit placeholder `#{epic-number}` or `SPEC-XXXX` text.
       Split-host: when the tracker's host differs from the code host's git remote (see that section's "Split-Host"), the first line is `Tracker: {tracker-owner}/{tracker-repo}#{issue-number}` instead of the close keyword — a bare keyword would resolve against the code host's own numbering on merge.
 
    h. **Auto-create labels** (Governing: SPEC-0011 REQ "Auto-Create Labels"): When applying labels like `epic` or `story` during enrichment, use the try-then-create pattern (see `{plugin-root}/references/shared-patterns.md` § "Try-Then-Create Label Pattern").
@@ -150,7 +148,8 @@ This skill reads the `Branch Conventions` and `PR Conventions` subsections of th
 ## Rules
 
 - MUST accept spec-scoped (`SPEC-XXXX` / capability dir), explicit issue numbers (`3 4 5` / `#3 #4`), and `--backlog` target modes — never require a spec when explicit issues or `--backlog` are given
-- MUST omit `Parent epic` and `Spec reference` lines from `### PR Convention` when an issue has no parent epic or governing spec (never emit placeholders)
+- In `--backlog` and explicit-issue modes, MUST classify epics by the `epic` label only (not `"Implement ..."` title prefixes), and MUST warn when the open-issue query hits its page/item limit (e.g., 100) so older unenriched issues are not missed silently
+- MUST omit `Parent epic` and `Spec reference` lines from `### PR Convention` when an issue has no parent epic or governing spec (never emit placeholders or inline template comments)
 - MUST NOT overwrite existing `### Branch` or `### PR Convention` sections (idempotent)
 - Branch slug MUST be derived from issue title (kebab-case, max 50 chars), not invented
 - PR close keywords MUST match the detected tracker

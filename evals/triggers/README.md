@@ -70,7 +70,7 @@ Note: `docs-site` also renders up to the first 5 `should_trigger: true` queries 
 | `sdd-docs` | 2 | [`sdd-docs.json`](sdd-docs.json) | 20 (10+ / 10-) |
 | `sdd-spec` | 2 | [`sdd-spec.json`](sdd-spec.json) | 20 (10+ / 10-) |
 | `sdd-adr` | 3 | [`sdd-adr.json`](sdd-adr.json) | 20 (10+ / 10-) |
-| `sdd-enrich` | 3 | [`sdd-enrich.json`](sdd-enrich.json) | 20 (10+ / 10-) |
+| `sdd-enrich` | 3 | [`sdd-enrich.json`](sdd-enrich.json) | 21 (11+ / 10-) |
 | `sdd-index` | 3 | [`sdd-index.json`](sdd-index.json) | 20 (12+ / 8-) |
 | `sdd-init` | 3 | [`sdd-init.json`](sdd-init.json) | 20 (10+ / 10-) |
 | `sdd-list` | 3 | [`sdd-list.json`](sdd-list.json) | 20 (10+ / 10-) |
@@ -80,4 +80,4 @@ Note: `docs-site` also renders up to the first 5 `should_trigger: true` queries 
 | `sdd-status` | 3 | [`sdd-status.json`](sdd-status.json) | 20 (10+ / 10-) |
 | `sdd-triage` | 3 | [`sdd-triage.json`](sdd-triage.json) | 20 (10+ / 10-) |
 
-Total: **381 trigger queries** (196 should-trigger, 185 should-NOT-trigger) across 19 skills.
+Total: **382 trigger queries** (197 should-trigger, 185 should-NOT-trigger) across 19 skills.
