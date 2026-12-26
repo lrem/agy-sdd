@@ -5,7 +5,7 @@
   "setup": {
     "repo_strategy": "local-tmp-init",
     "seed": {
-      "claude_md": "# Pipeline Eval Test Repo\n\nDisposable repo seeded by the SDD plugin's pipeline eval suite. Do not push to a remote; do not open issues against any real tracker. The absence of a tracker section below is intentional -- it forces the `tasks.md` fallback per SPEC \"tasks-md-fallback\".\n\n## SDD Configuration\n\n### Branch Conventions\n- **Prefix**: feature/\n- **Slug length**: 40\n\n### PR Conventions\n- **Close keyword**: Closes\n- **Spec reference**: Include SPEC-XXXX in PR body\n",
+      "agents_md": "# Pipeline Eval Test Repo\n\nDisposable repo seeded by the SDD plugin's pipeline eval suite. Do not push to a remote; do not open issues against any real tracker. The absence of a tracker section below is intentional -- it forces the `tasks.md` fallback per SPEC \"tasks-md-fallback\".\n\n## SDD Configuration\n\n### Branch Conventions\n- **Prefix**: feature/\n- **Slug length**: 40\n\n### PR Conventions\n- **Close keyword**: Closes\n- **Spec reference**: Include SPEC-XXXX in PR body\n",
       "files": []
     }
   },

@@ -1,0 +1,86 @@
+{
+  "repo": "example/agy-sdd",
+  "description": "Open epic and story issues referencing SPEC-0005, SPEC-0003, and SPEC-0002 (mixed enriched/unenriched) for sdd-organize and sdd-enrich evals (#210, #211, #212, #213).",
+  "labels": [
+    { "name": "epic", "color": "3E4B9E", "description": "Grouping epic" },
+    { "name": "story", "color": "0075CA", "description": "Implementation story" },
+    { "name": "size/S", "color": "C2E0C6", "description": "Small story" },
+    { "name": "size/M", "color": "FEF2C0", "description": "Medium story" }
+  ],
+  "projects": [],
+  "issues": [
+    {
+      "number": 80,
+      "title": "Implement SPEC-0005 Notification Service",
+      "state": "OPEN",
+      "labels": [{ "name": "epic" }],
+      "assignees": [],
+      "body": "## Epic\n\nGroups all stories implementing SPEC-0005 Notification Service.\n",
+      "comments": []
+    },
+    {
+      "number": 81,
+      "title": "Add email notification delivery worker",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Deliver email notifications per SPEC-0005\n",
+      "comments": []
+    },
+    {
+      "number": 82,
+      "title": "Add push notification provider adapter",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Support push notifications per SPEC-0005\n\n### Branch\n`feature/82-add-push-notification-provider-adapter`\n\n### PR Convention\nCloses #82\nPart of #80\nSPEC-0005\n",
+      "comments": []
+    },
+    {
+      "number": 90,
+      "title": "Implement SPEC-0003 Background Job Queue",
+      "state": "OPEN",
+      "labels": [{ "name": "epic" }],
+      "assignees": [],
+      "body": "## Epic\n\nGroups all stories implementing SPEC-0003 in the worker module.\n",
+      "comments": []
+    },
+    {
+      "number": 91,
+      "title": "Persist enqueued jobs before acknowledgment",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Durable enqueue per SPEC-0003 REQ \"Job Enqueueing\"\n",
+      "comments": []
+    },
+    {
+      "number": 95,
+      "title": "Implement SPEC-0002 API Gateway",
+      "state": "OPEN",
+      "labels": [{ "name": "epic" }],
+      "assignees": [],
+      "body": "## Epic\n\nGroups all stories implementing SPEC-0002 API Gateway.\n",
+      "comments": []
+    },
+    {
+      "number": 96,
+      "title": "Add request rate limiting middleware",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/S" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Rate limit gateway routes per SPEC-0002\n",
+      "comments": []
+    },
+    {
+      "number": 97,
+      "title": "Add upstream timeout circuit breaker",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/S" }],
+      "assignees": [],
+      "body": "## Requirements\n\n- [ ] Trip circuit breaker on repeated timeouts per SPEC-0002\n\n### Branch\n`hotfix/97-add-upstream-timeout-circuit-breaker`\n\n### PR Convention\nCloses #97\nPart of #95\nSPEC-0002\n",
+      "comments": []
+    }
+  ],
+  "pull_requests": []
+}

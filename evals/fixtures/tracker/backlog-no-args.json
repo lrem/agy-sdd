@@ -1,0 +1,76 @@
+{
+  "repo": "example/agy-sdd",
+  "description": "Mixed open backlog for no-argument sdd-work eval (#8): unblocking story, independent feature, blocked story, epic, and issue missing ### Branch.",
+  "labels": [
+    { "name": "epic", "color": "3E4B9E", "description": "Grouping epic" },
+    { "name": "story", "color": "0075CA", "description": "Implementation story" },
+    { "name": "enhancement", "color": "A2EEEF", "description": "Feature enhancement" },
+    { "name": "foundation", "color": "D93F0B", "description": "Foundation story" },
+    { "name": "size/S", "color": "C2E0C6", "description": "Small story" },
+    { "name": "size/M", "color": "FEF2C0", "description": "Medium story" }
+  ],
+  "projects": [
+    {
+      "number": 2,
+      "title": "Auth Module",
+      "url": "https://github.com/orgs/example/projects/2"
+    }
+  ],
+  "issues": [
+    {
+      "number": 60,
+      "title": "Implement Auth Module",
+      "state": "OPEN",
+      "labels": [{ "name": "epic" }],
+      "assignees": [],
+      "body": "## Epic\n\nAuth module implementation covering token issuance, validation, and refresh.\n",
+      "comments": []
+    },
+    {
+      "number": 61,
+      "title": "Add JWT signing key loader",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "foundation" }, { "name": "enhancement" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Summary\n\nLoads and validates JWT signing keys. Blocks #62 and #63.\n\n### Acceptance Criteria\n- Reads key from environment/config and fails loudly if missing.\n\n### Branch\n`feature/61-add-jwt-signing-key-loader`\n\n### PR Convention\nCloses #61\nPart of #60\n",
+      "comments": []
+    },
+    {
+      "number": 62,
+      "title": "Validate bearer tokens on protected routes",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "enhancement" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Dependencies\n\nDepends on #61\n\n### Acceptance Criteria\n- Rejects expired or invalid bearer tokens with HTTP 401.\n\n### Branch\n`feature/62-validate-bearer-tokens`\n\n### PR Convention\nCloses #62\nPart of #60\n",
+      "comments": []
+    },
+    {
+      "number": 63,
+      "title": "Rotate signing keys without downtime",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "enhancement" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Dependencies\n\nBlocked by #61\n\n### Acceptance Criteria\n- Supports dual-key verification window during rotation.\n\n### Branch\n`feature/63-rotate-signing-keys`\n\n### PR Convention\nCloses #63\nPart of #60\n",
+      "comments": []
+    },
+    {
+      "number": 64,
+      "title": "Expose health check endpoint with build metadata",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "enhancement" }, { "name": "size/S" }],
+      "assignees": [],
+      "body": "## Summary\n\nIndependent feature with no dependencies.\n\n### Acceptance Criteria\n- Returns `{ status: 'ok', version }` from `/health`.\n\n### Branch\n`feature/64-expose-health-check-endpoint`\n\n### PR Convention\nCloses #64\n",
+      "comments": []
+    },
+    {
+      "number": 65,
+      "title": "Clean up deprecated log formatting helpers",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/S" }],
+      "assignees": [],
+      "body": "## Summary\n\nMinor maintenance issue missing a branch convention section.\n",
+      "comments": []
+    }
+  ],
+  "pull_requests": []
+}
