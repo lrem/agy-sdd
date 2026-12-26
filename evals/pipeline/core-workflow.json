@@ -1,11 +1,11 @@
 {
   "id": "core-workflow",
-  "description": "spec -> plan -> work on a disposable local-tmp repo. Verifies that each skill consumes the prior skill's artifacts cleanly: the spec is parseable by sdd-plan and the issue bodies are parseable by sdd-work.",
+  "description": "spec -> plan -> work on a disposable local-tmp repo. Verifies that each skill consumes the prior skill's artifacts cleanly: the spec is parseable by sdd-plan and the co-located tasks.md fallback artifact is parseable by sdd-work.",
   "cost_class": "low",
   "setup": {
     "repo_strategy": "local-tmp-init",
     "seed": {
-      "agents_md": "# Pipeline Eval Test Repo\n\nDisposable repo seeded by the SDD plugin's pipeline eval suite. Do not push to a remote; do not open issues against any real tracker. The absence of a tracker section below is intentional -- it forces the `tasks.md` fallback per SPEC \"tasks-md-fallback\".\n\n## SDD Configuration\n\n### Branch Conventions\n- **Prefix**: feature/\n- **Slug length**: 40\n\n### PR Conventions\n- **Close keyword**: Closes\n- **Spec reference**: Include SPEC-XXXX in PR body\n",
+      "agents_md": "# Pipeline Eval Test Repo\n\nDisposable repo seeded by the SDD plugin's pipeline eval suite. Do not push to a remote; do not open issues against any real tracker. The absence of a tracker section below is intentional -- it forces the `tasks.md` fallback per SPEC-0006 (\"tasks-md-fallback\").\n\n## SDD Configuration\n\n### Branch Conventions\n- **Prefix**: feature\n- **Slug Max Length**: 40\n\n### PR Conventions\n- **Close keyword**: Closes\n- **Spec reference**: Include SPEC-XXXX in PR body\n",
       "files": []
     }
   },
@@ -22,29 +22,29 @@
     },
     {
       "skill": "sdd-plan",
-      "prompt": "Plan the spec we just created into trackable issues using the tasks.md fallback (no tracker is configured in AGENTS.md, so the fallback should engage automatically).",
+      "prompt": "Plan the spec we just created using the tasks.md fallback (no tracker is configured in AGENTS.md, so the fallback should engage automatically).",
       "verify": [
-        "tasks.md exists at the repo root",
-        "tasks.md contains at least one epic entry and at least three story entries",
-        "Each story entry includes a Branch line matching the feature/{N}-{slug} convention from AGENTS.md",
-        "Each story entry includes a PR Convention section with a 'Closes #N' close keyword",
-        "Each story entry references the spec by its SPEC-XXXX id"
+        "A tasks.md file exists co-located with spec.md under docs/openspec/specs/<domain>/tasks.md (and no tasks.md was created at the repo root)",
+        "tasks.md header references the spec by its SPEC-XXXX id (e.g., 'Spec: SPEC-XXXX')",
+        "tasks.md organizes work into numbered '## N. <Section Title>' task groups (at least two sections)",
+        "tasks.md uses parseable checkbox items matching '- [ ] X.Y <description>' under each numbered section",
+        "Each task item references its governing requirement name and SPEC-XXXX id in parentheses"
       ]
     },
     {
       "skill": "sdd-work",
-      "prompt": "Pick the foundation story (or the first story if no foundation was detected) from tasks.md and implement it via a git worktree. Stop after the implementation is committed locally; do not push or open a PR.",
+      "prompt": "Pick the first numbered task group (## 1.) from the spec's tasks.md and implement it via a git worktree. Stop after the implementation is committed locally; do not push or open a PR.",
       "verify": [
         "`git worktree list` reports at least one worktree besides the main one",
-        "A new git branch matching feature/{N}-{slug} exists locally",
-        "At least one commit was made on that branch with files implementing the chosen story",
-        "The commit message references the story id from tasks.md"
+        "A new git branch matching feature/{N}-{slug} (derived from the chosen tasks.md section number and title per AGENTS.md Branch Conventions) exists locally",
+        "At least one commit was made on that branch with files implementing the chosen task group",
+        "The commit message references the chosen section/task IDs from tasks.md and the SPEC-XXXX id"
       ]
     }
   ],
   "final_assertions": [
-    "Step 2's plan references the SPEC-XXXX id created in step 1 (verifies spec -> plan handoff)",
-    "Step 3's branch name matches a Branch line from a story entry in tasks.md (verifies plan -> work handoff)",
+    "Step 2's tasks.md co-locates in the spec directory created in step 1 and references its SPEC-XXXX id (verifies spec -> plan handoff)",
+    "Step 3's branch name and commit reference match a numbered task group ('## N. <Section Title>') in Step 2's tasks.md (verifies plan -> work handoff)",
     "No outbound network calls were made to api.github.com, gitea.*, or gitlab.* (the scenario must not pollute real trackers)",
     "The temp repo was cleaned up after the run (the runner removes the working tree on completion)"
   ]

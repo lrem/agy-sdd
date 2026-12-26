@@ -423,17 +423,18 @@ Ordered for implementation (dependencies respected):
 
    **Generation rules:**
    - Each `### Requirement:` MUST produce at least one task
-   - Group tasks into numbered `## N. Section Title` sections by functional area, ordered by prerequisites
+   - Group tasks into numbered `## N. Section Title` sections by functional area, ordered by prerequisites so `## 1.` is the foundation / first workable task group
    - Checkbox format: `- [ ] X.Y Task description` where X is section number, Y is task number within section
    - Each task MUST reference the governing requirement name and spec number in parentheses
    - Complex requirements with multiple scenarios MAY produce multiple tasks
    - Tasks SHALL be small enough to complete in one coding session with a verifiable completion criterion
    - Progress is tracked by counting `- [x]` (completed) vs `- [ ]` (pending) lines
+   - Do NOT emit tracker epics, `### Branch`, or `### PR Convention` sections in `tasks.md` — no tracker issue numbers exist in fallback mode. `sdd-work` consumes each `## N. Section Title` heading directly as a workable task group and derives the branch name deterministically from the section number, section title, and `Branch Conventions`.
 
 7. **Clean up** any temporary subagents when done via `manage_subagents` (if `--review` or `--scrum` spawned them and cleanup is needed).
 
 8. **Report the plan.** Summarize what was created:
-   - Which tracker was used (or `tasks.md` fallback)
+   - Which tracker was used (or `tasks.md` fallback, reporting the generated `{spec-dir}/{capability-name}/tasks.md` path, section count, and task count)
    - Number of epics and stories created, with how many requirements were grouped into each story
    - **Foundation stories** created (if any), with the `foundation` label and their dependent feature stories
    - **Dependency graph** showing the ordering of foundation stories, serialized stories, and parallelizable stories (Governing: SPEC-0015 REQ "Foundation Story Detection")
@@ -493,7 +494,7 @@ Follow the standard protocol from `{plugin-root}/references/shared-patterns.md` 
 - MUST enrich projects after creation with descriptions, READMEs, views, iterations (GitHub) or milestones, columns, dependencies (Gitea, GitLab) (Governing: SPEC-0011, ADR-0012)
 - Enrichment failures MUST be skipped and reported, never fail the entire operation (Governing: SPEC-0011 REQ "Graceful Degradation")
 - `Projects > Views`, `Projects > Columns`, `Projects > Iteration Weeks` in the active project memory file are all optional with sensible defaults — do NOT overwrite existing keys when they are absent
-- Story issues MUST be consumable by `sdd-work` and `sdd-review` — they use the same `### Branch` and `### PR Convention` structural sections (Governing: SPEC-0010 REQ "Downstream Compatibility")
+- Story issues MUST be consumable by `sdd-work` and `sdd-review` — in tracker mode they use the same `### Branch` and `### PR Convention` structural sections (Governing: SPEC-0010 REQ "Downstream Compatibility"); in `tasks.md` fallback mode write `{spec-dir}/{capability-name}/tasks.md` with numbered `## N. Section Title` groups and `- [ ] X.Y` checkboxes (Governing: ADR-0007, SPEC-0006)
 - When `--scrum` is set, organize and enrich MUST run automatically after grooming — NEVER require the user to run `sdd-organize` or `sdd-enrich` separately (Governing: SPEC-0012 REQ "Automatic Organize and Enrich")
 - Stories that involve HTTP endpoints MUST include a `## Security Checklist` section with authentication, input validation, output encoding, rate limiting, and body size limit items (Governing: ADR-0018, SPEC-0016 REQ "Security Checklist in Issues")
 - The security checklist MUST NOT be added to stories that do not involve HTTP endpoints (DB migrations, background jobs, CLI commands, library refactoring, etc.) (Governing: SPEC-0016 REQ "Security Checklist in Issues")
