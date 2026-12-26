@@ -16,7 +16,7 @@
     "should_trigger": true
   },
   {
-    "query": "format these existing issues with our standard branch and PR sections",
+    "query": "sdd-enrich --backlog to backfill branch and PR sections on open issues without a spec",
     "should_trigger": true
   },
   {

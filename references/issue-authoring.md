@@ -94,8 +94,8 @@ Used for companion test stories that cover UI feature stories (per ADR-0019). Bo
 ### PR Convention
 
 - **Close keyword**: `{tracker-specific keyword from shared-patterns.md § PR Close Keywords} #{this-issue-number}`
-- **Parent epic**: `Part of #{epic-issue-number}`
-- **Spec reference**: `Implements SPEC-XXXX REQ "{Requirement Name}"`
+- **Parent epic**: `Part of #{epic-issue-number}` (omit when no parent epic exists)
+- **Spec reference**: `Implements SPEC-XXXX REQ "{Requirement Name}"` (omit for spec-less issues or when `Include Spec Reference` is `false`)
 ```
 
 Use the project memory file (`AGENTS.md`, `GEMINI.md`, or `CLAUDE.md`) `### SDD Configuration` `#### PR Conventions` settings when available (Close Keyword, Ref Keyword, Include Spec Reference) — see `shared-patterns.md` § Config Resolution.
@@ -174,7 +174,7 @@ Required sections, in order:
 
 ### Enrichment Sections
 
-Used by `sdd-enrich` to append `### Branch` and `### PR Convention` sections to existing issues that lack them. Enrichment NEVER replaces existing content — it only appends missing sections. The templates are the same as the story-issue versions above (see "Branch Section Template" in `shared-patterns.md` and "PR Convention Template" above).
+Used by `sdd-enrich` to append `### Branch` and `### PR Convention` sections to existing issues that lack them (spec-scoped, explicit issue numbers, or `--backlog`). Enrichment NEVER replaces existing content — it only appends missing sections. The templates are the same as the story-issue versions above (see "Branch Section Template" in `shared-patterns.md` and "PR Convention Template" above); omit `Parent epic` and `Spec reference` lines when absent.
 
 ## Cross-Cutting Conventions
 

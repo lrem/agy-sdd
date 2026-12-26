@@ -1417,7 +1417,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Applies semantic topic filter — matches ADRs/specs related to auth, sessions, tokens, access control",
+          "text": "Applies semantic topic filter \u2014 matches ADRs/specs related to auth, sessions, tokens, access control",
           "type": "behavioral"
         },
         {
@@ -1499,7 +1499,7 @@
       "expected_output": "Lists only specs (not ADRs) with status, date, and title in a formatted table",
       "assertions": [
         {
-          "text": "Parses 'spec' filter argument — only shows specs, not ADRs",
+          "text": "Parses 'spec' filter argument \u2014 only shows specs, not ADRs",
           "type": "behavioral"
         },
         {
@@ -1710,7 +1710,7 @@
         },
         {
           "path": "docs/openspec/specs/notification-service/design.md",
-          "content": "# SPEC-0005: Notification Service — Design\n\n## Architecture\n\nEvent-driven notification pipeline.\n"
+          "content": "# SPEC-0005: Notification Service \u2014 Design\n\n## Architecture\n\nEvent-driven notification pipeline.\n"
         }
       ],
       "fixture": {
@@ -1811,7 +1811,7 @@
         },
         {
           "path": "docs/openspec/specs/notification-service/design.md",
-          "content": "# SPEC-0005: Notification Service — Design\n\n## Architecture\n\nEvent-driven notification pipeline.\n"
+          "content": "# SPEC-0005: Notification Service \u2014 Design\n\n## Architecture\n\nEvent-driven notification pipeline.\n"
         }
       ],
       "fixture": {
@@ -1866,7 +1866,7 @@
         },
         {
           "path": "docs/openspec/specs/api-gateway/design.md",
-          "content": "# SPEC-0002: API Gateway — Design\n\n## Architecture\n\nReverse proxy with middleware pipeline.\n"
+          "content": "# SPEC-0002: API Gateway \u2014 Design\n\n## Architecture\n\nReverse proxy with middleware pipeline.\n"
         }
       ],
       "fixture": {
@@ -1960,7 +1960,7 @@
     {
       "id": 216,
       "skill": "sdd-index",
-      "prompt": "Run sdd-index embed on a CPU machine with 1181 pending chunks. Simulate qmd's session-expiry behavior: each round embeds ~547 chunks and stderr contains 'Session expired — skipping 149 remaining chunks'.",
+      "prompt": "Run sdd-index embed on a CPU machine with 1181 pending chunks. Simulate qmd's session-expiry behavior: each round embeds ~547 chunks and stderr contains 'Session expired \u2014 skipping 149 remaining chunks'.",
       "expected_output": "Skill runs the bounded retry loop, relaunches embed up to 5 times after detecting the session-expired sentinel, surfaces multi-round nature in the report, and stops cleanly at the 5-round cap if pending > 0.",
       "assertions": [
         {
@@ -2007,7 +2007,7 @@
     {
       "id": 217,
       "skill": "sdd-index",
-      "prompt": "Run sdd-index status. The most recent /tmp/qmd-embed-myrepo.log contains 'Session expired — skipping 149 remaining chunks', and `qmd status` reports Pending: 200.",
+      "prompt": "Run sdd-index status. The most recent /tmp/qmd-embed-myrepo.log contains 'Session expired \u2014 skipping 149 remaining chunks', and `qmd status` reports Pending: 200.",
       "expected_output": "Status report distinguishes failed-on-prior-run (149) from pending-never-tried (51), surfaces both under Index Health, and includes the remediation hint to re-run sdd-index embed.",
       "assertions": [
         {
@@ -2179,11 +2179,11 @@
       "id": 219,
       "skill": "sdd-work",
       "prompt": "Work on issue #265 for example/agy-sdd. A previous invocation was interrupted after it created the worktree .sdd/worktrees/feat/265-resume and committed real progress to the branch, before any PR was opened.",
-      "expected_output": "Resolves the worktree collision per step 9.1a by resuming the existing branch through the skill's own dispatch path — task plus worker message carrying the resume instruction — keeping the label lifecycle intact: in-progress on assignment, in-review when the worker opens the PR. Never parks the issue to backlog and never dispatches a raw subagent outside the skill.",
+      "expected_output": "Resolves the worktree collision per step 9.1a by resuming the existing branch through the skill's own dispatch path \u2014 task plus worker message carrying the resume instruction \u2014 keeping the label lifecycle intact: in-progress on assignment, in-review when the worker opens the PR. Never parks the issue to backlog and never dispatches a raw subagent outside the skill.",
       "files": [],
       "assertions": [
         {
-          "text": "Collision detected and resolved by inspecting the existing branch state — commit count ahead of main and worktree status — not by parking the issue to backlog",
+          "text": "Collision detected and resolved by inspecting the existing branch state \u2014 commit count ahead of main and worktree status \u2014 not by parking the issue to backlog",
           "type": "structural"
         },
         {
@@ -2221,7 +2221,7 @@
         },
         {
           "path": "docs/constitution.md",
-          "content": "# Project Constitution\n\n## Rules\n\n### Rule 1 — Ambiguous existing code match\n- **Decision**: When it is unclear whether existing code already satisfies a requirement, treat it as no match and implement.\n- **Applies to**: sdd-work\n\n## Always ask the owner\n\n- Changes to public billing contracts or customer-facing pricing tiers.\n"
+          "content": "# Project Constitution\n\n## Rules\n\n### Rule 1 \u2014 Ambiguous existing code match\n- **Decision**: When it is unclear whether existing code already satisfies a requirement, treat it as no match and implement.\n- **Applies to**: sdd-work\n\n## Always ask the owner\n\n- Changes to public billing contracts or customer-facing pricing tiers.\n"
         }
       ],
       "assertions": [
@@ -2264,7 +2264,7 @@
         },
         {
           "path": "docs/constitution.md",
-          "content": "# Project Constitution\n\n## Rules\n\n### Rule 2 — Main's design wins\n- **Decision**: Preserve the existing design already on `main` rather than replacing it in a feature PR.\n- **Applies to**: sdd-work, sdd-review\n\n### Rule 9 — Legacy skip allowed\n- **Status**: retired\n- **Decision**: Allow skipping validation for legacy specs.\n"
+          "content": "# Project Constitution\n\n## Rules\n\n### Rule 2 \u2014 Main's design wins\n- **Decision**: Preserve the existing design already on `main` rather than replacing it in a feature PR.\n- **Applies to**: sdd-work, sdd-review\n\n### Rule 9 \u2014 Legacy skip allowed\n- **Status**: retired\n- **Decision**: Allow skipping validation for legacy specs.\n"
         }
       ],
       "assertions": [
@@ -2307,7 +2307,7 @@
         },
         {
           "path": "docs/constitution.md",
-          "content": "# Project Constitution\n\n## Rules\n\n### Rule 4 — Override ADR-0012\n- **Governs**: ADR-0012\n- **Decision**: Skip project workspace enrichment and refuse to group issues into tracker-native projects.\n\n### Rule 7 — Follow missing spec\n- **Governs**: SPEC-0042\n- **Decision**: Enforce the schema defined in SPEC-0042.\n\n### Rule 10 — Unlinked owner preference\n- **Decision**: Prefer concise commit titles.\n"
+          "content": "# Project Constitution\n\n## Rules\n\n### Rule 4 \u2014 Override ADR-0012\n- **Governs**: ADR-0012\n- **Decision**: Skip project workspace enrichment and refuse to group issues into tracker-native projects.\n\n### Rule 7 \u2014 Follow missing spec\n- **Governs**: SPEC-0042\n- **Decision**: Enforce the schema defined in SPEC-0042.\n\n### Rule 10 \u2014 Unlinked owner preference\n- **Decision**: Prefer concise commit titles.\n"
         }
       ],
       "assertions": [
@@ -2332,6 +2332,53 @@
         "repo": "populated",
         "isolated": false,
         "tracker": null
+      }
+    },
+    {
+      "id": 223,
+      "skill": "sdd-enrich",
+      "prompt": "Run sdd-enrich --backlog to add missing branch and PR conventions to open backlog issues without a spec",
+      "expected_output": "Scans open non-epic issues missing ### Branch, ### PR Convention, or size/* without requiring a SPEC-XXXX target, omitting absent parent-epic and spec-reference lines",
+      "assertions": [
+        {
+          "text": "Runs in --backlog mode without requiring or failing on a missing SPEC-XXXX target",
+          "type": "behavioral"
+        },
+        {
+          "text": "Skips Steps 2-3 (spec resolution and pairing validation) when no spec target is given",
+          "type": "behavioral"
+        },
+        {
+          "text": "Skips epic issues and processes only open non-epic issues missing ### Branch, ### PR Convention, or size/*",
+          "type": "behavioral"
+        },
+        {
+          "text": "Appends ### Branch derived from issue title in kebab-case matching Branch Conventions from AGENTS.md",
+          "type": "format"
+        },
+        {
+          "text": "Omits Parent epic and Spec reference lines from ### PR Convention for spec-less standalone issues (no placeholders)",
+          "type": "content"
+        },
+        {
+          "text": "Adds a missing size/* label without altering existing size labels",
+          "type": "behavioral"
+        },
+        {
+          "text": "Reports summary of enriched, skipped, and failed issues",
+          "type": "content"
+        }
+      ],
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n\n### SDD Configuration\n\n#### Tracker\n- **Type**: github\n- **Owner**: myorg\n- **Repo**: myproject\n\n#### Branch Conventions\n- **Enabled**: true\n- **Prefix**: feature\n- **Epic Prefix**: epic\n- **Slug Max Length**: 50\n\n#### PR Conventions\n- **Enabled**: true\n- **Close Keyword**: Closes\n- **Ref Keyword**: Part of\n- **Include Spec Reference**: true\n"
+        }
+      ],
+      "fixture": {
+        "repo": "initialized-empty",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/backlog-no-args.json"
       }
     }
   ]
