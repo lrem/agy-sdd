@@ -38,27 +38,26 @@ Load existing ADRs and specs into the session so responses are grounded in the r
    3. Otherwise, invoke `qmd update`. The update is silent on success when the diff is empty. If the update added/modified/removed any documents, print exactly one line in the report header (between the `## Architecture Context Loaded` heading and the section tables): `Refreshed index ({a} added, {m} updated, {r} removed across this repo's collections)`.
    4. After the update, check status again via the `qmd` MCP `status` tool (or CLI `qmd status`) to find the remaining unembedded / pending count across this repo's collections. If non-zero, surface a one-line note in the report header (after the refresh line, if any): `{N} chunks unembedded — run \`sdd-index embed\` (≈{seconds}s on this machine, foreground; or wait for the next mutation skill to backfill)`. Do NOT prompt via `ask_question` — the surface is informational, not a decision the user needs to make right now.
 
-2. **Retrieve artifacts via qmd** (unified path for all modes, v5.1.0+):
+2. **Retrieve artifacts** (v5.1.0+):
 
-   <!-- Governing: ADR-0024 (qmd as hard dependency), SPEC-0019 REQ "qmd-Smart Context Loading" -->
+   <!-- Governing: ADR-0024 (qmd as hard dependency), ADR-0027 (Authoritative Partitioning), SPEC-0019 REQ "qmd-Smart Context Loading" -->
 
-   Artifact retrieval routes through `qmd`, but the two modes use different primitives: untargeted mode is an *exhaustive enumeration* (no ranking involved), topic-filtered mode is a *ranked hybrid search*. Do not use `qmd query` for the exhaustive case — it requires a real query string, and an empty query is not a wildcard (see `{plugin-root}/references/qmd-helpers.md` § "Exhaustive Retrieval (list-all)").
+   The two modes use different primitives: untargeted mode is a *deterministic local catalog scan* via `summary.py` (no full-corpus LLM reads), while topic-filtered mode is a *ranked hybrid search* via `qmd query`. Do not use `qmd query` for the exhaustive case — it requires a real query string, and an empty query is not a wildcard (see `{plugin-root}/references/qmd-helpers.md` § "Exhaustive Retrieval (list-all)").
 
    **For untargeted priming** (`sdd-prime` with no topic):
-   - Enumerate all ADRs with `qmd ls {repo}-adrs` and all specs with `qmd ls {repo}-specs` via `run_command`, then read each document (via `qmd get`/`qmd multi-get` or directly from disk with `read_file`) per `qmd-helpers.md` § "Exhaustive Retrieval (list-all)"
-   - In workspace mode, repeat for each module's per-module collections (`{repo}-{module}-adrs`, etc.)
-   - If `qmd ls` is unavailable or errors, fall back to direct file enumeration via `run_command` (`find`) over `{adr-dir}/*.md`, `{spec-dir}/*/spec.md`, and `{prd-dir}/PRD-*.md` (acceptable for exhaustive listing only — no ranking is involved)
+   - Run the fast stdlib catalog helper via `run_command` instead of reading every ADR, spec, and PRD file into context:
+     ```bash
+     python3 {plugin-root}/skills/sdd-graph/lib/summary.py catalog --root .
+     ```
+     Pass `--module <name>` when `--module` is set (and `--format json` when you need structured fields for further formatting).
+   - The helper reuses `skills/sdd-graph/lib/graph.py` discovery and frontmatter parsing to extract IDs, titles, statuses (YAML frontmatter and H1-anchored inline bullets with refinement notes stripped, flagging dual-format corruption), dates, derived `superseded-by` links, ADR `## Decision Outcome` summaries, spec `## Overview` summaries plus requirement/scenario counts, PRD `## Problem`/`## Overview` summaries plus open-questions counts, authoritative vs non-authoritative partitioning, natural ID sorting, and workspace `[module]` aggregation in `< 1s`.
+   - Render the helper's compact tables, `### Artifact Summaries`, optional `### Non-Authoritative (excluded)` footer, and any `### Warnings` directly — do **not** re-read every ADR/spec file with `read_file`.
 
    **For topic-filtered priming** (`sdd-prime {topic}`):
    - Construct a hybrid query with both `lex` (keyword match) and `vec` (semantic match) sub-queries per `{plugin-root}/references/qmd-helpers.md` § "Hybrid Retrieval"
    - Run via `run_command`: `qmd query '<queries>' --json -c {repo}-adrs -c {repo}-specs -n 8 --min-score 0.3` — positional query first, kebab-case flags, `-n` for the result cap, per `qmd-helpers.md` § "Calling via CLI" (the MCP parameter names `limit`/`minScore` are not CLI flags)
    - If zero candidates above the 0.3 score floor, output: `No ADRs or specs matched the topic "{topic}". Try a broader term, or run \`sdd-prime\` without a topic to see all artifacts.`
-
-   For each retrieved artifact (from the query JSON in topic mode, or the document contents in untargeted mode):
-   - Extract: ID, title (from first `#` heading), status, superseded-by (from frontmatter)
-   - For ADRs: extract summary from first 2-3 sentences of `## Decision Outcome`
-   - For specs: extract summary from first sentence of `## Overview`; count requirements and scenarios
-   - Sort by artifact ID number (natural sort: ADR-0001, ADR-0002, ..., SPEC-0001, ...)
+   - For each retrieved candidate in the query JSON, extract ID, title (from first `#` heading), status (via Step 3a), `superseded-by`, and a 2-3 sentence summary (ADR `## Decision Outcome` or spec `## Overview`), sorted by artifact ID number.
 
 3. **Filter non-authoritative artifacts** (applies to untargeted mode; topic-filtered mode surfaces all matches with badges):
    - Partition into authoritative (`accepted`, `proposed`, `draft`, `review`, `approved`, `implemented`, or missing) and non-authoritative (`superseded`, `deprecated`, `rejected`)
@@ -238,6 +237,5 @@ Primed session with {N} ADRs and {M} specs matching "{topic}".
 - In topic-filtered mode, MUST surface non-authoritative artifacts that match the topic with a `⚠ {status}` badge in the table and a "superseded by" note in the summary — do NOT silently exclude them, since topic filtering is for historical/investigative use
 - In workspace aggregate mode, MUST prefix non-authoritative footer entries with the module bracket (e.g., `[api] ADR-XXXX: ...`) consistent with main-table prefixing
 - **v5.0.0+**: MUST run Tier 2 session-start update per Step 1a — `qmd update` on entry unless the index was touched within 60s. Surface refresh diff as one-line note when non-zero; otherwise silent. Surface unembedded chunk count as one-line informational note (no `ask_question`) (Governing: ADR-0026, SPEC-0019 REQ "Tier 2 Session-Start Update via /sdd:prime")
-- **v5.1.0+**: MUST route all artifact retrieval through `qmd`, using the primitive that matches the mode: untargeted mode enumerates exhaustively via `qmd ls` per `qmd-helpers.md` § "Exhaustive Retrieval (list-all)" (`qmd query` with an empty query is NOT a wildcard and MUST NOT be used); topic-filtered mode uses `qmd query '<queries>' -n 8 --min-score 0.3` for top-K relevance (Governing: ADR-0024, proposed refinement; friction report #200)
-- **v5.1.0+**: MUST include an "Artifact Summaries" section in untargeted output — 2-3 sentence summaries for each ADR (from decision outcome) and spec (from overview). This provides context without opening files and is especially valuable for large artifact sets (Governing: proposed enhancement to SPEC-0019)
-- **v5.1.0+**: Summaries are extracted via `qmd` query responses (no additional file reads needed) — use the JSON response's body/content fields and parse to extract summary sentences using simple heuristics (first 2-3 sentences ending with a period)
+- **v5.1.0+**: Untargeted priming MUST invoke `python3 {plugin-root}/skills/sdd-graph/lib/summary.py catalog --root .` (with `--module <name>` when set) instead of reading every ADR/spec file in full into LLM context. Topic-filtered priming MUST use `qmd query '<queries>' --json -c {repo}-adrs -c {repo}-specs -n 8 --min-score 0.3` for top-K relevance (`qmd query` with an empty query is NOT a wildcard and MUST NOT be used) (Governing: ADR-0024, ADR-0027, SPEC-0019)
+- **v5.1.0+**: MUST include an "Artifact Summaries" section in untargeted output — 2-3 sentence summaries for each ADR (from decision outcome) and spec (from overview). In untargeted mode these come from `summary.py catalog`; in topic-filtered mode they come from `qmd query` response bodies — no extra full-file reads needed (Governing: proposed enhancement to SPEC-0019)

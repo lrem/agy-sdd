@@ -61,18 +61,20 @@ Before making any changes, read the current state (with `read_file` and `run_com
 |-----------|-------|---------------|
 | Legacy v3 Headings | Does `{memory-file}` contain `### Design Plugin Configuration` or `### Design Plugin Skills`? | `needs-migration` / `absent` |
 | Memory File | Does `{memory-file}` (`AGENTS.md`, `GEMINI.md`, or `CLAUDE.md`) exist at the target root? | `exists` / `missing` |
+| Memory File Size | Measure `wc -c < "{memory-file}"` against Antigravity's 24,000-byte per-rule truncation cap | `ok (< 20,000 B)` / `warning (20,000–24,000 B)` / `over-cap (> 24,000 B)` |
 | Architecture Context | Does `{memory-file}` contain `## Architecture Context`? | `present` / `missing` |
 | Path References | Does `{memory-file}` contain `docs/adrs/`, `docs/openspec/specs/`, and `docs/prds/`? | `all-present` / `partial` / `missing` |
-| Skills Table | Does the skills table contain ALL plugin-owned skills discovered by enumerating `skills/sdd-*/SKILL.md` in the plugin directory (see Step 2b)? Compare `sdd-*` names in the first column. | `up-to-date` / `outdated` / `missing` |
+| Skills Table | Run `summary.py skills-table --plugin-root {plugin-root} --memory-file {memory-file} --format json` (Step 2b) and check `up_to_date` / `added` | `up-to-date` / `outdated` / `missing` |
 | Workflow Section | Does the Workflow section contain the same steps as the canonical template? | `up-to-date` / `outdated` / `missing` |
 | Session Coordination | Does `{memory-file}` contain `### Session Coordination`? | `present` / `missing` |
 | SDD Configuration | Does `{memory-file}` contain `### SDD Configuration`? | `present` / `missing` |
 | qmd Assumption Note | Does `{memory-file}` include the v5 `### qmd Dependency` section? | `present` / `missing` |
+| Constitution Pointer | Only when a constitution exists per `shared-patterns.md` § "Constitution Resolution": does `{memory-file}` include a compact standing-rules pointer/summary? (Silent / omit row when absent.) | `up-to-date` / `outdated` / `missing` / `n/a` |
 | `.sdd/` Gitignore | Does `.gitignore` contain a `.sdd/` entry? (Required for v5.0.0+ — see ADR-0025 / SPEC-0019 REQ ".sdd Gitignore Enforcement") | `present` / `missing` |
 | Recommended Commands | Which CLI tools (`git`, `gh`, `glab`, `tea`, `qmd`, `python3`) are detected for Antigravity approval summary? | `summarized` |
 | Workspace Modules | Does `### Workspace Modules` exist? (only check if `.gitmodules` exists) | `present` / `missing` / `n/a` |
 
-Display the scan results before proceeding so the user can see what will change.
+If `{memory-file}` is `>= 20,000` bytes, display a prominent warning before making changes: Antigravity truncates each rule file (`AGENTS.md` / `GEMINI.md`) at **24,000 bytes**, so advise moving non-essential prose out of `{memory-file}` (and note exact byte count). Display the scan results before proceeding so the user can see what will change.
 
 ### Step 1: Legacy v3 Migration
 
@@ -103,46 +105,28 @@ b. **Skills table**: Generate the canonical skills table dynamically by enumerat
 
 <!-- Governing: SPEC-0002 REQ "Project Initialization" -->
 
-This is the canonical algorithm for building the plugin-owned portion of the `### SDD Skills` table. It runs whenever Step 2b executes (skills table convergence) and whenever Step 0 needs to know the canonical row set (skills-table status check).
+Run the deterministic stdlib helper instead of calling `read_file` on all 22 `SKILL.md` files:
 
-1. **Locate the plugin's `skills/` directory**. Resolve `{plugin-root}` two directories up from `skills/sdd-init/SKILL.md` — the skills directory is `{plugin-root}/skills/`. If it does not resolve, abort dynamic generation and emit a clear error — do NOT silently fall back to a stale template.
+```bash
+# Converging an existing memory file (additive merge; preserves custom rows):
+python3 {plugin-root}/skills/sdd-graph/lib/summary.py skills-table \
+  --plugin-root {plugin-root} --memory-file {memory-file} --format json
 
-2. **Enumerate `skills/sdd-*/SKILL.md`**. Run `find "{plugin-root}/skills" -maxdepth 2 -path "*/sdd-*/SKILL.md" | sort` via `run_command`. Skip any path that does not exist or has empty frontmatter.
+# Creating a fresh AGENTS.md from agents-md-template.md:
+python3 {plugin-root}/skills/sdd-graph/lib/summary.py skills-table \
+  --plugin-root {plugin-root}
+```
 
-3. **Extract frontmatter** from each `SKILL.md` with `read_file`. The frontmatter is a YAML block between two `---` lines at the top of the file (or directly after a leading HTML comment). Required keys:
-   - `name` — the skill's Antigravity name (e.g., `sdd-adr`)
-   - `description` — the full natural-language description shown for skill matching
+The helper reads every `skills/sdd-*/SKILL.md` YAML frontmatter (`name`, `description`), derives the Purpose column from the first sentence (split on `. `, capped at 80 chars with `…`), orders rows by `{plugin-root}/skills/_index.json` group order (falling back to alphabetical order if `_index.json` is absent or invalid), and outputs a GFM `| Skill | Purpose |` table.
 
-   `disable-model-invocation: true` skills (such as `sdd-list`, `sdd-status`) are INCLUDED in the table — they remain user-invokable even though the model does not trigger them autonomously. No special markup.
+When `--memory-file` is passed, the helper performs a read-only additive merge:
+- Existing rows (including custom user rows and customized `Purpose` text on existing `sdd-*` rows) are preserved verbatim.
+- Only missing `sdd-*` skills are inserted at their canonical anchor position (reported in JSON `added`).
+- If JSON `up_to_date` is `true`, make no edit to the `### SDD Skills` table. Otherwise replace the table body inside `### SDD Skills` with the returned `table` string via `edit_file`.
 
-4. **Derive the Purpose column** for each skill by taking the **first sentence** of `description` (split on `. ` — the period-space boundary separating the human-readable purpose from the `Use when ...` trigger guidance). Drop any trailing period. If the resulting string exceeds 80 characters, truncate at the last word boundary before the 80-character mark and append `…`. Examples:
-   - `description: "Create a new Architecture Decision Record (ADR) using MADR format. Use when ..."` → Purpose: `Create a new Architecture Decision Record (ADR) using MADR format`
-   - `description: "Quick-check code against ADRs and specs for drift. Use when ..."` → Purpose: `Quick-check code against ADRs and specs for drift`
+If `{plugin-root}/skills` does not exist or the helper exits non-zero, abort dynamic generation and emit a clear error — do NOT silently fall back to a stale template.
 
-5. **Order the rows** using the canonical lifecycle ordering below. Skills not in this list are appended at the end, sorted alphabetically by name:
-
-   ```
-   sdd-prd, sdd-adr, sdd-spec, sdd-list, sdd-status, sdd-docs, sdd-init, sdd-prime,
-   sdd-check, sdd-audit, sdd-discover, sdd-plan, sdd-organize, sdd-enrich, sdd-triage,
-   sdd-work, sdd-review, sdd-respond, sdd-graph, sdd-index, sdd-search, sdd-report-friction
-   ```
-
-6. **Build the table** as standard GFM markdown:
-
-   ```markdown
-   | Skill | Purpose |
-   |-------|---------|
-   | `sdd-<name>` | <Purpose> |
-   ...
-   ```
-
-7. **Merge with `{memory-file}`'s existing skills table**:
-   - Parse the existing `### SDD Skills` table (if any). Treat each row's first column (the skill name in backticks, e.g., `` `sdd-plan` ``) as the merge key.
-   - For each generated plugin-owned row whose skill name is NOT already in the existing table, **insert** it at the position implied by the canonical order: walk the generated list in order; insert each missing row immediately after the previous canonical row that IS present, or at the end of the plugin-owned block if no prior anchor exists.
-   - Plugin-owned rows that ARE already present are left untouched (do not rewrite their Purpose column — additive-only rule).
-   - User-added rows (skill names not matching any enumerated plugin skill) are preserved in their original positions.
-
-   Idempotency invariant: running `sdd-init` twice in a row MUST produce zero changes on the second run.
+Idempotency invariant: running `sdd-init` twice in a row MUST produce zero changes on the second run.
 
 c. **Workflow section**: Compare the current Workflow steps against `{plugin-root}/references/agents-md-template.md`. If steps are missing (e.g., a "Review" or "Respond" step), insert them at the correct position and renumber subsequent steps. Preserve existing step content.
 
@@ -151,6 +135,10 @@ d. **Session Coordination section**: If `### Session Coordination` heading is mi
 e. **SDD Configuration section**: If Step 1 produced config markdown and no `### SDD Configuration` section exists yet, append it at the end of the `## Architecture Context` section. If the section already exists, Step 1 already handled the merge.
 
 f. **qmd Assumption Note** (v5.0.0+, per SPEC-0019 REQ "qmd Assumption in Consumer Skills"): Read the `### qmd Dependency` paragraph from `{plugin-root}/references/agents-md-template.md`. If `{memory-file}`'s `## Architecture Context` section does not include this paragraph (match by heading text "qmd Dependency"), append it after the existing intro paragraph and before the `### SDD Skills` heading. This documents that qmd-aware consumer skills MAY assume `qmd` is installed (because `sdd-init` enforced it) and MUST NOT include conditional fallback paths.
+
+g. **Constitution pointer** (Governing: ADR-0037): Resolve the project constitution once via `{plugin-root}/references/shared-patterns.md` § "Constitution Resolution" (`docs/constitution.md` or configured path).
+   - **If no constitution exists**: do nothing and stay completely silent — do NOT add a section, mention a constitution, or prompt the user to create one.
+   - **If a constitution exists**: converge a compact `### Standing Rules (Constitution)` subsection inside `## Architecture Context` so standing owner rules are visible during everyday coding turns too (not only inside the SDD skills that explicitly load `{constitution-path}`). Include a pointer to `{constitution-path}` and a compact one-line bullet per non-retired rule (number + title only, never copying full rule bodies). Before writing, check `{memory-file}` byte size against Antigravity's 24,000-byte per-rule truncation cap: if the inline rule list would push `{memory-file}` to `>= 20,000` bytes, emit the one-line pointer to `{constitution-path}` only and surface a size warning in Step 5.
 
 **Duplicate prevention**: Before inserting any section, check for the section heading. Before inserting a skills table row, check for the skill name. This makes the step idempotent.
 
@@ -165,7 +153,7 @@ Instead, detect available CLIs with `command -v git gh glab tea qmd python3` via
 | `git` | Worktrees (`.sdd/worktrees/`), branches, commits, diffs, pushes |
 | `gh` / `glab` / `tea` | Whichever tracker CLI is installed / configured for the repo |
 | `qmd` | Required semantic indexing and search across ADRs, specs, PRDs, issues, and code |
-| `python3` | Running `skills/sdd-graph/lib/graph.py` |
+| `python3` | Running `skills/sdd-graph/lib/graph.py` and `skills/sdd-graph/lib/summary.py` |
 
 **Optional Antigravity sandbox tip (informational only — never blocking):** Users may optionally whitelist `~/.config/qmd`, `~/.cache/qmd`, and `~/.gnupg` in Antigravity sandbox settings so `qmd` and GPG-signed `git commit` calls succeed without sandbox retry round-trips. This note is strictly informational — `sdd-init` MUST NOT fail if these paths are absent or restricted, and MUST NOT modify any file outside the project memory file (and `.gitignore` per Step 3.5).
 
@@ -317,8 +305,10 @@ Each component is independently idempotent:
 - MUST NOT create submodule memory files without the user's consent, gathered via `ask_question` or plain text
 - MUST write `### Workspace Modules` table in root `{memory-file}` when workspace is detected
 - MUST read canonical template from `{plugin-root}/references/agents-md-template.md` for section-level diffing of non-skills-table content — never hardcode template content in this skill
-- MUST generate the `### SDD Skills` table dynamically by enumerating `skills/sdd-*/SKILL.md` frontmatter at runtime and emitting `sdd-*` rows (see **Skills Table Generation** under Step 2b)
+- MUST generate the `### SDD Skills` table dynamically via `python3 {plugin-root}/skills/sdd-graph/lib/summary.py skills-table --plugin-root {plugin-root} --memory-file {memory-file}` (Step 2b) instead of manually reading all 22 `SKILL.md` files
 - MUST preserve user-added rows in the `### SDD Skills` table during convergence
+- MUST check `{memory-file}` byte size in Step 0 and warn when `>= 20,000` bytes (approaching) or `> 24,000` bytes (exceeding) Antigravity's 24,000-byte per-rule truncation cap
+- When a project constitution exists (per `shared-patterns.md` § "Constitution Resolution"), MUST converge a compact `### Standing Rules (Constitution)` pointer/summary in `{memory-file}` without pushing it past the 24 KB rule cap; when none exists, stay silent (Governing: ADR-0037)
 - MUST display component status scan before making changes
 - MUST report all changes in the final component status table
 - **v5.0.0+**: MUST run the `qmd` preflight (Step -1) before any other check or mutation. If `qmd` is not on PATH, MUST refuse to operate and emit the canonical install message — silent fall-through to the rest of init MUST NOT happen (Governing: ADR-0024, SPEC-0019 REQ "qmd Preflight Enforcement")

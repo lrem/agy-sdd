@@ -25,26 +25,21 @@ List all PRDs, ADRs, and specs in the project with their status, date, and title
    - `spec` -- only show specs
    - `all` or empty -- show all (default)
 
-2. **Scan for ADRs** (unless filter is `spec`):
-   - Find `{adr-dir}/ADR-*.md` files using `run_command` (`find`) (in aggregate mode, scan per-module and prefix results with module name)
-   - For each file, extract `status` and `date` per the **Status Field Extraction** algorithm in Step 3a (`sdd-prime` defines this canonically; `sdd-list` reuses it for the same legacy-format reasons)
-   - Extract the title from the first `# ` heading
-   - Sort by ADR number
+2. **Run the fast catalog helper** (deterministic inventory — do NOT read every artifact file in full):
 
-3. **Scan for specs** (unless filter is `adr`):
-   - Find `{spec-dir}/*/spec.md` files using `run_command` (`find`) (in aggregate mode, scan per-module and prefix results with module name)
-   - For each file, extract `status` and `date` per the **Status Field Extraction** algorithm referenced above
-   - Extract the title from the first `# ` heading (e.g., `SPEC-0001: Web Dashboard`)
-   - Sort by SPEC number
+   ```bash
+   python3 {plugin-root}/skills/sdd-graph/lib/summary.py catalog --root . --format json
+   ```
 
-3b. **Scan for PRDs** (unless filter is `adr` or `spec`; skip silently when `{prd-dir}` does not exist):
-   - Find `{prd-dir}/PRD-*.md` files using `run_command` (`find`) (in aggregate mode, scan per-module and prefix results with module name)
-   - For each file, extract `status` and `date` per the **Status Field Extraction** algorithm referenced above
-   - Extract the title from the first `# ` heading (e.g., `PRD-0001: Faster Checkout`)
-   - Sort by PRD number
-   - Render as their own section, ahead of ADRs and specs, matching the `PRD → ADR → spec` lineage. PRDs are optional (ADR-0036): a project with none shows no PRD section at all — never an empty one, and never a prompt to create one.
+   Pass `--module <name>` when `--module` is set. The helper reuses `skills/sdd-graph/lib/graph.py` discovery and frontmatter parsing across single-module and workspace repos, excludes `0000-template.md` and `README.md`, extracts `title`, `status`, `date`, and `superseded_by` using the canonical **Status Field Extraction** algorithm in `sdd-prime` Step 3a (YAML frontmatter `status:` or H1-anchored inline `- **Status:**` bullets with refinement notes stripped, flagging dual-format corruption), natural-sorts by ID (and by module name first in workspace aggregate mode), and tags entries with `module` when aggregating.
 
-3a. **Status Field Extraction**: same algorithm as `sdd-prime` Step 3a. Briefly: try YAML frontmatter `status:` first; if absent, scan the first 30 lines for a `- **Status:** {value}` bullet (case-insensitive on "Status"); strip any parenthetical refinement notes (split on `(`, trim); if neither form yields a value, render as `—` when *some* artifacts have status, or drop the Status column entirely when *zero* do.
+3. **Filter and include both authoritative and non-authoritative artifacts** (unlike `sdd-prime`, `sdd-list` is an exhaustive inventory, so combine `authoritative[bucket]` and `non_authoritative[bucket]` sorted by module then ID number):
+   - Include `prds` unless filter is `adr` or `spec`. PRDs are optional (ADR-0036): when `prds` is empty, omit the PRD section entirely — never show an empty section or prompt to create one. Render PRDs ahead of ADRs and specs, matching the `PRD → ADR → spec` lineage.
+   - Include `adrs` unless filter is `prd` or `spec`.
+   - Include `specs` unless filter is `prd` or `adr`.
+   - Surface any `warnings` from the helper (such as dual-format status corruption) in a short trailing note.
+
+3a. **Status Field Extraction**: handled deterministically by `summary.py catalog`, mirroring `sdd-prime` Step 3a (YAML frontmatter `status:` first, then H1-anchored inline bullet within 30 lines, stripping parenthetical refinement notes, flagging dual-format corruption). Render missing statuses as `—` when *some* artifacts in the rendered corpus have status, or drop the Status column entirely when *zero* do.
 
 4. **Present results** as a formatted table:
 
@@ -91,6 +86,7 @@ List all PRDs, ADRs, and specs in the project with their status, date, and title
 
 ## Rules
 
-- MUST use the **Status Field Extraction** algorithm in Step 3a to support both YAML-frontmatter and inline-bullet formats — leaving Status blank for legacy repos that use `- **Status:** {value}` is misleading and was reported as a real-world bug
+- MUST invoke `python3 {plugin-root}/skills/sdd-graph/lib/summary.py catalog --root .` (with `--module <name>` when set) instead of manually reading every artifact file in full
+- MUST support both YAML-frontmatter and inline-bullet formats via `summary.py catalog` (Step 3a) — leaving Status blank for legacy repos that use `- **Status:** {value}` is misleading and was reported as a real-world bug
 - MUST drop the Status column entirely when zero artifacts in the rendered corpus have a parseable status; render `—` for missing entries when the column is partially populated. **Workspace aggregate mode**: the rendered corpus is the union across all modules — drop the column only when ZERO artifacts across ALL modules have status. If even one module has status, keep the column
 - MUST strip parenthetical refinement notes from extracted status values (preserved in source files; not rendered in tables)
