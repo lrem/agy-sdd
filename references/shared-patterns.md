@@ -161,7 +161,7 @@ For any keys not found in either project memory file, apply these defaults:
 - **Branch Conventions**: `prefix`=`feature`, `epic_prefix`=`epic`, `slug_max_length`=50, `enabled`=true
 - **PR Conventions**: `close_keyword`=(tracker-specific default), `ref_keyword`="Part of", `include_spec_reference`=true, `enabled`=true
 - **Review**: `max_pairs`=2, `merge_strategy`="squash", `auto_cleanup`=false
-- **Worktrees**: `base_dir`=`.sdd/worktrees/`, `max_agents`=3, `auto_cleanup`=false, `pr_mode`="ready"
+- **Worktrees**: `base_dir`=`.sdd/worktrees/`, `max_agents`=3, `auto_cleanup`=false, `pr_mode`="ready", `assign_issues`=true
 - **Projects**: `default_mode`="per-epic", `views`=["All Work", "Board", "Roadmap"], `columns`=["Todo", "In Progress", "In Review", "Done"], `iteration_weeks`=2
 - **Sizing**: `enabled`=true, anchors per `skills/sdd-triage/SKILL.md` § "The size ladder"
 - **Constitution**: `enabled`=true, `path`=`docs/constitution.md` — when no file exists at the resolved path there is no constitution, and every consumer skill skips the feature silently per § "Constitution Resolution"
@@ -204,6 +204,7 @@ The `### SDD Configuration` section in the active project memory file (`AGENTS.m
 - **Max Agents**: 3
 - **Auto Cleanup**: false
 - **PR Mode**: ready
+- **Assign Issues**: true
 
 #### Projects
 - **Default Mode**: per-epic
