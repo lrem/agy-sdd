@@ -44,7 +44,7 @@ This is the standalone counterpart to `sdd-review`. Where `sdd-review` is **revi
 
    Use connected Antigravity MCP tools for the tracker if available; otherwise use the tracker CLI (`gh`, `glab`, or `tea`) via `run_command`.
 
-3. **Fetch the PR and its feedback**: For each target PR, gather the full feedback surface through connected tracker MCP tools or CLI — `gh`, `glab` per `{plugin-root}/references/shared-patterns.md` § "GitLab Access", or `tea` per § "Gitea Access":
+3. **Fetch the PR and its feedback**: For each target PR, gather the full feedback surface through connected tracker MCP tools or CLI — `gh`, `glab` per `{plugin-root}/references/tracker-gitlab.md`, or `tea` per `{plugin-root}/references/tracker-gitea.md`:
 
    - **PR metadata** (title, body, head/base branch, state):
      - **GitHub**: `gh pr view {number} --json number,title,headRefName,baseRefName,body,url,state`

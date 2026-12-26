@@ -205,7 +205,7 @@ Apply labels uniformly so triage and filtering work consistently. Use the **Try-
 
 | Skill | Auto-applied labels | Optional second label (agent picks) |
 |-------|---------------------|-----------------------------------|
-| `sdd-plan` story issue | `story` (color: `#1D76DB`); plus `epic` (`#6E40C9`) on the parent epic; plus `spec` (`#0E8A16`) on the linked spec issue if produced | None per-story; `foundation` (`#D4A017`) on stories detected as foundations (per `shared-patterns.md` § Foundation Story Detection); `ci` on CI-setup stories; `test` on companion test stories |
+| `sdd-plan` story issue | `story` (color: `#1D76DB`); plus `epic` (`#6E40C9`) on the parent epic; plus `spec` (`#0E8A16`) on the linked spec issue if produced | None per-story; `foundation` (`#D4A017`) on stories detected as foundations (per `references/parallel-coordination.md` § "Foundation Story Detection"); `ci` on CI-setup stories; `test` on companion test stories |
 | `sdd-report-friction` | `skill-friction` (the discriminator that lets the maintainer filter all friction reports) | One of: `bug` / `documentation` / `enhancement` / `usability` (agent picks based on observed defect type) |
 | `sdd-enrich` | None — enrichment overlays existing issues without changing labels | None |
 
@@ -220,9 +220,9 @@ Most issue-body conventions translate across trackers, but a few details differ:
 | **Beads** | Native subtasks instead of markdown task checklists | `sdd-plan` MUST create subtasks via `bd subtask add` for the requirements list, not a markdown checklist. Each subtask gets the requirement name as title, normative statement + WHEN/THEN scenarios as body. |
 | **Jira** | Issue keys are project-scoped (`PROJ-123`) not numeric | Close keywords use the full key. Branch naming uses the full key. Cross-references in PR bodies use the full key. |
 | **Linear** | Same key-scoped pattern as Jira (`TEAM-45`) | Same handling. |
-| **GitLab** | Merge requests, not pull requests; "MR" in user-facing text; issues (`#N`) and MRs (`!N`) are numbered separately; reached through `glab` | PR Convention sections in body should say "MR" when the tracker is GitLab; close keywords go in the MR description, not the issue body. Use `glab` per `shared-patterns.md` § GitLab Access. Group epics as milestones. Create labels before applying them — GitLab auto-creates a missing label with the default color. |
+| **GitLab** | Merge requests, not pull requests; "MR" in user-facing text; issues (`#N`) and MRs (`!N`) are numbered separately; reached through `glab` | PR Convention sections in body should say "MR" when the tracker is GitLab; close keywords go in the MR description, not the issue body. Use `glab` per `references/tracker-gitlab.md`. Group epics as milestones. Create labels before applying them — GitLab auto-creates a missing label with the default color. |
 | **GitHub Projects V2** | Projects are owner-scoped, not repo-scoped, and need an explicit link to appear in the repo's Projects tab | `sdd-plan` MUST link the project to the repo after creation via `gh project link {project-number} --owner {owner} --repo {owner}/{repo}` (per `sdd-plan` Step 5.6). Without this, the project exists but is invisible. |
-| **Gitea** | No project API; reached through `tea`, not an MCP server | Use `tea` and `tea api` per `shared-patterns.md` § Gitea Access. Group epics as milestones. |
+| **Gitea** | No project API; reached through `tea`, not an MCP server | Use `tea` and `tea api` per `references/tracker-gitea.md`. Group epics as milestones. |
 
 For close keywords by tracker, see `shared-patterns.md` § PR Close Keywords. For branch naming by tracker, see `shared-patterns.md` § Branch Naming Conventions.
 

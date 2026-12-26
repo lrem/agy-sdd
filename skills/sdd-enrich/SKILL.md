@@ -67,8 +67,8 @@ Before iterating issues, sync the `{repo}-issues` qmd collection from the tracke
 
 6. **Find existing issues**: Search the tracker for issues referencing the spec number (via `run_command` for CLI trackers or connected Antigravity MCP tools if available):
    - **GitHub**: `gh issue list --search "SPEC-XXXX" --json number,title,body,labels --limit 100`
-   - **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=issues&state=all&limit=50'` (see `{plugin-root}/references/shared-patterns.md` § "Gitea Access")
-   - **GitLab**: `glab issue list -R {owner}/{repo} --search "SPEC-XXXX" --all --output json --per-page 100` (see `{plugin-root}/references/shared-patterns.md` § "GitLab Access"). Write the enriched body back with `glab issue update {n} -R {owner}/{repo} --description-file {file}` — a file, not `--description`, so a multi-line body survives the shell.
+   - **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=issues&state=all&limit=50'` (see `{plugin-root}/references/tracker-gitea.md`)
+   - **GitLab**: `glab issue list -R {owner}/{repo} --search "SPEC-XXXX" --all --output json --per-page 100` (see `{plugin-root}/references/tracker-gitlab.md`). Write the enriched body back with `glab issue update {n} -R {owner}/{repo} --description-file {file}` — a file, not `--description`, so a multi-line body survives the shell.
    - **Jira**: Use connected Jira MCP tools with JQL containing the spec number
    - **Linear**: Use connected Linear MCP tools to search issues containing the spec number
    - **Beads**: Use `bd list` or similar via `run_command` to find tasks referencing the spec

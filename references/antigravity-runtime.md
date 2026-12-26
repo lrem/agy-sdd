@@ -47,7 +47,7 @@ Project-level SDD sections (`## Architecture Context`, `### SDD Configuration`, 
 
 ### Resolution Order
 
-1. **Read**: Check `AGENTS.md`, then `GEMINI.md`, then `CLAUDE.md` at the relevant root (project or module). The **first** file containing `## Architecture Context` or `### SDD Configuration` is the active memory file for all reads and writes in the session.
+1. **Read**: Check `AGENTS.md`, then `GEMINI.md`, then `CLAUDE.md` at the relevant root (project or module). The **first** file containing `## Architecture Context` or `### SDD Configuration` is the active memory file for all reads and writes in the session. When `--module` is **not** specified and root `AGENTS.md` or `GEMINI.md` is already injected into `<user_rules>` in the active session context (containing `## Architecture Context` or `### SDD Configuration`), reuse the injected configuration directly instead of calling `read_file` on the root memory file. Read from disk with `read_file` only when the memory file is absent from `<user_rules>`, when `--module <name>` requires a module-level memory file, or before modifying the file (e.g., `sdd-init` or `sdd-plan`).
 2. **Write** (`sdd-init`, `sdd-plan`): Converge into the file that already carries the SDD sections. On a fresh `sdd-init`, write to **`AGENTS.md`**.
 3. **Never duplicate**: Keep SDD sections in one file only. If a repository stores them in `CLAUDE.md` (for Claude Code compatibility), read and update that file directly rather than copying sections into `AGENTS.md`.
 

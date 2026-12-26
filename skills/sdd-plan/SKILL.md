@@ -223,9 +223,9 @@ Ordered for implementation (dependencies respected):
    5. Target 3-4 stories for a spec with 10-15 requirements (3-5 requirements per story). For specs with 4 or fewer requirements, create 1-2 stories. For a single-requirement spec, create 1 story.
    6. Each story SHOULD target a PR in the 200-500 line range. This is a heuristic — functional cohesion takes priority over line-count targets. Do NOT split functionally cohesive requirements across stories solely to meet the line-count target.
 
-   **5.2a: Foundation Story Detection.** After grouping requirements into stories, analyze the grouped stories to identify shared types, packages, and helper functions needed by two or more stories. Follow the "Foundation Story Detection" pattern in `{plugin-root}/references/shared-patterns.md` § "Foundation Story Detection". (Governing: ADR-0017 Layer 1, SPEC-0015 REQ "Foundation Story Detection")
+   **5.2a: Foundation Story Detection.** After grouping requirements into stories, analyze the grouped stories to identify shared types, packages, and helper functions needed by two or more stories. Follow the "Foundation Story Detection" pattern in `{plugin-root}/references/parallel-coordination.md` § "Foundation Story Detection". (Governing: ADR-0017 Layer 1, SPEC-0015 REQ "Foundation Story Detection")
 
-   **5.2b: Hotspot Analysis.** Before making parallelization decisions, analyze recent git history (via `run_command`) to identify files that are frequent sources of merge conflicts. Follow the "Hotspot Analysis" pattern in `{plugin-root}/references/shared-patterns.md` § "Hotspot Analysis". Stories that modify hotspot files MUST be serialized rather than parallelized. (Governing: ADR-0017 Layer 1, SPEC-0015 REQ "Hotspot Analysis")
+   **5.2b: Hotspot Analysis.** Before making parallelization decisions, analyze recent git history (via `run_command`) to identify files that are frequent sources of merge conflicts. Follow the "Hotspot Analysis" pattern in `{plugin-root}/references/parallel-coordination.md` § "Hotspot Analysis". Stories that modify hotspot files MUST be serialized rather than parallelized. (Governing: ADR-0017 Layer 1, SPEC-0015 REQ "Hotspot Analysis")
 
    **Creating story issues:**
    - Title: a descriptive name reflecting the story's functional area (e.g., "Setup & Configuration", "Core Auth Flow", "Validation & Error Handling")
@@ -239,7 +239,7 @@ Ordered for implementation (dependencies respected):
      - Epics: `` `epic/{issue-number}-{slug}` `` (or custom prefix from `--branch-prefix` or `Branch Conventions > Epic Prefix` in the active project memory file)
      - The slug MUST be derived from the story title using kebab-case, max 50 chars (or `Branch Conventions > Slug Max Length`)
      - This requires a two-pass approach: create the issue first to get the number, then update the body
-     - On GitLab: `glab issue create -R {owner}/{repo} --title "..." --description-file {file} --label ... --yes` (`--yes` skips the confirmation prompt an agent shell cannot answer). It prints the new issue's URL; the number is the path segment after `/-/issues/`. Write the final body back with `glab issue update {n} -R {owner}/{repo} --description-file {file}` (see `{plugin-root}/references/shared-patterns.md` § "GitLab Access")
+     - On GitLab: `glab issue create -R {owner}/{repo} --title "..." --description-file {file} --label ... --yes` (`--yes` skips the confirmation prompt an agent shell cannot answer). It prints the new issue's URL; the number is the path segment after `/-/issues/`. Write the final body back with `glab issue update {n} -R {owner}/{repo} --description-file {file}` (see `{plugin-root}/references/tracker-gitlab.md`)
 
    **5.2.1: Detect HTTP endpoint stories for security checklist injection.**
 
@@ -351,8 +351,8 @@ Ordered for implementation (dependencies respected):
    **5.6: Project grouping.** Unless `--no-projects` is set:
    - **Default (per-epic)**: For each epic, create a tracker-native project and add the epic and its child stories:
      - **GitHub**: Projects V2 via `gh project create`, then `gh project item-add` to add issues. **After creating the project, MUST link it to the repository** using `gh project link {project-number} --owner {owner} --repo {owner}/{repo}` so it appears in the repository's Projects tab.
-     - **Gitea**: Gitea exposes no project API (`repos/{owner}/{repo}/projects` 404s on 1.27), so group each epic as a milestone with `tea milestones create --login {login} --repo {owner}/{repo}` (see `{plugin-root}/references/shared-patterns.md` § "Gitea Access") and report that a project board, if wanted, is made in the web UI.
-     - **GitLab**: Group each epic as a milestone with `glab milestone create -R {owner}/{repo} --title "{epic title}" --description "{spec reference}"` and assign its stories with `glab issue update {n} -R {owner}/{repo} --milestone "{epic title}"` (see `{plugin-root}/references/shared-patterns.md` § "GitLab Access"). Group epics need GitLab Premium and live on the group, not the project, so use one only when the `#### Projects` config names a group and the user asked for epics; otherwise the milestone is the grouping.
+     - **Gitea**: Gitea exposes no project API (`repos/{owner}/{repo}/projects` 404s on 1.27), so group each epic as a milestone with `tea milestones create --login {login} --repo {owner}/{repo}` (see `{plugin-root}/references/tracker-gitea.md`) and report that a project board, if wanted, is made in the web UI.
+     - **GitLab**: Group each epic as a milestone with `glab milestone create -R {owner}/{repo} --title "{epic title}" --description "{spec reference}"` and assign its stories with `glab issue update {n} -R {owner}/{repo} --milestone "{epic title}"` (see `{plugin-root}/references/tracker-gitlab.md`). Group epics need GitLab Premium and live on the group, not the project, so use one only when the `#### Projects` config names a group and the user asked for epics; otherwise the milestone is the grouping.
      - **Jira**: Use existing project scope (no new project needed)
      - **Linear**: Project or cycle
      - **Beads**: No-op (the epic IS the grouping)
@@ -386,15 +386,7 @@ Ordered for implementation (dependencies respected):
    3. **Add iteration field**: Create a "Sprint" iteration field via GraphQL with cycle length from `Projects > Iteration Weeks` (default: 2 weeks). Assign foundation stories to Sprint 1, dependents to Sprint 2, etc.
    4. **Create named views**: Create three views via GraphQL using names from `Projects > Views` (default: "All Work" table, "Board" board, "Roadmap" roadmap). If a default "Table" view exists, rename it to the first configured view.
 
-   **For Gitea:**
-   1. **Create milestones**: One milestone per epic. Assign stories to the milestone corresponding to their epic.
-   2. **Configure board columns**: Create columns from `Projects > Columns` (default: Todo, In Progress, In Review, Done).
-   3. **Create native dependency links**: For each story that depends on another, create a native dependency with `tea api --login {login} -X POST repos/{owner}/{repo}/issues/{index}/dependencies` (see `{plugin-root}/references/shared-patterns.md` § "Gitea Access"), and read it back — `tea api` exits 0 on an error.
-
-   **For GitLab** (all through `glab`, see `{plugin-root}/references/shared-patterns.md` § "GitLab Access"):
-   1. **Create milestones**: One milestone per epic (done in 5.6). Put the README template above in the milestone description with `glab milestone edit {id} -R {owner}/{repo} --description ...`, so the agent-navigable context sits on the grouping like it does on a GitHub project.
-   2. **Configure a board**: `glab issue board create -R {owner}/{repo} --name "{spec title}"`. Its lists (Todo, In Progress, In Review, Done from `Projects > Columns`) are label lists: create one list per lifecycle label with `glab api --hostname {host} -X POST projects/{encoded-path}/boards/{board-id}/lists -f label_id={id}`. Skip and log if board creation fails.
-   3. **Create dependency links**: For each story that depends on another, `glab api --hostname {host} -X POST projects/{encoded-path}/issues/{n}/links -f target_project_id={project-id} -f target_issue_iid={blocker} -f link_type=is_blocked_by`. On a Free-tier project that call fails (blocking links are Premium); create the link with `link_type=relates_to` instead and make sure the story body carries its `Blocked by: #{blocker}` line, which every skill already parses.
+   **For Gitea / GitLab:** Load `{plugin-root}/references/tracker-gitea.md` or `{plugin-root}/references/tracker-gitlab.md` for milestone, board, and native dependency commands (on GitLab Free-tier, fall back to `relates_to` + `Blocked by: #{blocker}` when `is_blocked_by` fails; on Gitea, read back after `tea api` since it exits 0 on errors).
 
    **For other trackers**: Skip tracker-specific enrichment. Log skipped steps in the report.
 
@@ -470,56 +462,17 @@ Follow the standard protocol from `{plugin-root}/references/shared-patterns.md` 
 
 ## Rules
 
-- MUST read both `spec.md` and `design.md` before creating any issues
-- MUST group requirements into 3-4 story-sized issues by functional area — NEVER create one issue per requirement (Governing: SPEC-0010 REQ "Requirement Grouping", ADR-0011)
-- Every `### Requirement:` section in the spec MUST appear in exactly one story's task checklist
-- Every story MUST contain a `## Requirements` section with a task checklist referencing the spec number, requirement names, normative statements, and WHEN/THEN scenarios
-- Task checklist WHEN/THEN pairs MUST be derived from the spec's scenarios, not invented
-- For Beads, MUST use native subtasks (`bd subtask add`) instead of markdown checklists
-- Story groupings SHOULD target 200-500 line PRs — functional cohesion takes priority over line-count targets (Governing: SPEC-0010 REQ "PR Size Target")
-- Coupled requirements (same files, shared data structures) MUST be placed in the same story (Governing: SPEC-0010 REQ "Grouping Heuristics")
-- Use connected Antigravity MCP tools if available for tracker and project operations; otherwise use the tracker CLI (`gh` / `glab` / `tea`) via `run_command` — never assume specific MCP servers are connected (`{plugin-root}/references/antigravity-runtime.md`)
-- MUST follow the Config Resolution pattern from `{plugin-root}/references/shared-patterns.md` § "Config Resolution" to read configuration from the active project memory file (`AGENTS.md`, `GEMINI.md`, or `CLAUDE.md`)
-- MUST offer to save tracker preference to the `### SDD Configuration` section in the active project memory file (defaulting to `AGENTS.md`) when a tracker is selected for the first time
-- When writing config to the project memory file, preserve existing keys — only update changed sections (and never duplicate SDD sections across memory files)
-- Dependency ordering between stories SHOULD reflect logical implementation order, not spec document order
-- Project grouping failures MUST NOT prevent issue creation
-- MUST link created projects to the repository for trackers that support project-repository associations (e.g., GitHub Projects V2 via `gh project link`, Gitea). Without linking, projects are invisible from the repository's Projects tab.
-- Branch slug MUST be derived from the story title (kebab-case, max 50 chars), not invented
-- PR close keywords MUST match the detected tracker
-- `--project` and `--no-projects` are mutually exclusive; if both provided, warn and use `--no-projects`
-- `--no-branches` disables both `### Branch` AND `### PR Convention` sections
-- MUST use the try-then-create pattern (see `{plugin-root}/references/shared-patterns.md` § "Try-Then-Create Label Pattern") for all label applications — never fail on missing labels (Governing: SPEC-0011 REQ "Auto-Create Labels")
-- Every epic and story created MUST carry exactly one `size/*` label per `{plugin-root}/references/shared-patterns.md` § "Size Labels", unless `#### Sizing > Enabled` is `false`; with `--scrum`, the Scrum Master's size is that label
-- MUST enrich projects after creation with descriptions, READMEs, views, iterations (GitHub) or milestones, columns, dependencies (Gitea, GitLab) (Governing: SPEC-0011, ADR-0012)
-- Enrichment failures MUST be skipped and reported, never fail the entire operation (Governing: SPEC-0011 REQ "Graceful Degradation")
-- `Projects > Views`, `Projects > Columns`, `Projects > Iteration Weeks` in the active project memory file are all optional with sensible defaults — do NOT overwrite existing keys when they are absent
-- Story issues MUST be consumable by `sdd-work` and `sdd-review` — in tracker mode they use the same `### Branch` and `### PR Convention` structural sections (Governing: SPEC-0010 REQ "Downstream Compatibility"); in `tasks.md` fallback mode write `{spec-dir}/{capability-name}/tasks.md` with numbered `## N. Section Title` groups and `- [ ] X.Y` checkboxes (Governing: ADR-0007, SPEC-0006)
-- When `--scrum` is set, organize and enrich MUST run automatically after grooming — NEVER require the user to run `sdd-organize` or `sdd-enrich` separately (Governing: SPEC-0012 REQ "Automatic Organize and Enrich")
-- Stories that involve HTTP endpoints MUST include a `## Security Checklist` section with authentication, input validation, output encoding, rate limiting, and body size limit items (Governing: ADR-0018, SPEC-0016 REQ "Security Checklist in Issues")
-- The security checklist MUST NOT be added to stories that do not involve HTTP endpoints (DB migrations, background jobs, CLI commands, library refactoring, etc.) (Governing: SPEC-0016 REQ "Security Checklist in Issues")
-- The security checklist MUST be placed after `## Acceptance Criteria` and before `### Branch` / `### PR Convention` sections
-- Stories that touch UI components (HTML templates, JavaScript, CSS, HTMX) MUST have companion test stories created alongside them (Governing: ADR-0019, SPEC-0016 REQ "Frontend Test Scaffolding")
-- Companion test stories MUST cover template render tests, JS unit tests (if JS is involved), and HTMX integration tests (if HTMX is involved)
-- Companion test stories MUST reference the feature story they cover and MUST depend on (be blocked by) that feature story
-- Companion test stories MUST NOT be created for backend-only stories (API-only, database, CLI, background jobs, library code)
-- Companion test stories SHOULD be estimated at no more than half the effort of the feature story
-- Engineer B MUST provide a substantive objection for any story that has a weak requirement, vague scope, or missing spec reference — generic approval without review is not acceptable (Governing: SPEC-0012 REQ "Scrum Team Composition")
-- The sprint report MUST be emitted at the end of every `--scrum` run, even if all stories were deferred (Governing: SPEC-0012 REQ "Sprint Report")
-- `--scrum` and `--review` are mutually exclusive; if both are provided, `--scrum` takes precedence and `--review` is silently ignored
-- MUST NOT invoke `swarm` unless the user explicitly invoked `/swarm`
-- MUST detect backend projects from manifests and create a CI foundation story with static analysis, race detection, and formatting checks when applicable (Governing: SPEC-0016 REQ "Go Code Quality Guidelines")
-- CI stories MUST be language-agnostic: "static analysis" not "go vet", "race detection" not "-race flag", "formatting" not "gofmt"
-- MUST NOT create standalone PRs or issues whose sole purpose is to retroactively add governing comments to existing code (Governing: ADR-0020)
-- Governing comments are added as part of feature implementation PRs, not in separate cleanup PRs
-- MUST identify shared types, packages, and helper functions needed by 2+ stories and extract them into `foundation`-labeled stories (Governing: SPEC-0015 REQ "Foundation Story Detection", ADR-0017 Layer 1)
-- Foundation stories MUST be scheduled to merge before any dependent feature story begins work
-- When multiple features require the same config fields or server wiring, MUST create a single consolidated wiring story rather than allowing independent additions
-- MUST output a dependency graph showing which feature stories depend on which foundation stories
-- MUST analyze recent git history (last 50 commits or 30 days, whichever is larger) for hotspot files modified by >50% of recent PRs (Governing: SPEC-0015 REQ "Hotspot Analysis", ADR-0017 Layer 1)
-- Stories touching hotspot files MUST be serialized, not parallelized
-- MUST report detected hotspots with file path and percentage of recent PRs that touched them
-- The hotspot threshold (default 50%) SHOULD be read from the active project memory file's `### SDD Configuration` section if present
-- **v5.0.0+**: MUST trigger Tier 4 issues sync on entry per Step 4a — sync from tracker before grouping requirements, subject to 5-min dedup. On failure, fall back to live queries with one-line warning, never block (Governing: ADR-0026, SPEC-0019 REQ "Tier 4 Always-Sync Issues for Sprint Skills")
-- **v5.0.0+**: MUST run qmd-aware issue duplicate check per Step 5.1a — surface existing issues that overlap with the spec's scope before creating story issues; user can skip / link / proceed (Governing: ADR-0024, SPEC-0019 REQ "qmd-Smart Sprint Skills")
-- **v5.0.0+**: MUST run qmd-aware code awareness per Step 5.2.0 — for each functional area, retrieve existing code that already implements related capability; frame stories as "extend X in path/to/file" when matches exist; size accordingly (~150-300 lines for extends, 200-500 lines for greenfield) (Governing: ADR-0024, SPEC-0019 REQ "qmd-Smart Sprint Skills")
+- Read both `spec.md` and `design.md` before creating issues; group requirements into 3–4 cohesive story-sized issues (~200–500 lines greenfield, ~150–300 extending existing code) — NEVER one issue per requirement (ADR-0011, SPEC-0010).
+- Every `### Requirement:` section MUST appear in exactly one story's `## Requirements` checklist referencing the spec number, normative statement, and spec-derived WHEN/THEN scenarios (Beads uses `bd subtask add`). Coupled requirements stay together; dependencies follow implementation order.
+- Prefer connected Antigravity MCP tools for tracker operations, falling back to `gh` / `glab` / `tea` via `run_command`. Follow `shared-patterns.md` § "Config Resolution" (`AGENTS.md` → `GEMINI.md` → `CLAUDE.md`); preserve existing keys when saving tracker preference.
+- Apply labels via try-then-create (GitLab create-first); every epic (`size/XL` unless all stories are `size/S`) and story (including foundation/CI/test) carries exactly one `size/*` label unless `#### Sizing > Enabled` is `false`.
+- Two-pass `### Branch` (kebab-case slug, max 50 chars) and tracker-matched `### PR Convention` sections unless `--no-branches` is set (which disables both). Split-host repos use `Tracker: {tracker-owner}/{tracker-repo}#{issue-number}`.
+- `--project` and `--no-projects` are mutually exclusive (warn and use `--no-projects`). Link created projects to the repository (GitHub `gh project link`) and enrich them with graceful degradation (SPEC-0011, ADR-0012); project failures never block issue creation.
+- Tracker fallback (`tasks.md`): write `{spec-dir}/{capability-name}/tasks.md` with numbered `## N. Section Title` groups and `- [ ] X.Y` checkboxes only when no tracker is available (ADR-0007, SPEC-0006).
+- `--scrum` and `--review` are mutually exclusive (`--scrum` wins). Under `--scrum`, organize and enrich run automatically after grooming, Engineer B must give substantive objections, and the sprint report is always emitted (SPEC-0012).
+- Add `## Security Checklist` (auth, input validation, output encoding, rate limiting, body size limits) after `## Acceptance Criteria` and before `### Branch` **only** on HTTP endpoint stories (ADR-0018, SPEC-0016).
+- Create companion `Tests:` stories (blocked by their feature story, ≤half effort, covering template render / JS unit / HTMX integration) **only** for UI stories (ADR-0019, SPEC-0016).
+- Detect backend manifests and create a single language-agnostic CI `foundation` story (static analysis, race detection, formatting) when none exists (SPEC-0016). Never create standalone retroactive governing-comment issues/PRs (ADR-0020).
+- Run Foundation Story Detection (`references/parallel-coordination.md`, ADR-0017) to extract shared types/helpers/wiring into `foundation` stories scheduled first, and output the dependency graph. Run Hotspot Analysis (last 50 commits or 30 days, default threshold `50%` or memory-file override) and serialize stories touching hotspot files.
+- Trigger Tier 4 issues sync on entry (5-min dedup, warn-and-fallback; ADR-0026, SPEC-0019), run qmd issue duplicate check (step 5.1a), and run qmd code awareness (step 5.2.0; ADR-0024).
+- Do NOT invoke `swarm` unless the user explicitly invoked `/swarm`.

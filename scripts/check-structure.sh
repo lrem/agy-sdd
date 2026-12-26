@@ -6,6 +6,8 @@
 # - no duplicate *plugin.json manifests exist anywhere in the repo
 # - every skills/sdd-*/SKILL.md has valid frontmatter (name matches dir, sdd-
 #   prefix, non-empty description, no Claude-only allowed-tools/argument-hint)
+# - every skills/sdd-*/SKILL.md and references/shared-patterns.md fits under
+#   the 45,000-byte single-read ceiling
 # - skills/_index.json is bidirectionally consistent with skills/
 # - evals/ definitions reference existing sdd-* skills
 # - no bare JSX.Element annotations appear in templates/ or docs-site/src
@@ -170,6 +172,20 @@ for dir in skills/*/; do
   fi
 done
 [ "$skill_bad" -eq 0 ] && pass "${#skill_dirs[@]} sdd-* skills have well-formed Antigravity frontmatter"
+
+# --- Context budget (45,000-byte single-read ceiling) ----------------------
+
+size_limit=45000
+size_bad=0
+for f in skills/sdd-*/SKILL.md references/shared-patterns.md; do
+  [ -f "$f" ] || continue
+  bytes=$(wc -c < "$f" | tr -d '[:space:]')
+  if [ "$bytes" -ge "$size_limit" ]; then
+    fail "$f: ${bytes} bytes (>= ${size_limit}-byte single-read ceiling)"
+    size_bad=1
+  fi
+done
+[ "$size_bad" -eq 0 ] && pass "all skills/sdd-*/SKILL.md and references/shared-patterns.md are under ${size_limit} bytes"
 
 # --- skills/_index.json <-> skills/ ---------------------------------------
 
