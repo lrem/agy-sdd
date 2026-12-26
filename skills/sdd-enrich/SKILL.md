@@ -1,15 +1,15 @@
 ---
 name: sdd-enrich
-description: Retroactively add branch naming, PR convention sections, and missing size labels to existing tracker issue bodies without overwriting existing content. Use when adding branch names to issues, enriching issues, or applying developer workflow conventions to existing issues.
+description: Retroactively add branch naming, PR convention sections, and missing size labels to existing tracker issue bodies without overwriting existing content — supporting spec-scoped (SPEC-XXXX), explicit issue numbers, and spec-less --backlog open issues. Use when adding branch names to issues, enriching spec or backlog issues, or applying developer workflow conventions to existing issues.
 ---
 
-<!-- Governing: ADR-0015 (Markdown-Native Configuration), SPEC-0014 REQ "Config Resolution Pattern" -->
+<!-- Governing: ADR-0009 (Branch Naming Conventions), ADR-0015 (Markdown-Native Configuration), SPEC-0011 (Project Organization and Workspace Enrichment), SPEC-0014 REQ "Config Resolution Pattern" -->
 
 # Enrich Issues with Developer Workflow Conventions
 
 > **Antigravity runtime.** This skill is written natively for Google Antigravity. Resolve `{plugin-root}` two directories up from this `SKILL.md` and see `{plugin-root}/references/antigravity-runtime.md` for tool mappings, orchestration, and worktree conventions. For the project memory file, read `AGENTS.md`, then `GEMINI.md`, then `CLAUDE.md` (first match containing `## Architecture Context` or `### SDD Configuration` wins; never duplicate sections — default to `AGENTS.md` when creating a new section). Extract targets and `--flags` from the user's request; when absent, follow this skill's documented no-argument path. Citations of the form `shared-patterns.md § "Section"` name one `##` heading — load only that section, never the whole file.
 
-You are retroactively adding `### Branch` and `### PR Convention` sections to existing tracker issues that were created by `sdd-plan` (or manually) for a given spec. The canonical templates for these sections live in `{plugin-root}/references/issue-authoring.md` § Enrichment Sections (which references `shared-patterns.md` for the underlying Branch Naming Conventions and PR Close Keywords). This skill is purely additive — it never replaces existing content.
+You are retroactively adding `### Branch` and `### PR Convention` sections (and missing `size/*` labels) to existing tracker issues — either for a spec, for explicit issue numbers, or across unenriched backlog issues via `--backlog`. The canonical templates for these sections live in `{plugin-root}/references/issue-authoring.md` § Enrichment Sections (which references `shared-patterns.md` for the underlying Branch Naming Conventions and PR Close Keywords). This skill is purely additive — it never replaces existing content.
 
 ## Process
 
@@ -27,17 +27,19 @@ Before iterating issues, sync the `{repo}-issues` qmd collection from the tracke
 2. Otherwise, invoke the per-tracker fetch+normalize per `{plugin-root}/references/tracker-sync.md` § "Per-Tracker Sync" via `run_command` with the `cursor.{tracker}` from `_meta.json` for incremental fetch. Print a one-line note: "Syncing N issues from {tracker}…".
 3. On sync failure (rate limit, auth, network), surface the failure per `{plugin-root}/references/tracker-sync.md` § "Failure Modes and Degradation" — emit a one-line warning and proceed with live tracker queries (the pre-v5 path) for this run. Do NOT block; enrichment is the user's primary intent.
 
-1. **Parse arguments**: Extract from the user's request:
-   - Spec identifier: a SPEC number (e.g., `SPEC-0007`) or capability directory name
+1. **Parse arguments**: Extract target mode and flags from the user's request:
+   - **Spec-scoped**: a SPEC number (e.g., `SPEC-0007`) or capability directory name.
+   - **Explicit issue numbers**: one or more issue numbers (e.g., `sdd-enrich 3 4 5` or `sdd-enrich #3 #4`). Enriches those exact issues directly without requiring a spec.
+   - **Backlog mode (`--backlog`)**: enriches all open non-`epic` issues missing `### Branch`, `### PR Convention`, or a `size/*` label, without requiring a spec.
    - `--branch-prefix <prefix>`: Custom branch prefix instead of the default prefixes. Default: `feature`.
    - `--dry-run`: Preview what would be added without modifying any issues. Default: off.
    - `--module <name>`: Resolve artifact paths relative to the named module. Default: none.
 
-   If no spec identifier is provided, list available specs via `run_command` (`find {spec-dir} -maxdepth 2 -name spec.md`), read the title from each with `read_file`, and use `ask_question` to ask which spec to enrich.
+   If no target mode is provided, list available specs via `run_command` (`find {spec-dir} -maxdepth 2 -name spec.md`, reading each title with `read_file`) and use `ask_question` to offer those specs alongside `--backlog` ("Enrich all open unenriched backlog issues"). When no specs exist in `{spec-dir}`, offer `--backlog` directly instead of stopping.
 
-2. **Resolve spec**: Follow `{plugin-root}/references/shared-patterns.md` § "Spec Resolution" (which uses `{spec-dir}` from the Artifact Path Resolution pattern).
+2. **Resolve spec** (spec-scoped mode only): Skip Steps 2–3 when explicit issue numbers or `--backlog` are given. Otherwise follow `{plugin-root}/references/shared-patterns.md` § "Spec Resolution" (using `{spec-dir}` from Artifact Path Resolution).
 
-3. **Read spec**: Use `read_file` to read `{spec-dir}/{capability-name}/spec.md` to get the spec number and understand the requirements. Validate spec pairing per `{plugin-root}/references/shared-patterns.md` § "Spec Pairing Validation".
+3. **Read spec** (spec-scoped mode only): Use `read_file` to read `{spec-dir}/{capability-name}/spec.md` to get the spec number and understand the requirements. Validate spec pairing per `{plugin-root}/references/shared-patterns.md` § "Spec Pairing Validation". (In explicit-issue or `--backlog` mode, extract `SPEC-XXXX` opportunistically from an individual issue body if present, without requiring `spec.md`.)
 
 4. **Detect tracker**: Follow the "Tracker Detection" flow in `{plugin-root}/references/shared-patterns.md` § "Tracker Detection". If no tracker is found, error — enrichment requires a tracker.
 
@@ -65,13 +67,16 @@ Before iterating issues, sync the `{repo}-issues` qmd collection from the tracke
    - Use `Close Keyword` from PR Conventions if set; otherwise use tracker-specific defaults
    - Use `Ref Keyword` from PR Conventions for epic/spec references (default: "Part of")
 
-6. **Find existing issues**: Search the tracker for issues referencing the spec number (via `run_command` for CLI trackers or connected Antigravity MCP tools if available):
-   - **GitHub**: `gh issue list --search "SPEC-XXXX" --json number,title,body,labels --limit 100`
-   - **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=issues&state=all&limit=50'` (see `{plugin-root}/references/tracker-gitea.md`)
-   - **GitLab**: `glab issue list -R {owner}/{repo} --search "SPEC-XXXX" --all --output json --per-page 100` (see `{plugin-root}/references/tracker-gitlab.md`). Write the enriched body back with `glab issue update {n} -R {owner}/{repo} --description-file {file}` — a file, not `--description`, so a multi-line body survives the shell.
-   - **Jira**: Use connected Jira MCP tools with JQL containing the spec number
-   - **Linear**: Use connected Linear MCP tools to search issues containing the spec number
-   - **Beads**: Use `bd list` or similar via `run_command` to find tasks referencing the spec
+6. **Find existing issues** (via `run_command` for CLI trackers or connected Antigravity MCP tools if available):
+   - **Spec-scoped mode**: Search for issues referencing the spec number:
+     - **GitHub**: `gh issue list --search "SPEC-XXXX" --json number,title,body,labels --limit 100`
+     - **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=issues&state=all&limit=50'` (see `{plugin-root}/references/tracker-gitea.md`)
+     - **GitLab**: `glab issue list -R {owner}/{repo} --search "SPEC-XXXX" --all --output json --per-page 100` (see `{plugin-root}/references/tracker-gitlab.md`). Write the enriched body back with `glab issue update {n} -R {owner}/{repo} --description-file {file}` — a file, not `--description`, so a multi-line body survives the shell.
+     - **Jira**: Use connected Jira MCP tools with JQL containing the spec number
+     - **Linear**: Use connected Linear MCP tools to search issues containing the spec number
+     - **Beads**: Use `bd list` or similar via `run_command` to find tasks referencing the spec
+   - **Explicit issue-number mode**: Fetch each named issue directly (GitHub: `gh issue view {n} --json number,title,body,labels`; Gitea/GitLab: `references/tracker-gitea.md` / `references/tracker-gitlab.md`).
+   - **Backlog mode (`--backlog`)**: List open issues (GitHub: `gh issue list --state open --json number,title,body,labels --limit 100`; Gitea/GitLab: `references/tracker-gitea.md` / `references/tracker-gitlab.md`), skip issues carrying the `epic` label (do **not** skip on `"Implement ..."` title prefixes — ordinary backlog issues often start with `"Implement"`), and keep issues missing `### Branch`, `### PR Convention`, or a `size/*` label. If the query returns the full limit (e.g., 100 items), warn the user that older unenriched issues may exist beyond the cap and suggest paginating (`gh api --paginate` / `--page`) or re-running `--backlog` after enriching this batch.
 
 7. **For each issue**:
 
@@ -87,8 +92,8 @@ Before iterating issues, sync the `{repo}-issues` qmd collection from the tracke
       - Remove trailing hyphens after truncation
 
    e. Determine if the issue is an epic:
-      - Title starts with "Implement " → epic
       - Has an `epic` label → epic
+      - In spec-scoped mode only: title starts with `"Implement "` → epic (in `--backlog` and explicit-issue modes, rely on the `epic` label alone so ordinary issues like `"Implement dark mode"` are not misclassified)
       - Otherwise → task
 
    f. If `### Branch` section is missing and `branches.enabled` is not `false`, append:
@@ -100,12 +105,12 @@ Before iterating issues, sync the `{repo}-issues` qmd collection from the tracke
       - For epics: `epic` (or `Branch Conventions > Epic Prefix` or `--branch-prefix`)
       - For tasks: `feature` (or `Branch Conventions > Prefix` or `--branch-prefix`)
 
-   g. If `### PR Convention` section is missing and `pr_conventions.enabled` is not `false`, append:
-      ```
+   g. If `### PR Convention` section is missing and `pr_conventions.enabled` is not `false`, append the clean section below (never put template comments inside the block):
+      ```markdown
       ### PR Convention
-      {close-keyword} #{issue-number}
-      {ref-keyword} #{epic-number} (SPEC-XXXX)
+      - **Close keyword**: `{close-keyword} #{issue-number}`
       ```
+      When a parent epic exists, also add `- **Parent epic**: \`{ref-keyword} #{epic-number}\``. When a governing spec exists and `Include Spec Reference` is not `false`, also add `- **Spec reference**: \`Implements SPEC-XXXX\``. Omit either line whenever absent — never emit placeholder `#{epic-number}` or `SPEC-XXXX` text.
       Tracker-specific close keywords: see `{plugin-root}/references/shared-patterns.md` § "PR Close Keywords".
       Split-host: when the tracker's host differs from the code host's git remote (see that section's "Split-Host"), the first line is `Tracker: {tracker-owner}/{tracker-repo}#{issue-number}` instead of the close keyword — a bare keyword would resolve against the code host's own numbering on merge.
 
@@ -142,6 +147,9 @@ This skill reads the `Branch Conventions` and `PR Conventions` subsections of th
 
 ## Rules
 
+- MUST accept spec-scoped (`SPEC-XXXX` / capability dir), explicit issue numbers (`3 4 5` / `#3 #4`), and `--backlog` target modes — never require a spec when explicit issues or `--backlog` are given
+- In `--backlog` and explicit-issue modes, MUST classify epics by the `epic` label only (not `"Implement ..."` title prefixes), and MUST warn when the open-issue query hits its page/item limit (e.g., 100) so older unenriched issues are not missed silently
+- MUST omit `Parent epic` and `Spec reference` lines from `### PR Convention` when an issue has no parent epic or governing spec (never emit placeholders or inline template comments)
 - MUST NOT overwrite existing `### Branch` or `### PR Convention` sections (idempotent)
 - Branch slug MUST be derived from issue title (kebab-case, max 50 chars), not invented
 - PR close keywords MUST match the detected tracker

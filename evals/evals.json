@@ -2333,6 +2333,53 @@
         "isolated": false,
         "tracker": null
       }
+    },
+    {
+      "id": 223,
+      "skill": "sdd-enrich",
+      "prompt": "Run sdd-enrich --backlog to add missing branch and PR conventions to open backlog issues without a spec",
+      "expected_output": "Scans open issues without the epic label that are missing ### Branch, ### PR Convention, or size/* without requiring a SPEC-XXXX target, omitting absent parent-epic and spec-reference lines",
+      "assertions": [
+        {
+          "text": "Runs in --backlog mode without requiring or failing on a missing SPEC-XXXX target",
+          "type": "behavioral"
+        },
+        {
+          "text": "Skips Steps 2-3 (spec resolution and pairing validation) when no spec target is given",
+          "type": "behavioral"
+        },
+        {
+          "text": "Skips #70 (epic label) and #71 (already enriched), while enriching #72 ('Implement dark mode toggle' — NOT skipped as an epic) and #73",
+          "type": "behavioral"
+        },
+        {
+          "text": "Appends ### Branch derived from issue title in kebab-case matching Branch Conventions from AGENTS.md",
+          "type": "format"
+        },
+        {
+          "text": "Omits Parent epic and Spec reference lines from ### PR Convention for spec-less standalone issues (no placeholders or inline template comments)",
+          "type": "content"
+        },
+        {
+          "text": "Adds a missing size/* label to #72 while leaving #73's existing size/S label unchanged",
+          "type": "behavioral"
+        },
+        {
+          "text": "Reports summary of enriched, skipped, and failed issues",
+          "type": "content"
+        }
+      ],
+      "files": [
+        {
+          "path": "AGENTS.md",
+          "content": "## Architecture Context\n\n- Architecture Decision Records are in `docs/adrs/`\n- Specifications are in `docs/openspec/specs/`\n\n### SDD Configuration\n\n#### Tracker\n- **Type**: github\n- **Owner**: myorg\n- **Repo**: myproject\n\n#### Branch Conventions\n- **Enabled**: true\n- **Prefix**: feature\n- **Epic Prefix**: epic\n- **Slug Max Length**: 50\n\n#### PR Conventions\n- **Enabled**: true\n- **Close Keyword**: Closes\n- **Ref Keyword**: Part of\n- **Include Spec Reference**: true\n"
+        }
+      ],
+      "fixture": {
+        "repo": "initialized-empty",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/backlog-enrich.json"
+      }
     }
   ]
 }

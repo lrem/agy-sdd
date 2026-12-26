@@ -20,6 +20,10 @@
     "should_trigger": true
   },
   {
+    "query": "add branch names and PR conventions to our open backlog issues even without a spec",
+    "should_trigger": true
+  },
+  {
     "query": "I planned without conventions; backfill them now on the open stories",
     "should_trigger": true
   },
