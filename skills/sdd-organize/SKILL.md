@@ -43,8 +43,8 @@ Before discovering existing issues (Step 5), sync the `{repo}-issues` qmd collec
 
 5. **Find existing issues**: Search the tracker for issues whose body references the spec number (via `run_command` for CLI trackers or connected Antigravity MCP tools if available):
    - **GitHub**: `gh issue list --search "SPEC-XXXX" --json number,title,body,labels --limit 100`
-   - **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=issues&state=all&limit=50'` (see `{plugin-root}/references/shared-patterns.md` § "Gitea Access")
-   - **GitLab**: `glab issue list -R {owner}/{repo} --search "SPEC-XXXX" --all --output json --per-page 100` (see `{plugin-root}/references/shared-patterns.md` § "GitLab Access")
+   - **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=issues&state=all&limit=50'` (see `{plugin-root}/references/tracker-gitea.md`)
+   - **GitLab**: `glab issue list -R {owner}/{repo} --search "SPEC-XXXX" --all --output json --per-page 100` (see `{plugin-root}/references/tracker-gitlab.md`)
    - **Jira**: Use connected Jira MCP tools to search issues with JQL containing the spec number
    - **Linear**: Use connected Linear MCP tools to search issues containing the spec number
    - **Beads**: No-op — Beads epics ARE the grouping, so inform the user and exit
@@ -94,11 +94,11 @@ Before discovering existing issues (Step 5), sync the `{repo}-issues` qmd collec
    - Create "Sprint" iteration field via GraphQL with cycle length from `Projects > Iteration Weeks` (default: 2 weeks)
    - Create named views via GraphQL using `Projects > Views` (default: "All Work" table, "Board" board, "Roadmap" roadmap)
 
-   **Gitea workspace enrichment (tier b/c)**, all through `tea` (see `{plugin-root}/references/shared-patterns.md` § "Gitea Access"):
+   **Gitea workspace enrichment (tier b/c)**, all through `tea` (see `{plugin-root}/references/tracker-gitea.md`):
    - Create milestones (one per epic) with `tea milestones create`, assign stories with `tea issues edit --milestone`
    - Configure board columns from `Projects > Columns` (default: Todo, In Progress, In Review, Done)
 
-   **GitLab workspace enrichment (tier b/c)**, all through `glab` (see `{plugin-root}/references/shared-patterns.md` § "GitLab Access"):
+   **GitLab workspace enrichment (tier b/c)**, all through `glab` (see `{plugin-root}/references/tracker-gitlab.md`):
    - Create milestones (one per epic) with `glab milestone create -R {owner}/{repo} --title ...`, assign stories with `glab issue update {n} -R {owner}/{repo} --milestone "{title}"`
    - Create a board with `glab issue board create -R {owner}/{repo} --name ...` and add one label list per column (same steps as `sdd-plan` 5.7 "For GitLab")
 

@@ -179,7 +179,7 @@ gh api graphql -f query='
 
 **Fetch**:
 
-Use the `tea` CLI per `shared-patterns.md` § "Gitea Access" — never a Gitea MCP server or a token read from the environment. The Gitea API exposes a `since` parameter for incremental fetch:
+Use the `tea` CLI per `references/tracker-gitea.md` — never a Gitea MCP server or a token read from the environment. The Gitea API exposes a `since` parameter for incremental fetch:
 
 ```bash
 tea api --login {login} 'repos/{owner}/{repo}/issues?state=all&type=issues&since={cursor-iso-date}&limit=50&page={page}'
@@ -199,7 +199,7 @@ tea api --login {login} 'repos/{owner}/{repo}/issues?state=all&type=issues&since
 
 **Fetch**:
 
-Use `glab` per `shared-patterns.md` § "GitLab Access". The incremental fetch goes through `glab api`: `glab issue list` grew `--updated-after` only in glab 1.124 (2026-10-20), and `glab api --paginate` walks every page in one call:
+Use `glab` per `references/tracker-gitlab.md`. The incremental fetch goes through `glab api`: `glab issue list` grew `--updated-after` only in glab 1.124 (2026-10-20), and `glab api --paginate` walks every page in one call:
 
 ```bash
 glab api --hostname {host} --paginate --output ndjson \

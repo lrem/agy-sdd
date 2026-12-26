@@ -6,15 +6,7 @@ Patterns used across multiple SDD plugin skills. Skills reference specific secti
 
 ## How to Read This File
 
-Do not read this file top to bottom. Skills cite it as `shared-patterns.md § "Section Name"`, where the name is one of the `## ` headings below, verbatim. Load only that section:
-
-1. Find the start line: `grep -n '^## Section Name' {plugin-root}/references/shared-patterns.md`
-2. Find the end line: the next `^## ` heading after it (`grep -n '^## ' …` and take the following hit)
-3. Read that line range and nothing else
-
-Every reference from a `SKILL.md` names its section. This file is ~800 lines; reading it whole on every skill invocation was the single largest avoidable per-session cost measured in a long-lived project, and none of that content was needed at once.
-
-> **Antigravity runtime conventions.** Throughout this reference, "project memory file" means `AGENTS.md`, then `GEMINI.md`, then `CLAUDE.md` (first file containing `## Architecture Context` or `### SDD Configuration` wins — read order and no-duplication rule defined in `references/antigravity-runtime.md` § "Project Memory File"). Fresh `sdd-init` writes to `AGENTS.md`; existing dual-harness repos storing SDD sections in `CLAUDE.md` continue to be read and updated in place. Tool names (`read_file`, `write_file`, `edit_file`, `run_command`, `ask_question`, `invoke_subagent`, `send_message`, `run_workflow`, `update_steps`, `schedule`, …) follow `references/antigravity-runtime.md` § "Tool Surface".
+Skills cite sections as `shared-patterns.md § "Section Name"`. Load only the referenced `## ` heading (find bounds via `grep -n '^## '`, then read that line range). "Project memory file" means `AGENTS.md` → `GEMINI.md` → `CLAUDE.md` (first file with `## Architecture Context` or `### SDD Configuration` wins; see `references/antigravity-runtime.md`).
 
 ## Artifact Path Resolution
 
@@ -75,20 +67,9 @@ Each module MAY have its own project memory file (`AGENTS.md`, `GEMINI.md`, or `
 
 ### Examples
 
-**Single-module project** (no workspace modules):
-- ADR path: `docs/adrs/` (from project memory file or default)
-- Spec path: `docs/openspec/specs/` (from project memory file or default)
-
-**Workspace with `--module api`**:
-- Module root: `services/api/` (from `### Workspace Modules` table)
-- Read `services/api/AGENTS.md` (falling back to `GEMINI.md` then `CLAUDE.md`) for declarations
-- ADR path: `services/api/docs/adrs/` (or module-declared path)
-- Spec path: `services/api/docs/openspec/specs/` (or module-declared path)
-
-**Workspace aggregate mode** (no `--module`):
-- Iterate each module from discovered workspace modules
-- Resolve paths per-module
-- Combine all ADRs and specs across modules, prefixing output with module name for disambiguation
+- **Single-module**: `docs/adrs/`, `docs/openspec/specs/` (or memory-file override).
+- **Workspace `--module api`**: resolve module root `services/api/` from `### Workspace Modules`, read `services/api/AGENTS.md` (→ `GEMINI.md` → `CLAUDE.md`), use module-declared paths.
+- **Workspace aggregate (no `--module`)**: iterate all modules, resolve per module, prefix output with module name.
 
 ## Workspace Detection
 
@@ -117,19 +98,7 @@ For each `[submodule "..."]` entry, extract:
 
 ### Step 2: Fallback to `### Workspace Modules` Table
 
-If `.gitmodules` does not exist, read the project-root memory file (`AGENTS.md`, `GEMINI.md`, then `CLAUDE.md`) for a `### Workspace Modules` section. This table serves as a manual module registry for projects that don't use git submodules (e.g., monorepos with multiple services in subdirectories).
-
-```markdown
-### Workspace Modules
-
-| Module | Root | Description |
-|--------|------|-------------|
-| api | services/api | REST API service |
-| web | services/web | Web frontend |
-| shared | packages/shared | Shared library |
-```
-
-If found, extract module name and root path from each table row.
+If `.gitmodules` does not exist, read the `### Workspace Modules` table from the root project memory file (`AGENTS.md` → `GEMINI.md` → `CLAUDE.md`; format in § "Artifact Path Resolution") and extract each row's module name and root path.
 
 ### Step 3: Single-Module Fallback
 
@@ -176,7 +145,7 @@ Canonical algorithm for reading plugin configuration from the project memory fil
 
 ### Step 1: Read Root Project Memory File
 
-Resolve the project memory file at the project root in order: **`AGENTS.md`**, then **`GEMINI.md`**, then **`CLAUDE.md`** (the first file containing `## Architecture Context` or `### SDD Configuration` wins, per `references/antigravity-runtime.md` § "Project Memory File"). Read it and look for a `### SDD Configuration` section. If found, parse the subsections (`#### Tracker`, `#### Branch Conventions`, `#### PR Conventions`, `#### Review`, `#### Worktrees`, `#### Projects`, `#### Sizing`, `#### Constitution`) to extract configuration values.
+Resolve the project memory file at the project root in order: **`AGENTS.md`**, then **`GEMINI.md`**, then **`CLAUDE.md`** (the first file containing `## Architecture Context` or `### SDD Configuration` wins, per `references/antigravity-runtime.md` § "Project Memory File"). When `--module` is **not** specified and root `AGENTS.md` or `GEMINI.md` is already injected into `<user_rules>` in the active session context, reuse the injected configuration directly instead of calling `read_file`. Call `read_file` only when the memory file is absent from `<user_rules>`, when `--module <name>` requires reading a module-level file, or before modifying the file. Parse `### SDD Configuration` subsections (`#### Tracker`, `#### Branch Conventions`, `#### PR Conventions`, `#### Review`, `#### Worktrees`, `#### Projects`, `#### Sizing`, `#### Constitution`).
 
 On a fresh `sdd-init`, write to **`AGENTS.md`**. Never duplicate SDD sections across multiple memory files — if a dual-harness repo already keeps them in `CLAUDE.md`, read and update `CLAUDE.md` in place.
 
@@ -332,26 +301,17 @@ Common parsing steps applied after host extraction:
 2. Strip any trailing `.git` from the path component.
 3. Extract `owner` and `repo` from the path — both forms `owner/repo` (after the first `:` for scp form) and `/owner/repo` (after the first `/` for URL form) MUST be supported. These populate tracker-specific configuration without a follow-up prompt.
 
-The userinfo strip MUST happen before host matching to prevent auth tokens from leaking into matches or accidental logs. For URL-style remotes, this means anything between `://` and the first `@` is discarded. For scp-form remotes, there is no userinfo concept — the `<user>@` prefix is part of the SSH connection syntax and is simply not treated as a token (and not logged separately).
+Strip userinfo before host matching so auth tokens never leak.
 
-**Host matching rule.** Match the normalized host against patterns using exact-FQDN or leading-label matching, NOT substring or unanchored matching:
+**Host matching rule** (exact-FQDN or leading-label list comparison — NOT substring/regex):
 
 | Pattern | Matches | Tracker |
 |---------|---------|---------|
 | Host equals `github.com` | `github.com` only | GitHub |
-| Host equals `gitlab.com` OR FQDN leading label is `gitlab` | `gitlab.com`, `gitlab.example.com` | GitLab |
-| FQDN leading label is `gitea` | `gitea.com`, `gitea.stump.rocks`, etc. | Gitea |
+| Host equals `gitlab.com` OR leading label is `gitlab` | `gitlab.com`, `gitlab.example.com` | GitLab |
+| Leading label is `gitea` | `gitea.com`, `gitea.stump.rocks`, etc. | Gitea |
 
-**"FQDN leading label is `X`" is defined as:** split the normalized host on `.` to obtain a list of labels; match if and only if (a) the first label exactly equals `X`, and (b) the host has at least two labels (i.e., is not just `X` alone). This rule MUST be implemented by label-list comparison, NOT by regex against the full host string. Examples:
-
-- `gitlab.example.com` → labels `["gitlab", "example", "com"]` → first label is `gitlab`, ≥2 labels → MATCH
-- `gitlab` → labels `["gitlab"]` → only 1 label → NO MATCH
-- `notgitlab.example.com` → first label is `notgitlab` → NO MATCH
-- `gitlab.com.malicious.example` → first label is `gitlab` → MATCH (this is intentional: a host whose first label is `gitlab` is treated as GitLab regardless of what follows; if a malicious actor controls a host beginning with `gitlab.`, they can already do worse things than confuse a tracker pick. The conservative whitelist remains conservative because attackers cannot register `gitlab.com` itself.)
-
-**Hosts that fall through to step 3** include but are not limited to: `github.com` GitHub Enterprise on a custom domain, `codeberg.org` (Gitea-based public forge), `git.sr.ht` (Sourcehut), corporate forges, and any host not matching the table above. These cases are intentional — the table is a conservative whitelist; growth happens via explicit additions, not regex laxity.
-
-The skill MUST extract `owner` and `repo` per the parsing rules above when inference succeeds — these populate tracker-specific configuration without a follow-up prompt.
+Leading-label match: split normalized host on `.`; match iff `labels[0] == X` AND `len(labels) >= 2` (e.g., `gitlab.example.com` matches; `gitlab` and `notgitlab.example.com` do not). Other hosts (GitHub Enterprise custom domains, `codeberg.org`, `git.sr.ht`, corporate forges) fall through to step 3. Extract `owner`/`repo` automatically when inference succeeds.
 
 **Ambiguity cases** that fall through to step 3:
 
@@ -366,8 +326,8 @@ Used when steps 1–2 do not produce an unambiguous answer.
 
 - **Beads**: Look for a `.beads/` directory in the project root, or run `bd --version`.
 - **GitHub**: Check the `gh` CLI via `gh auth status`.
-- **GitLab**: Check the `glab` CLI is logged in to the host via `glab auth status --hostname {host}` (see "GitLab Access" below). A connected GitLab MCP server also counts, but `glab --version` alone does not: an installed, logged-out `glab` cannot do anything the skills need.
-- **Gitea**: Check the `tea` CLI has a login for the host (see "Gitea Access" below).
+- **GitLab**: Check `glab auth status --hostname {host}` (see `{plugin-root}/references/tracker-gitlab.md`). A connected GitLab MCP server also counts; `glab --version` alone does not.
+- **Gitea**: Check `tea` has a login for the host (see `{plugin-root}/references/tracker-gitea.md`).
 - **Jira**: Check if a connected Jira MCP server exposes search/issue tools (e.g., `mcp__jira__search`).
 - **Linear**: Check if a connected Linear MCP server exposes issue tools (e.g., `mcp__linear__issue_list`).
 
@@ -385,69 +345,13 @@ When the user agrees to save, write the tracker configuration into the `### SDD 
 
 <!-- Governing: SPEC-0007 REQ "Tracker Detection" -->
 
-Every Gitea operation goes through the `tea` CLI, the way GitHub goes through `gh` and GitLab through `glab`. Do not use a Gitea MCP server, and do not `curl` the API with a token from the environment: agent shells rarely carry one, and a write sent with an empty token fails without anyone noticing.
-
-1. **Resolve the login once per run.** Match the configured `Host` against `tea`'s logins and keep the name:
-
-   ```bash
-   tea logins list -o json | jq -r --arg h "{host}" '.[] | select(.url == $h) | .name'
-   ```
-
-   No match → stop and ask the user to run `tea login add` for that host. Never ask for, construct, or paste a token.
-
-2. **Pass the login and repo explicitly** on every call: `tea <subcommand> --login {login} --repo {owner}/{repo}`. Useful subcommands: `tea issues ls|create|edit|close`, `tea pulls ls|create|merge|review-comments`, `tea comment`, `tea labels ls`, `tea milestones`, `tea actions runs ls|logs`.
-
-3. **Anything without a subcommand goes through `tea api`**, with paths relative to `/api/v1/`:
-
-   ```bash
-   tea api --login {login} [-X METHOD] [-d @body.json | -d @-] repos/{owner}/{repo}/...
-   ```
-
-   Common ones: `pulls/{n}.diff` (the diff), `pulls/{n}/reviews` (POST `{event, body}` submits a review), `pulls/{n}/requested_reviewers`, `commits/{sha}/status`, `issues?q=...&type=issues|pulls&state=...&since=...`, `issues/{n}/dependencies`, `milestones`.
-
-4. **`tea api` exits 0 on an HTTP error.** Read the response body (`.message`) or read the object back before reporting success; the exit code proves nothing.
-
-5. **Never `tea --debug` or `tea api -i`** in a recorded session. Both dump raw HTTP detail into the transcript, and debug output can carry the auth header.
+Moved to `{plugin-root}/references/tracker-gitea.md`. Load that file on demand **only** when the resolved tracker is Gitea (covers `tea` login resolution, `--login`/`--repo`, `tea api`, exit-0 caveats, labels, milestones, search, and native dependencies).
 
 ## GitLab Access
 
 <!-- Governing: SPEC-0007 REQ "Tracker Detection" -->
 
-Every GitLab step names a `glab` command, the way Gitea steps name `tea` and GitHub steps name `gh`. A connected GitLab MCP server may stand in for a command where it exposes the same operation, but no step depends on one. Do not `curl` the API with a token from the environment.
-
-1. **Check the login once per run** for the configured host (`gitlab.com` unless the `#### Tracker` config or the `origin` remote says otherwise):
-
-   ```bash
-   glab auth status --hostname {host}
-   ```
-
-   Non-zero exit → stop and ask the user to run `glab auth login --hostname {host}`. Never ask for, construct, or paste a token, and never run `glab auth status --show-token`.
-
-2. **Pass the project explicitly** on every subcommand: `-R {owner}/{repo}`. On GitLab `{owner}` is a namespace path and can hold subgroups (`group/subgroup`), so keep it whole rather than splitting on the first `/`. For any host other than `gitlab.com`, pass the full URL instead (`-R https://{host}/{owner}/{repo}`) so the call cannot land on `gitlab.com`.
-
-3. **Issues and merge requests are numbered separately.** Issues are `#N`, merge requests are `!N`, and each has its own sequence per project, so issue `#12` and MR `!12` are unrelated. `glab issue …` takes an issue number, `glab mr …` takes an MR number. Close keywords (`Closes #N`) go in the MR description and close the issue when the MR merges into the default branch.
-
-4. **Use the long flag for JSON: `--output json`.** The short form differs between commands (`glab issue list` uses `-O`, `glab mr list` and the `view` commands use `-F`), so a short flag copied from one command breaks the next. List commands return 30 items by default; pass `--per-page 100` and walk `--page` for more.
-
-5. **`glab issue list` returns only open issues by default.** Pass `--all` to search every state, `--closed` for closed only. `glab mr list` likewise needs `--all`, `--merged`, or `--closed`.
-
-6. **Useful subcommands**: `glab issue list|view|create|update|close|note`, `glab mr list|view|diff|create|merge|note|approve`, `glab label list|create`, `glab milestone list|create`, `glab issue board create`, `glab ci status|view`. Labels change with `glab issue update {n} --label {add} --unlabel {remove}`; assignees with `glab issue update {n} --assignee "+{username}"`, where `{username}` comes from `glab api --hostname {host} user | jq -r .username` (no `@me` shortcut for writes).
-
-7. **Anything without a subcommand goes through `glab api`**, with paths relative to `/api/v4/` and the project as its URL-encoded path (`group%2Fsubgroup%2Frepo`):
-
-   ```bash
-   glab api --hostname {host} [-X METHOD] [-f key=value ...] projects/{encoded-path}/...
-   ```
-
-   Common ones: `merge_requests/{n}/diffs` (changed files: add `--paginate --output ndjson` and read `.new_path`), `issues/{n}/links` (POST `target_project_id`, `target_issue_iid`, `link_type` for a dependency), `issues?scope=all&state=all&updated_after={iso-date}&per_page=100` (incremental fetch), `merge_requests/{n}/discussions` (review threads). `glab api` exits non-zero on an HTTP error and prints the `message`, so a failed call is visible; still read a write back before reporting it done.
-
-8. **Merge requests: review, threads, merge.**
-   - **CI state** of an MR is `.head_pipeline.status` from `glab mr view {n} -R {owner}/{repo} --output json` (`success` is the only passing value). `glab ci status` reports a *branch*, so pass `--branch {source-branch}` if you use it.
-   - **Comments**: `glab mr note create {n} -R {owner}/{repo} -m "..."` for a thread; add `--file {path} --line {n}` for a line comment and `--reply {discussion-id}` to answer an existing thread. `glab mr note list {n} -R {owner}/{repo} --state unresolved --output json` lists open threads with their discussion IDs. Resolve one with `glab api --hostname {host} -X PUT projects/{encoded-path}/merge_requests/{n}/discussions/{discussion-id} -f resolved=true`. (`glab mr note` is marked experimental in glab 1.123; on an older `glab` without it, use the same `merge_requests/{n}/discussions` endpoint through `glab api`.)
-   - **Verdicts**: `glab mr approve {n}` approves. GitLab has no "request changes" verdict a CLI can send, so a rejection is a resolvable thread carrying the findings plus `glab mr revoke {n}` if this reviewer approved earlier; unresolved threads block the merge wherever the project requires them resolved.
-   - **Merge**: `glab mr merge {n} -R {owner}/{repo} --yes --auto-merge=false --sha {reviewed-head-sha}` plus `--squash` or `--rebase` per config. `--auto-merge` defaults to **on**: without `--auto-merge=false`, a merge requested while a pipeline runs only *schedules* the merge and exits 0. `--sha` refuses the merge if commits landed after the review. Confirm `.state == "merged"` from `glab mr view {n} --output json` before reporting it merged.
-
-9. **Some features are tier-gated.** `blocks` / `is_blocked_by` issue links, group epics, and iterations need GitLab Premium or higher, and the API answers a Free-tier project with an error rather than a downgrade. When a gated write fails, use the Free fallback the calling skill names (a `relates_to` link plus a `Blocked by: #N` body line for dependencies; a milestone for an epic) and say so in the report. Do not retry the gated call.
+Moved to `{plugin-root}/references/tracker-gitlab.md`. Load that file on demand **only** when the resolved tracker is GitLab (covers `glab auth status`, `-R`, separate `#N`/`!N` numbering, `--output json`, `glab api`, MR review/threads/merge, label creation exception, and Free-tier fallbacks).
 
 ## Team Handoff Protocol
 
@@ -520,7 +424,7 @@ When a skill spawns 2+ parallel workers in Antigravity:
 
 When applying labels (e.g., `epic`, `story`, `spec`), attempt to apply the label first. If the tracker returns "label not found", create the label with a default color and retry.
 
-**GitLab exception — create first, then apply.** GitLab never answers "label not found": applying a missing label through `glab issue update --label` or `glab issue create --label` silently creates it with the default color, so the retry branch never runs and the default colors below never land. On GitLab, list the project's labels once per run (`glab label list -R {owner}/{repo} --output json --per-page 100`), create each missing one with `glab label create -R {owner}/{repo} --name {label} --color "#{hex}"`, then apply (see "GitLab Access").
+**GitLab exception — create first, then apply.** GitLab silently auto-creates missing labels with the default color; list existing labels and create missing ones with colors before applying (see `{plugin-root}/references/tracker-gitlab.md` § "Common GitLab Operations").
 
 Default colors: `epic`=#6E40C9, `story`=#1D76DB, `spec`=#0E8A16, `size/S`=#C2E0C6, `size/M`=#FEF2C0, `size/L`=#F9D0C4, `size/XL`=#B60205, other=#CCCCCC.
 
@@ -545,61 +449,49 @@ Used by: `sdd-work` step 12.2, `sdd-review` step 12.2.
 
 `git worktree remove {worktree-path}` alone is not full cleanup — it only detaches the working directory. The branch ref itself (created via `git worktree add -b {branch-name}`) is untouched and, if not also deleted, accumulates as permanent local-repo clutter: every finished issue or PR leaves one behind, forever, with nothing to prune it later.
 
-**What `git branch -d` actually checks.** Get this wrong and the cleanup deletes the wrong things and keeps the wrong things. Git's rule is: *the branch must be fully merged into its upstream, or into HEAD if no upstream was set*. It is **not** a merged-into-`main` check. Two consequences drive the procedure below:
+`git branch -d` checks whether the branch is merged into its upstream (or HEAD if unset), **not** into `main`: pushed branches delete even when unmerged (safe — commits are on remote), while squash/rebase-merged branches are refused by `-d`. Always confirm merge state via the tracker before running `-D`.
 
-- A branch pushed with `git push -u` is "merged into its upstream" the instant it is pushed, so `-d` deletes it even though its PR is still open and unmerged. That is safe (nothing is lost — the remote has every commit) but it is *not* the merge confirmation it looks like.
-- A branch that was **squash- or rebase-merged** — the default `Review > Merge Strategy` is squash — is refused by `-d`, because the squashed commit on `main` does not contain the branch's own commits. When the remote branch is deleted on merge, this is exactly the `[origin/{branch-name}: gone]` state that accumulates unboundedly.
-
-So `-d` succeeding means "no commits exist only here"; `-d` refusing means "git cannot tell on its own" — not "this branch is unmerged". The merge question is answered by the tracker, which both skills already have in hand.
-
-**Procedure**, per worktree/branch being cleaned up:
-
-1. `git worktree remove {worktree-path}` — the path from project memory file `Worktrees > Base Dir` (default `.sdd/worktrees/`) plus the branch name.
-   - If this fails (`contains modified or untracked files`), the worktree holds uncommitted work. Keep **both** the worktree and the branch, log a one-line note (e.g. "kept {branch-name} — worktree has uncommitted changes"), and skip steps 2–3 for it. Do not pass `--force`, and do not fall through to step 2: the branch is still checked out, so it would fail with `cannot delete branch ... used by worktree at ...` and the note logged in step 3 would misreport the cause.
-2. `git branch -d {branch-name}` — the safe (non-force) form. If it succeeds, cleanup is done for this branch.
-3. If step 2 is refused (`the branch is not fully merged`), ask the tracker whether the PR was merged rather than guessing — e.g. GitHub `gh pr list --head {branch-name} --state merged --json number`, GitLab `glab mr list -R {owner}/{repo} --merged --source-branch {branch-name} --output json`, or the equivalent tracker query:
-   - **Merged** → the branch's work is on `main` in squashed or rebased form and nothing is lost by deleting it. `git branch -D {branch-name}`. This is the one case a forced delete is correct, and skipping it is what leaves the stale branches behind.
-   - **Not merged, or the tracker cannot be reached** → leave the branch in place and log a one-line note (e.g. "kept {branch-name} — not merged, or merge state unknown"). This is the real safety net: it fires only when there is genuine doubt. It is not an error that blocks the rest of cleanup; the worktree removal in step 1 still stands regardless.
+**Procedure**, per finished worktree/branch:
+1. `git worktree remove {worktree-path}` (`Worktrees > Base Dir`, default `.sdd/worktrees/` + branch name). On dirty-tree failure, keep **both** worktree and branch, log a one-line note, and skip steps 2–3. Never pass `--force`.
+2. `git branch -d {branch-name}`. If it succeeds, cleanup is done.
+3. If refused, query the tracker for merge state (GitHub: `gh pr list --head {branch-name} --state merged --json number`; GitLab: see `{plugin-root}/references/tracker-gitlab.md`).
+   - **Merged** → `git branch -D {branch-name}` (safe; commits are on `main`).
+   - **Not merged or unreachable** → keep the branch and log a one-line note.
 
 Never run `git branch -D` on a branch whose merged state has not been confirmed by the tracker — that is the one step that can destroy work not present anywhere else.
 
-**Scope**: only branches the skill itself created for issues/PRs it has confirmed are done — `sdd-work`'s "successfully-PRed issues" and `sdd-review`'s "successfully-processed PRs" gates already define that set; this pattern does not widen it. Never run this against a branch the skill did not create, or one whose issue/PR is not confirmed finished (e.g. a failed issue's worktree, which both skills already preserve rather than clean up).
+**Scope**: only branches the skill created for confirmed-finished issues/PRs. Never delete unowned branches or failed issues' worktrees.
 
 ## Disposable Runtime Resources
 
 Used by: `sdd-work` step 6a, and by any stage that stands up runtime state to satisfy an issue.
 
-A disposable runtime resource is anything a worker boots to satisfy an issue's acceptance criteria and expects to outlive the test command: a booted mobile simulator/emulator, a container, an ephemeral database. Nothing in the filesystem tracks these the way `git status` tracks worktrees — an uncleaned simulator just sits there booted, and enough of them saturate the machine (observed 2026-09: booted simulators from sibling `sdd-work` workers drove load average to ~50/140/180 and starved an unrelated pipeline stage into its idle timeout; see [#263](https://github.com/joestump/claude-plugin-sdd/issues/263)). The protocol below is what keeps that behavior from being emergent per-worker.
+Applies to resources a worker boots that outlive the test command (simulators, containers, ephemeral databases):
 
-**Three rules:**
+1. **Tag with the issue number** (`sdd-{issue-number}-…` or `--label issue={N}`).
+2. **Stop, don't tear down** (`shutdown`, `docker stop`, halt DB) — downstream review may reuse it; full teardown belongs to the last consumer.
+3. **Never touch untagged or sibling-tagged resources** — only resources created for the current issue.
 
-1. **Tag it with the issue number, unambiguously.** The issue number is part of the resource's identity: name it `sdd-{issue-number}-…` or tag it with the platform's equivalent (`--label issue=263`, the number in the env/file/container name). A resource whose name does not name its issue is unattributable litter later, and rule 3 has nothing to check against.
-2. **Stop, don't tear down — someone else may be last.** You cannot know whether a downstream review/validation stage outside `sdd-work` still needs the resource (the acceptance criteria may be re-verified there). When your work is done, take the cheap reversible move: `shutdown` the simulator, `docker stop` the container, halt the database. Full teardown (`docker rm`, erasing volumes, deleting the simulator) is the last consumer's job, decided by whoever touches the issue last — the same final-ownership rule [Worktree Cleanup](#worktree-cleanup) assigns to branches.
-3. **Never touch a resource not tagged with the current issue's number.** It is either a sibling worker's live resource (your stop costs it its run) or a deliberately shared/durable asset another workflow depends on. A `docker ps` or `simctl list` full of things you did not create is not your cleanup queue — reaping by "looks abandoned" cannot distinguish a leak from a dependency.
-
-**Scope**: resources the worker created for this issue. Pre-existing project infrastructure (a docker-compose service the repo ships, a dev database the memory file documents) is not disposable runtime state — it is governed by the project's own memory file (`AGENTS.md`, `GEMINI.md`, or `CLAUDE.md`), not this pattern.
+Pre-existing project infrastructure (compose services, documented dev DBs) is governed by the project memory file, not this pattern.
 
 ## PR Close Keywords
 
 Tracker-specific close keywords (or use project memory file `PR Conventions > Close Keyword`):
 
 - **GitHub/Gitea**: `Closes #{issue-number}`
-- **GitLab**: `Closes #{issue-number}` (in MR description; issue and MR numbers are separate sequences, so `#N` always means an issue — see "GitLab Access")
+- **GitLab**: `Closes #{issue-number}` (in MR description; `#N` is always an issue — see `references/tracker-gitlab.md`)
 - **Beads**: `bd resolve`
 - **Jira**: `{PROJECT-KEY}-{number}` reference
 - **Linear**: `{TEAM}-{number}` reference
 
 ### Split-Host: tracker on a different host than the code
 
-A close keyword only resolves on the host the PR/MR lives on. GitHub and Gitea number issues and PRs in a single sequence per repository, so a bare `Closes #N` written with a tracker number into a PR on a different host resolves `#N` against that host's own sequence — on merge it can close an unrelated open issue or PR there, while the real tracker issue never closes (the code host cannot see it). Observed 2026-09: a Gitea-tracked project's GitHub PR carried a run of Gitea numbers including `#29`, and GitHub closed its own already-merged docs PR #29 one second after the merge ([#267](https://github.com/joestump/claude-plugin-sdd/issues/267)).
+Compare the tracker's host, owner, and repo against `git remote get-url origin`. A different host — or same host with a different owner/repo — is a split, where bare `Closes #N` resolves against the wrong numbering sequence.
 
-Detect the split wherever a PR convention is written or a PR is created: compare the tracker's host, owner and repo (from `#### Tracker` via Config Resolution, or Tracker Detection) against the code host's git remote origin (`git remote get-url origin`). A different host — or the same host with a different owner/repo — is a split.
-
-When the hosts differ:
-
-1. **Never emit a close keyword with a tracker number.** In the issue's `### PR Convention` section and in the PR/MR body, write a host-qualified, non-closing reference instead: `Tracker: {tracker-owner}/{tracker-repo}#{issue-number}` (or the full issue URL).
-2. **Close tracker issues explicitly via the tracker's API after merge** — the code host's close-on-merge never reaches them.
-3. **Before merging, verify the PR body carries no close keyword + `#N`** that resolves to an open issue or PR on the code host, and rewrite any that does to a qualified reference. The issue body may be stale if the project's configuration changed after the section was written.
+When split:
+1. **Never emit a close keyword with a tracker number.** Use `Tracker: {tracker-owner}/{tracker-repo}#{issue-number}` (or the full issue URL) in both `### PR Convention` and the PR/MR body.
+2. **Close tracker issues explicitly via the tracker's API after merge.**
+3. **Before merging**, verify the PR body contains no bare close keyword + `#N` targeting an open issue/PR on the code host; rewrite any found to a qualified reference.
 
 ## Governing Comment Format
 
@@ -689,254 +581,25 @@ requires: [[shared-lib]/SPEC-0001]
 
 <!-- Governing: ADR-0017 (Parallel Agent Coordination), SPEC-0015 REQ "Foundation Story Detection" -->
 
-Algorithm for identifying shared code across stories during `sdd-plan` requirement grouping. This pattern prevents duplicate implementations by extracting shared types, packages, and helpers into dedicated foundation stories that merge before feature work begins.
-
-### When to Apply
-
-Run this analysis after grouping requirements into stories (step 5.2 of `sdd-plan`) and before creating issue bodies. It applies to any sprint with 2+ stories.
-
-### Algorithm
-
-1. **Extract planned artifacts per story.** For each story, list the types, structs, interfaces, helper functions, config fields, and packages it will need to create or modify. Derive these from:
-   - The spec requirements assigned to the story
-   - The existing codebase (use `run_command` with `rg` / `grep` to find current definitions)
-   - The design.md architecture description (file paths, component references)
-
-2. **Build a cross-reference matrix.** Create a mapping of `artifact → [stories that need it]`. Any artifact needed by 2+ stories is a **shared dependency**.
-
-3. **Cluster shared dependencies into foundation stories.** Group related shared artifacts into coherent foundation stories:
-   - **Type cluster**: Shared structs, interfaces, and their associated methods → one foundation story (e.g., "Extract PublicLink type and store interface")
-   - **Helper cluster**: Shared utility functions and HTTP clients → one foundation story (e.g., "Extract shared LLM client package")
-   - **Config/wiring cluster**: When multiple features need new config fields in the same struct or new route registrations in the same file → one "wiring story" that stubs all fields and routes (e.g., "Stub config fields and route registration for sprint N")
-
-4. **Label and order.** Each foundation story gets:
-   - The `foundation` label (color: `#D4A017`, using try-then-create pattern)
-   - Dependency declarations: `blocks: #X, #Y, #Z` for each feature story that depends on it
-   - Schedule position: foundation stories are placed first in the sprint backlog
-
-5. **Output the dependency graph.** Show the user which feature stories depend on which foundation stories, using a visual format:
-   ```
-   Foundation → Feature dependencies:
-     #281 [foundation] Extract shared types → blocks #283, #284, #285
-     #282 [foundation] Stub config + routes → blocks #283, #286
-   ```
-
-### Edge Cases
-
-- **Single-story sprints**: Skip foundation detection (no cross-story sharing possible).
-- **No shared artifacts detected**: Report "No shared dependencies found — all stories are independent." and proceed without foundation stories.
-- **Circular dependencies among shared artifacts**: Merge related artifacts into a single foundation story rather than creating circular foundation dependencies.
+Moved to `{plugin-root}/references/parallel-coordination.md` § "Foundation Story Detection". Load on demand when running `sdd-plan` on specs with 2+ stories.
 
 ## Hotspot Analysis
 
 <!-- Governing: ADR-0017 (Parallel Agent Coordination), SPEC-0015 REQ "Hotspot Analysis" -->
 
-Algorithm for analyzing recent git history to identify files that are frequent sources of merge conflicts. Files modified by a high percentage of recent PRs are classified as "hotspots," and stories touching them are serialized to prevent parallel modification.
-
-### When to Apply
-
-Run this analysis during `sdd-plan` after requirement grouping and foundation story detection, before making parallelization decisions. It is most valuable for projects with active parallel development.
-
-### Algorithm
-
-1. **Gather recent merge history.** Use two windows and take the larger result set:
-   ```bash
-   # Last 50 merge commits
-   git log --name-only --pretty=format:"---COMMIT---" --merges -50
-   # Last 30 days of merge commits
-   git log --name-only --pretty=format:"---COMMIT---" --merges --since="30 days ago"
-   ```
-
-2. **Parse PR file modifications.** Split the output by `---COMMIT---` delimiter. For each merge commit, collect the list of modified files. Ignore empty entries and the delimiter line itself.
-
-3. **Calculate per-file frequency.** For each file that appears in any merge commit:
-   - Count the number of distinct merge commits (PRs) that modified it
-   - Calculate: `frequency = count / total_merge_commits * 100`
-
-4. **Apply hotspot threshold.** The default threshold is **50%**. Check for an override:
-   - Read the active project memory file (`AGENTS.md`, `GEMINI.md`, or `CLAUDE.md`) `## SDD Configuration` section for `hotspot-threshold: N%`
-   - If present, use that value instead of 50%
-
-   Files with `frequency > threshold` are classified as **hotspot files**.
-
-5. **Report hotspots.** Display findings to the user:
-   ```
-   ### Hotspot Analysis (threshold: 50%)
-   - `cmd/server/main.go` — 7/10 PRs (70%) — HOTSPOT
-   - `internal/config/config.go` — 6/10 PRs (60%) — HOTSPOT
-   - `internal/store/store.go` — 3/10 PRs (30%) — below threshold
-   ```
-
-6. **Apply serialization constraints.** For each story that modifies a hotspot file:
-   - Mark the story with a serialization constraint
-   - Add a `### Serialization Constraint` section to the issue body:
-     ```markdown
-     ### Serialization Constraint
-     This story modifies hotspot file(s) and MUST NOT run in parallel with other stories touching the same file(s):
-     - `cmd/server/main.go` (70% of recent PRs)
-     ```
-   - In the dependency graph, chain hotspot-touching stories sequentially rather than scheduling them for parallel execution
-
-7. **Handle no-hotspot case.** If no files exceed the threshold, report: "No hotspots detected — stories will be parallelized based on dependency analysis alone." and apply no serialization constraints.
-
-### Configuration
-
-The following settings can be placed in the project memory file (`AGENTS.md`, `GEMINI.md`, or `CLAUDE.md`) under `## SDD Configuration`:
-
-```markdown
-## SDD Configuration
-
-- **Hotspot threshold**: 40%
-- **Max parallel agents**: 4
-```
-
-The hotspot threshold accepts integer values from 1-100 representing the percentage of recent PRs that must touch a file for it to be classified as a hotspot. Lower values are more conservative (more files flagged); higher values are more permissive.
+Moved to `{plugin-root}/references/parallel-coordination.md` § "Hotspot Analysis". Load on demand when running `sdd-plan` before parallelization decisions.
 
 ## Pre-Flight PR Awareness
 
 <!-- Governing: ADR-0017 (Parallel Agent Coordination), SPEC-0015 REQ "Pre-Flight PR Awareness" -->
 
-Algorithm for building a sibling PR manifest and maintaining live awareness across parallel worker agents. This pattern prevents duplicate types, overlapping file modifications, and wasted rebases by giving each agent visibility into what siblings are doing.
-
-### When to Apply
-
-Run this before dispatching worker agents in `sdd-work` (after spawning subagents, before worktree assignment). The manifest is built once by the lead, injected into each worker's context, and then kept current via live `send_message` updates.
-
-### Algorithm
-
-1. **Query the tracker for open PRs in the sprint/epic.** Use the PR Search by Spec pattern (above) or equivalent tracker query to find all open PRs associated with the current batch of work. Include PRs from previous `sdd-work` runs that haven't merged yet.
-
-2. **For each open PR, extract:**
-   - PR number and associated issue number
-   - Files modified (`gh pr diff {number} --name-only`; GitLab: `glab api --hostname {host} projects/{encoded-path}/merge_requests/{number}/diffs --paginate --output ndjson | jq -r .new_path`, per "GitLab Access")
-   - New types, structs, interfaces, or shared helpers introduced (scan the diff for type/struct/interface/class/function definitions)
-   - Current status (draft, ready for review, approved, merged)
-
-3. **For each foundation PR (labeled `foundation`), extract shared artifacts:**
-   - Types and interfaces defined
-   - Helper functions and utilities
-   - The file paths where they live
-   - Whether the PR is merged (artifacts available on main) or in-progress (artifacts available on the branch)
-
-4. **Build the Sibling PR Manifest.** Structure the manifest as three sections:
-
-   ```
-   ### Sibling PR Manifest
-
-   #### Files Currently Being Modified by Siblings — AVOID modifying
-   - `internal/handlers/params.go` — PR #283 (issue #42)
-   - `internal/store/link_store.go` — PR #281 (issue #40, foundation)
-
-   #### Shared Types Available — IMPORT, do NOT recreate
-   - `PublicLink` struct in `internal/store/link_store.go` — from PR #281 (merged, on main)
-   - `ParseIntParam()` in `internal/handlers/params.go` — from PR #283 (in-progress, import after merge)
-
-   #### In-Progress Sibling PRs
-   | PR | Issue | Branch | Files Modified | Status |
-   |----|-------|--------|---------------|--------|
-   | #283 | #42 | feature/42-param-helpers | params.go, errors.go | in-progress |
-   | #284 | #43 | feature/43-link-api | link_handler.go | in-progress |
-   ```
-
-5. **Inject the manifest into each worker's context** when dispatching work (step 9.4 of `sdd-work`).
-
-### Live Updates via `send_message`
-
-The static manifest is a snapshot. Workers keep it current by broadcasting updates per the **Worker Communication Protocol** (above):
-
-- **FILE_CLAIM**: Before modifying any file, broadcast `FILE_CLAIM: #{issue} claiming {file-path}`. Siblings receiving this update their local manifest's "Files Currently Being Modified" section.
-- **TYPE_CREATED**: After creating a new type, struct, interface, or shared helper, broadcast `TYPE_CREATED: #{issue} created {TypeName} in {file-path}`. Siblings receiving this add it to their "Shared Types Available" section and MUST import rather than recreate.
-- **AVAILABILITY**: When a foundation or sibling PR merges, the lead broadcasts `AVAILABILITY: PR #{number} merged — {artifact list} now on main`. Workers receiving this know the types are available directly from main and file avoidance directives for those files are lifted.
-- **CONFLICT_ALERT**: If a worker needs a file already claimed by a sibling, it sends `CONFLICT_ALERT: #{issue} also needs {file-path}` and waits for lead coordination.
-
-### Edge Cases
-
-- **No open sibling PRs**: Manifest is empty — workers operate independently. Live broadcasting still applies for new claims during the session.
-- **Foundation PR not yet merged**: Types are listed as "in-progress" — workers should plan to import from the expected location once merged, and avoid recreating.
-- **Stale manifest**: If a worker detects that a claimed file has been merged and released, it should treat the file as available for modification (file avoidance is lifted).
+Moved to `{plugin-root}/references/parallel-coordination.md` § "Pre-Flight PR Awareness". Load on demand when running `sdd-work` with multiple workers or open sibling PRs.
 
 ## Topological Merge Ordering
 
 <!-- Governing: ADR-0017 (Parallel Agent Coordination), SPEC-0015 REQ "Topological Merge Ordering" -->
 
-Algorithm for computing the optimal merge order for a batch of sprint PRs based on file overlap analysis. Merging in the right order minimizes rebase churn, merge conflicts, and wasted reviewer effort.
-
-### When to Apply
-
-Run this after all PRs in a `sdd-work` batch are ready (status `in-review`), before merging begins. Also applicable in `sdd-review` when processing a batch of sprint PRs.
-
-### Algorithm
-
-1. **Collect PR file lists.** For each open PR in the batch:
-   ```bash
-   gh pr diff {number} --name-only
-   # GitLab ("GitLab Access"):
-   # glab api --hostname {host} projects/{encoded-path}/merge_requests/{number}/diffs --paginate --output ndjson | jq -r .new_path
-   ```
-   Store as `PR#{number} → Set<file-path>`.
-
-2. **Build a file overlap graph.** For each pair of PRs (A, B):
-   - Compute `overlap = files(A) ∩ files(B)`
-   - If `overlap` is non-empty, record an edge `A ↔ B` with the overlapping files as the edge weight
-
-3. **Classify PRs into tiers:**
-
-   - **Tier 0 (isolated)**: PRs with zero overlap with any other PR. These can merge in any order, or in parallel.
-   - **Tier 1 (foundation)**: PRs labeled `foundation` that have dependents. These merge after Tier 0.
-   - **Tier N (dependent)**: PRs that overlap with Tier N-1 PRs. These merge after their overlap predecessors and rebase first.
-
-4. **Within each tier, apply secondary ordering:**
-   - Fewer modified files first (smaller PRs merge earlier — less rebase surface)
-   - Foundation PRs before feature PRs at the same tier
-   - If two PRs overlap only with each other, the one with fewer total files goes first
-
-5. **Detect circular dependencies.** If the overlap graph contains a cycle (A overlaps B, B overlaps C, C overlaps A, and ordering constraints create a cycle):
-   - Report the cycle to the user: "Circular file dependency detected between PRs #X, #Y, #Z (all modify {files}). Please specify merge order."
-   - Do NOT proceed with merging the cycle until the user resolves it
-
-6. **Report the merge order to the user before merging:**
-
-   ```
-   ### Merge Order
-
-   | Order | PR | Issue | Overlapping Files | Action |
-   |-------|----|-------|-------------------|--------|
-   | 1 | #142 | #42 Isolated feature | (none) | Merge |
-   | 1 | #145 | #45 Another isolated | (none) | Merge |
-   | 2 | #141 | #41 Foundation types | main.go, sync.go | Merge, then rebase #143 #144 |
-   | 3 | #143 | #43 Depends on #141 | sync.go | Rebase, then merge |
-   | 4 | #144 | #44 Touches everything | main.go, sync.go, generator.go, config.go | Rebase, then merge |
-
-   Proceed with this merge order? (Y/n)
-   ```
-
-7. **Execute the merge sequence:**
-
-   For each tier, in order:
-   1. Merge all PRs in the current tier (parallel-safe within a tier for Tier 0)
-   2. After each merge, auto-rebase all remaining open PRs against main:
-      ```bash
-      git fetch origin main
-      git -C {worktree-path} rebase origin/main
-      ```
-   3. If a rebase fails, report the failure and skip that PR (preserve for manual resolution)
-   4. Re-run CI/tests on rebased PRs before merging them in their tier
-
-### PR Stacking
-
-When two PRs have a direct dependency (PR B requires types or changes introduced by PR A), offer PR stacking instead of sequential merge-then-rebase:
-
-- **Detection**: PR B's issue body declares `Depends on #{A's issue}`, AND they share modified files
-- **Offer**: "PR #B depends on PR #A. Stack #B on top of #A's branch to avoid rebase conflicts? (Y/n)"
-- **If accepted**: Create B's branch from A's branch instead of main. When A merges, B only needs a rebase onto main (not a conflict resolution).
-- **If declined**: Proceed with normal sequential merge ordering
-
-### Edge Cases
-
-- **Single PR in batch**: Skip ordering — merge directly.
-- **All PRs are isolated**: Report "All PRs are independent — merging in parallel is safe." Merge all.
-- **Rebase failure**: Preserve the worktree, report the conflicting files, and continue with other PRs. The failed PR can be fixed manually.
-- **PR already merged**: Skip it in the ordering and treat its files as part of main for overlap analysis of remaining PRs.
+Moved to `{plugin-root}/references/parallel-coordination.md` § "Topological Merge Ordering". Load on demand when merging a batch of sprint PRs in `sdd-work` or `sdd-review`.
 
 ## Severity Assignment Rules
 
@@ -959,8 +622,8 @@ When two PRs have a direct dependency (PR B requires types or changes introduced
 To find existing issues referencing a spec:
 
 - **GitHub**: `gh issue list --search "SPEC-XXXX" --json number,title,body,labels --limit 100`
-- **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=issues&state=all&limit=50'` (see "Gitea Access")
-- **GitLab**: `glab issue list -R {owner}/{repo} --search "SPEC-XXXX" --all --output json --per-page 100` (see "GitLab Access" — without `--all` only open issues come back)
+- **Gitea**: See `{plugin-root}/references/tracker-gitea.md` § "Common Gitea Operations"
+- **GitLab**: See `{plugin-root}/references/tracker-gitlab.md` § "Common GitLab Operations"
 - **Jira**: Use MCP tools with JQL containing the spec number
 - **Linear**: Use MCP tools to search issues containing the spec number
 - **Beads**: Use `bd list` or similar
@@ -970,8 +633,8 @@ To find existing issues referencing a spec:
 To find open PRs referencing a spec:
 
 - **GitHub**: `gh pr list --search "SPEC-XXXX" --json number,title,headRefName,body,url --limit 50` or `gh pr view {number} --json ...` for specific PRs
-- **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=pulls&state=open&limit=50'`, then `repos/{owner}/{repo}/pulls/{n}` for each (see "Gitea Access")
-- **GitLab**: `glab mr list -R {owner}/{repo} --search "SPEC-XXXX" --output json --per-page 100` (open MRs), then `glab mr view {number} -R {owner}/{repo} --output json` for specific MRs
+- **Gitea**: See `{plugin-root}/references/tracker-gitea.md` § "Common Gitea Operations"
+- **GitLab**: See `{plugin-root}/references/tracker-gitlab.md` § "Common GitLab Operations"
 
 ## Grill-First Interrogation Pattern
 
@@ -1002,34 +665,14 @@ Before drafting an ADR or spec, stress-test the request with a systematic interr
 
 5. **The Q&A trail is deliverable.** Record the rounds as a clarification log inside the artifact. For client-facing work, the questions demonstrate the thoroughness the client is paying for.
 
-### Format a round like so
+### Format a round
 
 ```
-❓ **Q1** — **<question title>**: <question body, which may run to several
-   paragraphs and may offer multiple choices>
-
-➡️ <your recommended answer>
-
----
-
-❓ **Q2** — **<question title>**: <question body>
-
-➡️ <your recommended answer>
+❓ **Q1** — **<title>**: <question body / options>
+➡️ <recommended answer>
 ```
 
-Numbering every question and attaching a recommendation is what makes a round
-answerable in one pass: the user can reply "1, 3 yes; 2 use the other option"
-instead of reconstructing which question was which.
-
-### Anti-pattern: asking the user for facts
-
-If you find yourself asking "what database does this use?" or "what port does
-the server listen on?" — stop, and look it up. Every such question spends the
-user's attention on something the repository already answers, and it makes the
-interrogation look like an interview rather than an investigation.
-
-Ask only about **intent**, **preference**, and **tradeoff tolerance**. Those
-are the things no amount of grepping will tell you.
+Ask only about **intent**, **preference**, and **tradeoff tolerance** — never ask the user facts the repo already answers (look them up first).
 
 ### Cites
 
