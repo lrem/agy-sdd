@@ -5,6 +5,7 @@ description: Pick up tracker issues and implement them in parallel using git wor
 
 <!-- Governing: ADR-0017 (Parallel Agent Coordination), ADR-0020 (Governing Comments), SPEC-0015 REQ "Issue Lifecycle Labels", SPEC-0015 REQ "Pre-Flight PR Awareness", SPEC-0015 REQ "Topological Merge Ordering", SPEC-0015 REQ "Design Document Isolation" -->
 <!-- Governing: ADR-0015 (Markdown-Native Configuration), SPEC-0014 REQ "Config Resolution Pattern" -->
+<!-- Governing: ADR-0007 (tasks.md Fallback), SPEC-0006 (Tasks.md Fallback for Trackerless Projects) -->
 
 # Work on Issues
 
@@ -32,6 +33,7 @@ You are picking up tracker issues and implementing them in parallel using git wo
    - If a SPEC number is provided (e.g., `SPEC-0003`), find all open tracker issues referencing that spec.
    - If issue numbers are provided (e.g., `42 43 47`), work on those specific issues.
    - If no target is provided (ignoring flags), **review the backlog** (see step 4) and propose a work plan (see step 1a below) — do NOT require a spec.
+   - In `tasks.md` fallback mode (no tracker configured), a target may be a SPEC number (resolving `{spec-dir}/{capability-name}/tasks.md`), a section number or synthetic task-group ID (`1`, `## 1.`, or `tasks-{spec-name}-1`), or omitted (scan `{spec-dir}/*/tasks.md`).
 
    **1a. Backlog proposal (no arguments):** After discovering workable issues in step 4, analyze the backlog with a bias toward **unblocking work and feature development**:
    - Prefer issues that are blocking other issues over isolated work.
@@ -64,7 +66,7 @@ You are picking up tracker issues and implementing them in parallel using git wo
 
 2. **Load architecture context** (when a spec is provided or issues reference a spec): Read the spec's `spec.md` and `design.md` with `read_file`. Validate spec pairing per `{plugin-root}/references/shared-patterns.md` § "Spec Pairing Validation". Scan for referenced ADRs (e.g., `ADR-0001`) and read those too. This context will be sent to every worker. If no spec is associated with the selected issues, skip this step — workers will rely on issue body and codebase context alone.
 
-3. **Detect tracker**: Follow the "Tracker Detection" flow in `{plugin-root}/references/shared-patterns.md` § "Tracker Detection". Fallback to `tasks.md` parsing if no tracker is found.
+3. **Detect tracker**: Follow the "Tracker Detection" flow in `{plugin-root}/references/shared-patterns.md` § "Tracker Detection". Fallback to `tasks.md` parsing at `{spec-dir}/*/tasks.md` (per ADR-0007 and SPEC-0006) if no tracker is found.
 
    Use connected Antigravity MCP tools for the tracker if available; otherwise use the tracker CLI (`gh`, `glab`, or `tea`) via `run_command`.
 
@@ -146,6 +148,14 @@ You are picking up tracker issues and implementing them in parallel using git wo
 
    If no workable issues are found after filtering, report why and suggest `sdd-plan` (no issues at all) or `sdd-enrich` (issues exist but lack branch sections).
 
+   **`tasks.md` fallback discovery (when no tracker is configured)** (Governing: ADR-0007, SPEC-0006):
+   - **Location**: Read `{spec-dir}/{capability-name}/tasks.md` (when a spec is specified or only one exists) or scan `{spec-dir}/*/tasks.md` (when no spec is specified). Do NOT look for a repo-root `tasks.md`.
+   - **Task groups**: Parse each numbered `## N. {Section Title}` heading as a workable task group with synthetic ID `tasks-{spec-name}-N` (matching `{plugin-root}/references/tracker-sync.md` § "tasks.md fallback") and its `- [ ] N.Y ...` checkboxes as the acceptance criteria.
+   - **Workability & ordering**: Sections with at least one unchecked `- [ ]` item are workable; sections with all items checked `- [x]` are skipped. Order sections by ascending section number (`1`, `2`, ...) since SPEC-0006 orders prerequisite/foundation tasks earlier (`## 1.` is the foundation / first group).
+   - **Spec context**: Extract `Spec: SPEC-XXXX` from the `tasks.md` header and load co-located `spec.md` and `design.md` from the same directory.
+   - **Branch derivation**: Because `tasks.md` has no `### Branch` or `### PR Convention` sections, do NOT skip task groups for lacking `### Branch` and do NOT suggest `sdd-enrich`. Derive the deterministic branch name from `Branch Conventions` in the active project memory file (`Prefix`, default `feature`, stripped of any trailing `/`; `Slug Max Length` or `Slug length`, default `50`): `{prefix}/{N}-{section-slug}` where `{section-slug}` is the kebab-case slug of `{Section Title}` truncated to the max slug length with trailing hyphens stripped (e.g., `feature/1-setup-and-configuration`).
+   - **Tracker-only steps skipped**: Skip lifecycle label operations (Steps 5a, 9.2, 10.11, 11), assignee updates, and remote PR queries in Step 8a (use an empty sibling PR manifest).
+
 5. **Dry-run gate**: If `--dry-run` is set, output a preview table and stop:
 
    ```
@@ -181,7 +191,7 @@ You are picking up tracker issues and implementing them in parallel using git wo
      - "You have uncommitted changes. Continue anyway, or commit first?"
      - Options: "Continue anyway" / "Stop so I can commit"
      - If the user says stop, halt and report.
-   - Run `git fetch` to ensure we have the latest remote state.
+   - Run `git fetch` when a git remote (e.g., `origin`) is configured; skip silently in local-only repositories with no remotes.
 
 7. **Read worktree config from project memory file**: Follow the "Config Resolution" pattern in `{plugin-root}/references/shared-patterns.md` § "Config Resolution". Resolve the active project memory file (`AGENTS.md`, `GEMINI.md`, then `CLAUDE.md`) per `{plugin-root}/references/antigravity-runtime.md` § "Project Memory File", and read the `#### Worktrees` subsection from `### SDD Configuration`. Defaults: `Base Dir`=`.sdd/worktrees/`, `Max Agents`=3, `Auto Cleanup`=false, `PR Mode`="ready". CLI flags override config values.
 
@@ -397,7 +407,7 @@ You are picking up tracker issues and implementing them in parallel using git wo
            - `docs/openspec/specs/auth/spec.md`: Add new requirement for token rotation
            ```
 
-        **Exception:** Governing comments in source code files are NOT protected — they are inline code annotations, not design document modifications. Only files under the protected paths listed in step 3b are subject to this validation.
+        **Exception:** Governing comments in source code files are NOT protected — they are inline code annotations, not design document modifications. In single-worker `tasks.md` fallback runs, updating completed checkboxes (`- [ ]` → `- [x]`) in `{spec-dir}/{capability-name}/tasks.md` is also permitted per SPEC-0006 (for parallel workers sharing one `tasks.md`, defer checkbox updates to the lead). `spec.md`, `design.md`, and all other protected paths listed in step 3b remain strictly protected.
 
     8. Stage and commit changes:
        ```bash
@@ -405,6 +415,10 @@ You are picking up tracker issues and implementing them in parallel using git wo
        git -C {worktree-path} commit -m "{descriptive message}\n\nImplements #{issue-number}\nGoverning: SPEC-XXXX"
        ```
        If multiple issues were bundled, list all of them in the commit message.
+       In `tasks.md` fallback mode, reference the synthetic section ID, section heading, task numbers, and spec ID:
+       ```bash
+       git -C {worktree-path} commit -m "{descriptive message}\n\nImplements tasks-{spec-name}-{N} (Section {N}: {Section Title}; tasks {N}.1, {N}.2)\nGoverning: SPEC-XXXX"
+       ```
     9. Push the branch:
        ```bash
        git -C {worktree-path} push -u origin {branch-name}
@@ -415,6 +429,7 @@ You are picking up tracker issues and implementing them in parallel using git wo
         - Body: When step 2a applied any rule, add a `### Owner Rules Applied` section listing one `Owner rule applied: Rule N — {title}` line per rule actually applied (Governing: ADR-0037). Omit the section when nothing was applied; never write it as empty.
         - Split-host (tracker's host differs from the code host's git remote, per `{plugin-root}/references/shared-patterns.md` § "PR Close Keywords" → "Split-Host"): never put a close keyword with a tracker number in the body — write `Tracker: {tracker-owner}/{tracker-repo}#{issue-number}` for each bundled issue instead
         - Regular (non-draft) by default, draft if `--draft` was set
+        - **Local-only / `tasks.md` fallback mode**: When no git remote or tracker is configured (or the user asked to stop after committing locally), skip steps 9, 10, 11, and the post-PR chain, and report success with the branch name, commit SHA, and worktree path.
     11. **Transition to `in-review`** (Governing: SPEC-0015 REQ "Issue Lifecycle Labels"): After the PR is created, update lifecycle labels:
         ```bash
         gh issue edit {issue-number} --remove-label "in-progress" --add-label "in-review"
@@ -597,9 +612,9 @@ You are picking up tracker issues and implementing them in parallel using git wo
 - MUST resolve the project constitution once in step 0a via `shared-patterns.md § "Constitution Resolution"`, pass it to every worker, and consult it at every ambiguous stop before parking or asking (worker step 2a, loop gate above). A project with no constitution sees no change in behavior and no mention of one (Governing: ADR-0037)
 - MUST NOT let a rule resolve a question listed under the constitution's `## Always ask the owner`, and MUST NOT apply a rule whose `Applies to` list excludes `work` (Governing: ADR-0037)
 - MUST cite an applied rule as `Owner rule applied: Rule N — {title}` in the PR body's `### Owner Rules Applied` section, and MUST NOT cite a rule that did not change the outcome (Governing: ADR-0037)
-- MUST extract branch names from issue bodies — never invent branch names
+- MUST extract branch names from issue bodies — never invent branch names (in `tasks.md` fallback mode per ADR-0007 and SPEC-0006, derive `{prefix}/{N}-{section-slug}` deterministically from the `## N. {Section Title}` heading and `Branch Conventions`)
 - MUST skip epics (labeled `epic` or titled "Implement ...") — only work on implementation issues
-- MUST skip issues without `### Branch` sections and suggest `sdd-enrich`
+- MUST skip issues without `### Branch` sections and suggest `sdd-enrich` (except in `tasks.md` fallback mode per ADR-0007 and SPEC-0006, which derives branch names from numbered task-group headings)
 - MUST respect dependency ordering when queuing work
 - MUST create regular (non-draft) PRs by default — only create draft PRs with `--draft`
 - MUST leave governing comments per `{plugin-root}/references/shared-patterns.md` § "Governing Comment Format" in implemented code when spec context is available; omit when there is no spec
@@ -608,7 +623,7 @@ You are picking up tracker issues and implementing them in parallel using git wo
 - Workers MUST use worktree absolute paths for all file operations
 - Workers MUST NOT modify files outside their assigned worktree
 - Workers MUST NOT use bare `git stash` or `git stash pop` in a worktree — the stash stack is shared with the main checkout and all other worktrees; prefer a temporary WIP commit, or a tagged `git stash push -u -m` restored via `git stash apply <sha>` (worker step 1a)
-- Workers MUST push and create PRs before reporting success
+- Workers MUST push and create PRs before reporting success (except in local-only / `tasks.md` fallback mode with no remote or tracker, or when instructed to stop after local commit)
 - Workers MUST assess PR size before opening a PR — do NOT create comments-only PRs or trivially small PRs (<30 lines of substantive code) as standalone PRs; send a `BUNDLE_REQUEST` to the lead instead
 - Lead MUST handle `BUNDLE_REQUEST` by checking the queue for additional bundleable issues before telling the worker to proceed
 - If no additional issues are available to bundle, worker MAY create a small PR and SHOULD note in the PR body why it is small (no more queued work to combine)
