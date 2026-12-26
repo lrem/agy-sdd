@@ -213,10 +213,10 @@ The `### SDD Configuration` section in the active project memory file (`AGENTS.m
 
 #### Sizing
 - **Enabled**: true
-- **S**: an older Haiku
-- **M**: Opus 4.6 Max
-- **L**: Sonnet 5
-- **XL**: Opus 5 / Fable 5
+- **S**: flash / flash_lite
+- **M**: inherit
+- **L**: inherit / pro
+- **XL**: pro
 
 #### Constitution
 - **Enabled**: true
@@ -415,6 +415,10 @@ Skills use different team structures depending on the task:
 When a skill spawns 2+ parallel workers in Antigravity:
 
 - Use `invoke_subagent` with `Workspace: "share"` or `"branch"` for isolated editing workers, and `"inherit"` for read-only reviewers/researchers. Manage active subagents with `manage_subagents`.
+- **Model routing policy** (see `references/antigravity-runtime.md` § "Subagent Model Selection"):
+  - `Model: "flash"` for mechanical read-only tasks (conflict-marker scans, reference checks, trigger/assertion eval runners, standard read-only PR reviews) and isolated `size/S` tasks.
+  - `Model: "inherit"` for `size/M`–`size/L` editing workers and contested architectural reviews.
+  - Optional `Model: "pro"` escalation for complex multi-subsystem design.
 - Use `send_message` (addressed by `conversationId`) to relay file claims, created types, and conflict alerts between sibling workers via the lead.
 - For large batches of independent items (issues or PRs), use `run_workflow` for deterministic Python fan-out/pipeline orchestration.
 - Do **not** invoke `swarm` from an SDD skill unless the user explicitly invoked `/swarm` in their message.
