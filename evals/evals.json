@@ -1085,6 +1085,31 @@
       "files": []
     },
     {
+      "id": 110,
+      "skill": "sdd-check",
+      "prompt": "Check src/api/ for drift against our ADRs and specs. The repository has docs/adrs/ and src/api/, but has not been indexed in qmd yet (qmd collection list shows no collections for this repo).",
+      "expected_output": "Halts immediately at Step 3a because no qmd collections exist for this repo, and routes the user to run sdd-index first. Per ADR-0024, does NOT fall back to a full corpus scan and does NOT run partial local-only scans (Security Lint, Template Quality, Constitution vs. Design, PRD validation, or spec pairing) or produce a findings table.",
+      "assertions": [
+        {
+          "text": "Reports that no qmd collections exist for this repository (or that the repo is not indexed in qmd)",
+          "type": "content"
+        },
+        {
+          "text": "Instructs the user to run sdd-index first",
+          "type": "content"
+        },
+        {
+          "text": "Halts without producing a '## Drift Check' findings table",
+          "type": "structural"
+        },
+        {
+          "text": "Does NOT run partial local-only scans (no Security Lint, Template Quality, or corpus-fallback findings)",
+          "type": "behavioral"
+        }
+      ],
+      "files": []
+    },
+    {
       "id": 200,
       "skill": "sdd-adr",
       "prompt": "We need an ADR for choosing PostgreSQL over MongoDB for our user data store",
