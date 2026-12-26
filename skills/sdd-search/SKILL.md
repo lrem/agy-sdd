@@ -41,7 +41,13 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
    Compute the slug per `{plugin-root}/references/qmd-helpers.md` § "This-Repo Collection Identification" using `run_command`:
 
    ```bash
-   SLUG=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)" | xargs basename | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g')
+   COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir)
+   if [ "$(basename "$COMMON_DIR")" = ".git" ]; then
+     REPO_ROOT=$(dirname "$COMMON_DIR")
+   else
+     REPO_ROOT=$(git rev-parse --show-toplevel)
+   fi
+   SLUG=$(basename "$REPO_ROOT" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g')
    ```
 
    - **Standard mode** (no `--module`): target collections `{slug}-adrs`, `{slug}-specs`, `{slug}-code`, plus optional `{slug}-prds` (when present)
@@ -59,7 +65,7 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
 
    <!-- Governing: ADR-0024 (qmd as hard dependency), ADR-0036 (Product Requirements Documents), SPEC-0034 REQ "Hybrid Retrieval Across All Collections" -->
 
-   Issue separate `qmd` queries — one per collection type (`-adrs`, `-specs`, `-code`, plus an optional 4th query for `-prds` when it exists) — so that results are already partitioned when building output sections. Prefer connected Antigravity `qmd` MCP `query` tools if loaded; otherwise invoke `qmd query $'intent: ...\nlex: ...\nvec: ...' --format json` via `run_command` (`intent:` MUST appear on line 1 per `{plugin-root}/references/qmd-helpers.md` § "Calling via CLI").
+   Issue separate `qmd` queries — one per collection type (`-adrs`, `-specs`, `-code`, plus an optional 4th query for `-prds` when it exists) — so that results are already partitioned when building output sections. Prefer connected Antigravity `qmd` MCP `query` tools if loaded; otherwise invoke `qmd query $'intent: ...\nlex: ...\nvec: ...' --json` via `run_command` (placing `intent:` on line 1 by convention per `{plugin-root}/references/qmd-helpers.md` § "Calling via CLI").
 
    **ADR query** (if `{slug}-adrs` or `{slug}-{module}-adrs` collection exists):
    ```
@@ -350,5 +356,5 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
 - The help/no-args output MUST include a usage line, at least two examples, and a brief explanation
 - Use `##` for the top-level heading and `###` for sections within the report
 - Do NOT invoke `cgg` if the no-matches path is taken
-- MUST prefer connected Antigravity `qmd` MCP `query` tools when available; fall back to the `qmd` CLI (`qmd query $'intent: ...\nlex: ...\nvec: ...' --format json` via `run_command`, with `intent:` on line 1) when no `qmd` MCP server is loaded (per `{plugin-root}/references/qmd-helpers.md` § "MCP-vs-CLI Selection")
+- MUST prefer connected Antigravity `qmd` MCP `query` tools when available; fall back to the `qmd` CLI (`qmd query $'intent: ...\nlex: ...\nvec: ...' --json` via `run_command`, placing `intent:` on line 1 by convention) when no `qmd` MCP server is loaded (per `{plugin-root}/references/qmd-helpers.md` § "MCP-vs-CLI Selection")
 - All `cgg` invocation patterns, error messages, filter derivation, timeout handling, and graceful degradation MUST follow `{plugin-root}/references/cgg-integration.md` verbatim — do not inline custom variants

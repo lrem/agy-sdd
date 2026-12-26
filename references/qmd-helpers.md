@@ -18,16 +18,16 @@ Check whether a qmd MCP server is connected in Antigravity (per `references/anti
 
 | Operation | MCP tool (preferred when loaded) | CLI fallback |
 |-----------|----------------------------------|--------------|
-| Hybrid query | `query` (`mcp_agy-sdd_qmd_query` / `mcp_qmd_query`) | `qmd query --format json` |
-| Get document | `get` (`mcp_agy-sdd_qmd_get` / `mcp_qmd_get`) | `qmd get --format json` |
-| Multi-get by glob/list | `multi_get` (`mcp_agy-sdd_qmd_multi_get` / `mcp_qmd_multi_get`) | `qmd multi-get --format json` |
+| Hybrid query | `query` (`mcp_agy-sdd_qmd_query` / `mcp_qmd_query`) | `qmd query --json` |
+| Get document | `get` (`mcp_agy-sdd_qmd_get` / `mcp_qmd_get`) | `qmd get --json` |
+| Multi-get by glob/list | `multi_get` (`mcp_agy-sdd_qmd_multi_get` / `mcp_qmd_multi_get`) | `qmd multi-get --json` |
 | Index status | `status` (`mcp_agy-sdd_qmd_status` / `mcp_qmd_status`) | `qmd status` _(CLI outputs text; MCP returns structured JSON)_ |
 | Collection add | _(not exposed as MCP tool)_ | `qmd collection add` |
 | Collection list | _(use `status` and read `collections[]`)_ | `qmd collection list` |
 | Collection remove | _(not exposed)_ | `qmd collection remove` |
 | Context add | _(not exposed)_ | `qmd context add` |
 | Update (re-scan) | _(not exposed)_ | `qmd update` |
-| Embed | _(not exposed)_ | `qmd embed --chunk-strategy auto -c <collection>` _(per-collection `-c` in qmd 2.2+; index-wide fallback on older versions)_ |
+| Embed | _(not exposed)_ | `qmd embed --chunk-strategy auto -c <collection>` _(one invocation per collection on qmd 2.5+ — `qmd embed` only honors the first `-c`; index-wide fallback on older versions)_ |
 
 When the MCP is not loaded but the CLI is present, every read operation falls back transparently. When neither is present, that's an init-time failure (per ADR-0024) — `sdd-init` should have caught it.
 
@@ -57,15 +57,15 @@ query({
 
 ```bash
 qmd query $'intent: <context>\nlex: <terms>\nvec: <question>' \
-  --format json -n 8 --min-score 0.3 \
+  --json -n 8 --min-score 0.3 \
   -c "{repo}-adrs" -c "{repo}-specs"
 ```
 
-CLI surface rules (verified against qmd 2.2+; the CLI and MCP parameter names differ):
+CLI surface rules (verified against qmd 2.x; the CLI and MCP parameter names differ):
 
-- **`intent:` MUST appear on line 1 before any typed lines.** qmd 2.2+ enforces `query_document = [ intent_line ] { typed_line }` (`lex:`, `vec:`, or `hyde:`); placing `intent:` after typed lines is rejected by the CLI parser.
+- **Place `intent:` on line 1 before typed lines as a convention.** `qmd query --help` documents `query_document = [ intent_line ] { typed_line }` (`lex:`, `vec:`, or `hyde:`); the parser accepts `intent:` in any position, so keeping it first matches the documented grammar consistently.
 - **The positional query MUST come immediately after `query`, before any flags.** Some qmd versions fail to parse the query when flags precede it.
-- **`--format json` is the canonical JSON output flag** (`--json` is a legacy alias). Progress banners print to stderr while JSON prints to stdout.
+- **`--json` is the portable JSON output flag** across qmd `2.1.0` through `2.9.0` (newer versions also accept `--format json`, which older `2.1.0`/`2.5.1` builds silently ignore). Progress banners print to stderr while JSON prints to stdout.
 - **Flags are kebab-case on the CLI**: `--min-score`, not `--minScore`. `minScore`/`limit` are the MCP tool's parameter names only — never pass them as CLI flags.
 - **The result cap is `-n {K}`** (`--limit` is accepted by some versions but not all; `-n` is the documented flag). `--all` returns every match and pairs with `--min-score`.
 - On any usage error, check `qmd query --help` for the installed version's flag surface rather than retrying permutations.
@@ -110,10 +110,16 @@ Many skills need to filter qmd's global collection list down to "collections bel
 ### Compute the slug
 
 ```bash
-SLUG=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)" | xargs basename | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g')
+COMMON_DIR=$(git rev-parse --path-format=absolute --git-common-dir)
+if [ "$(basename "$COMMON_DIR")" = ".git" ]; then
+  REPO_ROOT=$(dirname "$COMMON_DIR")
+else
+  REPO_ROOT=$(git rev-parse --show-toplevel)
+fi
+SLUG=$(basename "$REPO_ROOT" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9-]/-/g')
 ```
 
-`--git-common-dir` always resolves to the primary repository's `.git` directory, so main checkouts, Antigravity workspace worktrees (`~/.gemini/antigravity/worktrees/<repo>/<worktree>`), and `.sdd/worktrees/*` all compute the identical `{slug}` (unlike `--show-toplevel`, which returns the linked worktree's directory name).
+When `--git-common-dir` ends in `.git` (primary checkouts, Antigravity workspace worktrees, and `.sdd/worktrees/*`), `dirname "$COMMON_DIR"` resolves to the primary repository root so all worktrees compute the identical `{slug}` and durable source paths. When `--git-common-dir` is not named `.git` (git submodules under `.git/modules/<path>` or worktrees of bare `*.git` repos), falling back to `--show-toplevel` prevents sibling submodules or bare-repo worktrees from inheriting the parent directory's name.
 
 ### Match collections by exact prefix
 
