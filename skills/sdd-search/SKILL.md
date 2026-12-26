@@ -1,6 +1,6 @@
 ---
 name: sdd-search
-description: Unified semantic search combining qmd hybrid retrieval with cgg call graph generation across ADRs, specs, and code. Use when the user asks to search the codebase, find ADRs about a topic, see what specs cover a requirement, or explore architecture and call graphs together.
+description: Unified semantic search combining qmd hybrid retrieval with cgg call graph generation across ADRs, specs, and code. Use when the user asks for an explicit ranked keyword or semantic search of the codebase, checks which specs cover a requirement, or explores architecture and cgg call graphs together. Do NOT use for priming session context with the relevant ADRs and specs for a topic or upcoming work (use sdd-prime).
 ---
 
 # Unified Semantic Search

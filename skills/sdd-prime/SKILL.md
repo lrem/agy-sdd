@@ -1,6 +1,6 @@
 ---
 name: sdd-prime
-description: Load ADR and spec context into the session for architecture-aware responses. Use when the user says "prime context", "load architecture", starts a new session, or wants the agent to know about existing decisions.
+description: Load ADR and spec context into the session for architecture-aware responses. Use when the user says "prime context", "load architecture", starts a new session, wants the agent to know about existing decisions, or asks to show, give, or load the relevant ADRs and specs for a topic or upcoming work into session context. Do NOT use for meta questions asking what sdd-prime does or for listing all ADRs.
 ---
 
 # Prime Architecture Context

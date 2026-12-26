@@ -1,6 +1,6 @@
 ---
 name: sdd-review
-description: Review and merge pull requests produced by sdd-work using reviewer-responder subagent pairs. Use when the user asks to review PRs, run spec-aware code review, or merge reviewed PRs from a spec or branch batch.
+description: Review and merge pull requests produced by sdd-work using reviewer-responder subagent pairs, including adversarial pre-merge PR review and autonomous --loop PR watching until merge. Use when the user asks to review PRs, run an adversarial or spec-aware review before merging, merge reviewed PRs from a spec or branch batch, watch a PR autonomously until it merges, or resume a PR review loop. Do NOT use when the request is still implementing code or opening a PR, or for meta questions about how sdd-review, adversarial review, or its flags work.
 ---
 
 <!-- Governing: ADR-0017, SPEC-0015 REQ "Conflict-Marker CI Gate" -->

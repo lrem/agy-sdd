@@ -1,6 +1,6 @@
 ---
 name: sdd-plan
-description: Break an existing specification into trackable epics and story-sized issues in the issue tracker, with dependency ordering, hotspot analysis, foundation story detection, qmd deduplication, and optional --review or --scrum grooming. Use when planning a sprint, turning a spec into tasks, or creating issues from a spec.
+description: Break an existing specification into trackable epics and story-sized issues in the issue tracker, with dependency ordering, hotspot analysis, foundation story detection, qmd deduplication, and optional --review or --scrum grooming. Use when planning a sprint, turning a spec into tasks, creating issues from a spec, or when the user has a finished or approved spec and asks what planning step comes next before coding. Do NOT use for meta questions explaining what sdd-plan does.
 ---
 
 <!-- Governing: ADR-0017 (Parallel Agent Coordination), SPEC-0015 REQ "Foundation Story Detection", SPEC-0015 REQ "Hotspot Analysis" -->
