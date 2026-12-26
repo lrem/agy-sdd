@@ -83,7 +83,11 @@ The 5-minute window is checked against the `last_sync` timestamp in `.sdd/issues
 
 ## Cursor Management
 
-Incremental sync uses `.sdd/issues/_meta.json` to track per-tracker cursors. Schema:
+### Worktree-Shared Cache Path
+
+Consumers SHOULD resolve `.sdd/issues/` against the primary repository root — `$(git rev-parse --path-format=absolute --git-common-dir)/..`, falling back to `git rev-parse --show-toplevel` if unavailable — so linked git worktrees (e.g., Antigravity native workspace worktrees and `.sdd/worktrees/*`) share one Tier 4 issue cache and `_meta.json` cursor rather than maintaining isolated per-worktree copies.
+
+Incremental sync uses `.sdd/issues/_meta.json` (under that resolved root) to track per-tracker cursors. Schema:
 
 ```json
 {

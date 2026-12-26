@@ -11,7 +11,7 @@ description: Pick up tracker issues and implement them in parallel using git wor
 
 > **Antigravity Runtime.** Resolve `{plugin-root}` as two directories up from this `SKILL.md` (`{plugin-root}/skills/sdd-work/SKILL.md`). Tool conventions, project memory resolution (`AGENTS.md`, `GEMINI.md`, then `CLAUDE.md`), and subagent/worktree rules live in `{plugin-root}/references/antigravity-runtime.md`. Citations of the form `shared-patterns.md § "Section"` refer to a single `##` heading in `{plugin-root}/references/shared-patterns.md` — read only that section, not the entire file. Extract targets and flags directly from the user's request.
 
-You are picking up tracker issues and implementing them in parallel using git worktrees. Each issue gets its own worktree and worker subagent.
+You are picking up tracker issues and implementing them in git worktrees. For `N >= 2` issues, each gets its own worktree and worker subagent; for `N == 1`, execute directly in-session and reuse an isolated linked worktree when already inside one.
 
 <!-- Governing: ADR-0028 (/loop Autonomous Mode), SPEC-0020 REQ "Lockfile Schema and Acquisition", SPEC-0020 REQ "Budget Schema and Persistence", SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Resume Contract", SPEC-0020 REQ "Resume Contract Reconciliation" -->
 
@@ -35,26 +35,15 @@ You are picking up tracker issues and implementing them in parallel using git wo
    - If no target is provided (ignoring flags), **review the backlog** (see step 4) and propose a work plan (see step 1a below) — do NOT require a spec.
    - In `tasks.md` fallback mode (no tracker configured), a target may be a SPEC number (resolving `{spec-dir}/{capability-name}/tasks.md`), a section number or synthetic task-group ID (`1`, `## 1.`, or `tasks-{spec-name}-1`), or omitted (scan `{spec-dir}/*/tasks.md`).
 
-   **1a. Backlog proposal (no arguments):** After discovering workable issues in step 4, analyze the backlog with a bias toward **unblocking work and feature development**:
-   - Prefer issues that are blocking other issues over isolated work.
-   - Prefer feature/enhancement issues over maintenance or chore issues when all else is equal.
-   - Prefer issues with no dependencies (immediately startable) over blocked ones.
-   - Group by epic or project when available to cluster related work.
-   - Select up to `--max-agents` issues (default 4) as the proposed batch.
-
-   Present the proposed batch to the user using `ask_question` (or plain text yes/no):
+   **1a. Backlog proposal (no arguments):** After step 4, rank workable issues favoring blockers of other issues, features over chores, no-dependency starts, and epic/project clusters. Select up to `--max-agents` (default 4) and ask via `ask_question` (or plain yes/no):
    > "Here are the issues I'd like to work on. Approve or adjust before I start."
-
-   Show a table:
    ```
    | # | Issue | Project/Epic | Rationale |
    |---|-------|-------------|-----------|
    | 1 | #42 JWT Token Generation | Auth Module | Unblocks #43 and #44 |
    | 2 | #47 Setup DB Schema | Core | No dependencies, foundational |
-   | 3 | #51 User Registration API | Auth Module | High priority feature |
    ```
-
-   Options: "Approve this batch" / "Let me pick manually" (if chosen, present full backlog and ask for issue numbers).
+   Options: "Approve this batch" / "Let me pick manually" (if chosen, show full backlog and ask for issue numbers).
 
    **Flag parsing:**
    - `--max-agents N`: Maximum concurrent worker subagents. Default: 4 (or project memory file `Worktrees > Max Agents`).
@@ -70,28 +59,27 @@ You are picking up tracker issues and implementing them in parallel using git wo
 
    Use connected Antigravity MCP tools for the tracker if available; otherwise use the tracker CLI (`gh`, `glab`, or `tea`) via `run_command`.
 
-3a. **Ensure lifecycle labels exist** (Governing: SPEC-0015 REQ "Issue Lifecycle Labels"):
+3a. **Batched pre-flight & lazy lifecycle labels** (Governing: SPEC-0015 REQ "Issue Lifecycle Labels"):
 
-   Create the lifecycle labels using the try-then-create pattern (see `{plugin-root}/references/shared-patterns.md` § "Try-Then-Create Label Pattern") — attempt to use each label, and only create it if it doesn't exist. This avoids failures on repeated runs.
+   Run one batched pre-flight read (reused in Steps 4 and 8a) and create **only** missing lifecycle labels (`shared-patterns.md` § "Try-Then-Create Label Pattern") — never unconditional `gh label create --force`:
 
    | Label | Color | Meaning |
    |-------|-------|---------|
-   | `queued` | `#CCCCCC` | Issue is in the work queue, not yet started |
-   | `in-progress` | `#FBCA04` | An agent is actively working on this issue |
-   | `in-review` | `#0E8A16` | A PR has been created and is awaiting review |
-   | `merged` | `#6E40C9` | The PR has been merged |
+   | `queued` | `#CCCCCC` | Queued, not started |
+   | `in-progress` | `#FBCA04` | Agent actively working |
+   | `in-review` | `#0E8A16` | PR awaiting review |
+   | `merged` | `#6E40C9` | PR merged |
 
-   **For GitHub:**
    ```bash
-   gh label create "queued" --color "CCCCCC" --description "Issue is queued for work" --force
-   gh label create "in-progress" --color "FBCA04" --description "Agent is actively working" --force
-   gh label create "in-review" --color "0E8A16" --description "PR created, awaiting review" --force
-   gh label create "merged" --color "6E40C9" --description "PR has been merged" --force
+   gh label list --json name --limit 200
+   gh pr list --state open --json number,title,headRefName,body,url,labels --limit 50
+   gh issue list --label in-progress --json number,title,body --limit 50
+   git worktree list
+   # Explicit targets: gh issue view {issue-number} --json number,title,body,state,stateReason,labels
+   # Create ONLY labels absent from `gh label list`:
+   gh label create "{missing-name}" --color "{hex}" --description "{desc}"
    ```
-
-   **For Gitea / GitLab:** Load `{plugin-root}/references/tracker-gitea.md` or `{plugin-root}/references/tracker-gitlab.md` (GitLab requires creating missing labels before first apply so default colors land).
-
-   **For `tasks.md` fallback:** Skip label creation (labels are not applicable to file-based tracking).
+   Gitea/GitLab: `references/tracker-gitea.md` / `tracker-gitlab.md` (GitLab: create missing labels before first apply). `tasks.md` fallback: skip labels.
 
 3b. **Define protected paths** (Governing: ADR-0017, ADR-0020, SPEC-0015 REQ "Design Document Isolation"):
 
@@ -115,11 +103,14 @@ You are picking up tracker issues and implementing them in parallel using git wo
 
    <!-- Governing: ADR-0026 (Tiered Index Freshness), SPEC-0019 REQ "Tier 4 Always-Sync Issues for Sprint Skills" -->
 
-   Before discovering workable issues (Step 4), sync the `{repo}-issues` qmd collection from the tracker so the lead and all workers see current issue state. This also feeds the Sibling PR Manifest (Step 8a) with fresh data. Subject to the 5-min dedup window per `{plugin-root}/references/tracker-sync.md` § "Cursor Management".
-
-   1. Read `.sdd/issues/_meta.json` with `read_file`. If `last_sync` is within the last 5 minutes, skip the sync silently.
-   2. Otherwise, invoke per-tracker fetch+normalize per `{plugin-root}/references/tracker-sync.md`. Print: "Syncing N issues from {tracker}…".
-   3. On sync failure, surface a one-line warning per `tracker-sync.md` § "Failure Modes and Degradation" and proceed with live tracker queries (the pre-v5 path) for this run. Do NOT block; work dispatch is the user's primary intent.
+   Before step 4, sync `{repo}-issues` from the tracker (5-min dedup per `tracker-sync.md` § "Cursor Management"), resolving `.sdd/issues/` and `.sdd/loop/` against primary repo root `{sdd-root}` so linked worktrees share one Tier 4 cache and telemetry history:
+   ```bash
+   COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+   SDD_ROOT="$(if [ -n "$COMMON_DIR" ]; then cd "$COMMON_DIR/.." && pwd; else git rev-parse --show-toplevel; fi)"
+   ```
+   1. Read `{sdd-root}/.sdd/issues/_meta.json`; if `last_sync` is <5 min old, skip silently.
+   2. Otherwise sync per `tracker-sync.md` into `{sdd-root}/.sdd/issues/` and print: "Syncing N issues from {tracker}…".
+   3. On failure, warn once per `tracker-sync.md` § "Failure Modes and Degradation" and fall back to live tracker queries (never block).
 
 4. **Discover workable issues**: Search the tracker for open issues via `run_command` (or connected MCP tools):
    - If a **spec** was provided: find all open issues referencing that spec.
@@ -133,16 +124,13 @@ You are picking up tracker issues and implementing them in parallel using git wo
    - **Extract PR conventions**: Parse the `### PR Convention` section for close keywords and epic references.
    - **Detect dependency ordering**: Respect issue dependencies when queuing. For **Gitea** / **GitLab** native dependency APIs, see `references/tracker-gitea.md` / `references/tracker-gitlab.md`. (Governing: SPEC-0011 REQ "Gitea Native Dependencies")
 
-   - **Enforce dependency readiness** (Governing: SPEC-0015 REQ "Issue Lifecycle Labels"): Before marking any issue as ready to work, check its dependencies:
-     1. Parse the issue body for dependency references: `Depends on #NNN`, `Blocked by #NNN`, `blocks:` syntax, or any `#NNN` reference in a dependencies section.
-     2. For each dependency, query the tracker for that issue's labels.
-     3. If **any** dependency does NOT have the `merged` label, the issue is **blocked** and MUST NOT be started.
-     4. Report blocked issues clearly:
-        ```
-        Issue #274 is blocked by #273 (currently: in-progress)
-        ```
-     5. Place blocked issues in a **deferred queue**. When a dependency reaches `merged` state (detected during monitoring in step 11), automatically move newly-unblocked issues to the ready queue.
-     6. For Gitea and GitLab trackers, also check native dependencies via the API in addition to body parsing.
+   - **Enforce dependency readiness** (Governing: SPEC-0015 REQ "Issue Lifecycle Labels"):
+     1. Parse `Depends on #NNN`, `Blocked by #NNN`, `blocks:`, or `#NNN` in dependency sections.
+     2. Query each dependency's state, `stateReason`, linked PRs, and labels (`gh issue view {dep} --json state,stateReason,labels,closedByPullRequestsReferences`).
+     3. **Satisfied** if labeled `merged` **OR** `CLOSED` (`stateReason == "COMPLETED"` or linked merged PR), even with stale `in-review` from a human UI merge — opportunistically run `gh issue edit {dep} --remove-label "in-review" --add-label "merged"` (best-effort). Otherwise **blocked** (MUST NOT start).
+     4. Report blockers: `Issue #274 is blocked by #273 (currently: in-progress)`.
+     5. Queue blocked issues in a **deferred queue**; re-check when deps reach `merged` (step 11).
+     6. Gitea/GitLab: also check native dependency APIs.
 
    If no workable issues are found after filtering, report why and suggest `sdd-plan` (no issues at all) or `sdd-enrich` (issues exist but lack branch sections).
 
@@ -194,62 +182,44 @@ You are picking up tracker issues and implementing them in parallel using git wo
 
 7a. **Resolve parallelism limit** (Governing: SPEC-0015 REQ "Parallelism Limits", ADR-0017 Layer 1):
 
-   Determine the maximum number of concurrent workers using this precedence order (highest to lowest):
-   1. `--max-agents N` CLI flag (if provided)
-   2. Active project memory file `## SDD Configuration` section, key `max-parallel-agents` (if present)
-   3. Default: **4**
-
-   **Reading from project memory file:** Scan the active memory file (`AGENTS.md`, `GEMINI.md`, or `CLAUDE.md`) for a `## SDD Configuration` section. Look for a line matching `- **Max parallel agents**: N` or `max-parallel-agents: N`. Parse the integer value. Example:
-   ```markdown
-   ## SDD Configuration
-
-   - **Max parallel agents**: 2
-   - **Hotspot threshold**: 40%
-   ```
-
-   **Enforce the cap:** The resolved limit MUST NOT be exceeded. When more stories are ready for parallel execution than the limit allows:
-   - Start up to `max-parallel-agents` stories immediately
-   - Queue excess stories in dependency-respecting order
-   - As active workers complete (transition to `in-review` or `merged`), start the next queued story
-
-   **Report before starting:** Before spawning any subagents, report the parallelism plan to the user:
+   Precedence: (1) `--max-agents N`, (2) active memory file `## SDD Configuration` key `max-parallel-agents` / `- **Max parallel agents**: N`, (3) default `4`. Never exceed the cap: start up to `max-parallel-agents` stories, queue excess in dependency order, and refill slots as workers reach `in-review`/`merged`. Report before dispatch:
    ```
    Starting {N} of {M} ready stories ({Q} queued, max-parallel-agents: {limit})
    ```
-   Example: "Starting 4 of 8 ready stories (4 queued, max-parallel-agents: 4)"
 
-8. **Prepare parallel orchestration**: Coordinate up to the resolved parallelism limit (from step 7a) using Antigravity's native subagent tools (following `{plugin-root}/references/shared-patterns.md` § "Multi-Agent Team Protocols"):
-   - For small/dynamic queues (with live `FILE_CLAIM`, `TYPE_CREATED`, `BUNDLE_REQUEST`, and dependency unblocking), spawn worker subagents with `invoke_subagent` (using `.sdd/worktrees/{branch-name}` — or `Workspace: "share"` / `"branch"` when isolated copies suit the repo), communicate via `send_message` by `conversationId`, and track lifecycle via `manage_subagents`.
-   - For large batches of independent issues with no inter-worker coupling, you may fan out using `run_workflow`.
-   - Do **not** invoke `swarm` unless the user explicitly requested `/swarm`.
-   - Maintain the ordered queue and live phase status in the lead session with `update_steps` / `update_focus`.
+8. **Execution / parallel orchestration**: Coordinate up to the resolved limit (`{plugin-root}/references/shared-patterns.md` § "Multi-Agent Team Protocols"):
+   - **`N == 1` (direct Executor path):** Run step 10 **directly in-session** (no worker subagent; avoids cold-start overhead on the same model). Keep clean-context read-only review subagents in `sdd-review` / Post-PR Chain.
+   - **`N >= 2`:** Spawn workers with `invoke_subagent` (`.sdd/worktrees/{branch-name}` or `Workspace: "share"`/`"branch"`), message via `send_message`, track via `manage_subagents` (or `run_workflow` for large independent batches).
+   - Never invoke `swarm` unless `/swarm` was requested. Track queue/status with `update_steps` / `update_focus`.
+   - If subagents are unavailable for `N >= 2`, fall back sequentially per `antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene" (read diffs via `--name-only` + excerpts; carry forward compact outcome summaries only).
 
-   If subagent spawning fails or is unavailable, fall back to single-agent sequential mode: work through each issue one at a time in the main session using `git worktree add` for each.
+8a. **Build sibling PR & worktree manifest** (Governing: SPEC-0015 REQ "Pre-Flight PR Awareness"):
 
-   **Context hygiene in sequential mode** (per `{plugin-root}/references/antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene"): everything read in the lead session is resent on every later turn, and a multi-issue epic worked in one continuous session compounds fast. If subagents are available, dispatch each issue's implementation (and any post-PR diff verification) to a subagent that reports back a compact outcome — PR URL, verdict, few-line summary — never raw diffs or full file dumps. Without subagents, read diffs via `--name-only` + targeted excerpts, and after each issue carry forward only its outcome summary.
+   Per `references/parallel-coordination.md` § "Pre-Flight PR Awareness", reuse Step 3a's reads (`gh pr list --state open`, `gh issue list --label in-progress --json number,title,body`, `git worktree list`; run `gh pr diff {number} --name-only` per open PR; Gitea/GitLab: `references/tracker-*.md`). Check concurrent `in-progress` issues and linked worktrees without open PRs (body file lists, `### Serialization Constraint`, or `git -C {sibling-wt} diff --name-only`) for pre-PR overlap. Build the three-section manifest (**Files Currently Being Modified by Siblings**, **Shared Types Available**, **In-Progress Sibling PRs** incl. `in-progress (no PR yet)` and `foundation` PRs). Inject into workers (step 9.4) or hold directly in `N == 1`; update live via `send_message`.
 
-8a. **Build sibling PR manifest** (Governing: SPEC-0015 REQ "Pre-Flight PR Awareness"):
+9. **Create/reuse worktrees and assign work** (respecting deps and max-agents):
 
-   Follow `{plugin-root}/references/parallel-coordination.md` § "Pre-Flight PR Awareness" (GitHub: `gh pr list --search "SPEC-XXXX" --json number,title,headRefName,body,url,labels --limit 50` and `gh pr diff {number} --name-only`; Gitea/GitLab: see `references/tracker-gitea.md` / `references/tracker-gitlab.md`). Assemble the three-section manifest (**Files Currently Being Modified by Siblings**, **Shared Types Available**, **In-Progress Sibling PRs**) including `foundation` PRs and unmerged PRs from prior runs. Inject into each worker in step 9.4 and keep current via `send_message` broadcasts (`shared-patterns.md` § "Worker Communication Protocol").
+   **9.1: Reuse or create the worktree.** Always `git fetch origin` first (skip fetch and omit `origin/` in local-only repos).
+   - **`N == 1` in-place linked worktree reuse:** If already inside an isolated clean linked worktree on a non-default branch:
+     ```bash
+     [ "$(git rev-parse --path-format=absolute --git-dir)" != "$(git rev-parse --path-format=absolute --git-common-dir)" ] \
+       && [ "$(git branch --show-current)" != "{default-branch}" ] \
+       && [ -z "$(git status --porcelain)" ] \
+       && git fetch origin && git checkout -b {branch-name} origin/{default-branch}
+     ```
+     Reuse in place rather than nesting `.sdd/worktrees/{branch-name}`.
+   - **Main checkout or `N >= 2`:** Explicitly base on `origin/{default-branch}` (using `Worktrees > Base Dir` if set, default `.sdd/worktrees/`):
+     ```bash
+     git fetch origin && git worktree add .sdd/worktrees/{branch-name} -b {branch-name} origin/{default-branch}
+     ```
 
-9. **Create worktrees and assign work**: For each workable issue (respecting dependency order and max-agents concurrency):
-
-   **9.1: Create the worktree.**
-   ```bash
-   git worktree add .sdd/worktrees/{branch-name} -b {branch-name}
-   ```
-   Use the base directory from the project memory file's `Worktrees > Base Dir` if set, otherwise `.sdd/worktrees/`.
-
-   **9.1a: Resolve a worktree collision (branch already exists).** If the `git worktree add` above fails because `{branch-name}` exists — the usual mark of a prior invocation that was interrupted after starting work but before opening its PR — do NOT park the issue to backlog and do not dispatch a raw subagent outside this skill: the resume must go through this same path so it keeps the label lifecycle handling below (step 9.2) and on PR open. Decide from the branch's state:
-
+   **9.1a: Worktree collision (branch already exists).** If `git worktree add`/`checkout -b` fails because `{branch-name}` exists (interrupted prior run), do NOT park the issue to backlog or dispatch a raw subagent outside this skill — resume through this path to keep step 9.2 and PR-open labels:
    ```bash
    git rev-list --count main..{branch-name}
-   git status --porcelain   # inside the existing worktree, if one is present
+   git status --porcelain   # inside existing worktree, if present
    ```
-
-   - **Real progress** — the branch is ahead of `main`, or the worktree holds uncommitted changes: **resume it.** Check out the existing branch into the worktree (`git worktree add .sdd/worktrees/{branch-name} {branch-name}`, no `-b`; if the worktree is already present, reuse it as-is). Dispatch the worker exactly as in a fresh run, with one addition in the prompt: *a prior attempt on this issue was interrupted; the worktree holds its progress — inspect `git log main..HEAD` and the working tree, then continue the existing work to completion (tests, PR), never restarting from scratch.* The issue's label lifecycle then runs unchanged: `in-progress` now, `in-review` when the worker opens the PR.
-   - **No progress** — zero commits ahead of `main` and a clean tree: reuse the branch as an empty start (check it out without `-b` and proceed as a fresh run).
-   - **Branch exists remotely** (pushed by a sibling machine): check it out without `-b`, as above, and proceed as a fresh run — the lead's Sibling PR Manifest (step 8a) already covers in-flight sibling PRs.
+   - **Ahead of `main` or dirty tree:** check out without `-b` (or reuse existing worktree) and instruct: *prior attempt interrupted; inspect `git log main..HEAD` and working tree, continue to completion (tests, PR), never restart from scratch.*
+   - **Clean, zero commits ahead, or remote-only:** check out without `-b` as a fresh start (Step 8a already tracks sibling PRs).
 
    **9.2: Transition to `in-progress`** (Governing: SPEC-0015 REQ "Issue Lifecycle Labels"): When assigning an issue to a worker, update its lifecycle state:
 
@@ -341,11 +311,10 @@ You are picking up tracker issues and implementing them in parallel using git wo
    - Run `sdd-review` for spec-aware PR review and merge, then `sdd-check` / `sdd-audit`
    ```
 
-## Why Explicit `git worktree add`
+## Why Explicit Worktrees
 
-- Deterministic branch names matching `### Branch` conventions from issue bodies.
-- The lead agent stays in the main working tree to coordinate, track the Sibling PR Manifest, and manage merges while workers operate strictly inside `.sdd/worktrees/{branch-name}`.
-- Full control over branch creation, collision recovery (step 9.1a), and cleanup. (When spawning workers for tasks that do not require checking out a pre-existing deterministic branch, `invoke_subagent` with `Workspace: "share"` or `"branch"` is also supported per `{plugin-root}/references/antigravity-runtime.md` § "Worktrees".)
+- Deterministic branch names matching `### Branch` conventions from issue bodies, with collision recovery (step 9.1a) and cleanup control.
+- On `N >= 2`, the lead stays in the main checkout while workers operate inside `.sdd/worktrees/{branch-name}` (or `Workspace: "share"`/`"branch"` per `antigravity-runtime.md` § "Worktrees"). On `N == 1`, an already-isolated clean linked worktree is reused in place to avoid nested installs.
 
 ## Error Handling
 
@@ -371,12 +340,13 @@ You are picking up tracker issues and implementing them in parallel using git wo
 - Follow `shared-patterns.md` § "Config Resolution" for the active project memory file (`AGENTS.md` → `GEMINI.md` → `CLAUDE.md`) and reuse `<user_rules>` root config when `--module` is unset.
 - Resolve the constitution once in step 0a (`shared-patterns.md` § "Constitution Resolution"), pass it to every worker, and consult it before stopping on ambiguous scope (step 10.2a). Never override `## Always ask the owner` or apply a rule whose `Applies to` excludes `work`. Cite applied rules as `Owner rule applied: Rule N — {title}` in `### Owner Rules Applied` (omit if none applied). Silent no-op when no constitution exists (ADR-0037).
 - Extract branch names from `### Branch` sections — never invent them (except `tasks.md` fallback per ADR-0007/SPEC-0006: `{prefix}/{N}-{section-slug}`). Skip epics and issues missing `### Branch` (suggest `sdd-enrich`).
-- Enforce dependency readiness: check `Depends on #NNN`, `Blocked by #NNN`, `blocks:`, and native Gitea/GitLab links. Refuse to start issues whose dependencies lack `merged`; defer them and report the blocker and state. Detect circular dependencies and refuse to start the cycle.
+- Enforce dependency readiness: check `Depends on #NNN`, `Blocked by #NNN`, `blocks:`, and native Gitea/GitLab links. Treat dependencies as satisfied when labeled `merged` OR `CLOSED` (`stateReason == "COMPLETED"` or linked merged PR), opportunistically transitioning stale `in-review` → `merged`. Otherwise defer and report blocker/state; halt dependency cycles.
 - Enforce `max-parallel-agents` (CLI `--max-agents` → memory file → default `4`). Queue excess stories and report `Starting N of M ready stories (Q queued, max-parallel-agents: limit)` before dispatch and `Active: {N}/{limit}, Queued: {Q}, Completed: {C}, Failed: {F}, Blocked: {B}` on updates.
-- Lifecycle labels (`queued`, `in-progress`, `in-review`, `merged`) are best-effort: ensure they exist (try-then-create; GitLab create-first), remove the outgoing label before applying the incoming one, and set assignee on pickup. Label/assignee errors never block implementation.
-- Build and inject the Sibling PR Manifest before dispatching workers; coordinate live via `send_message` (`FILE_CLAIM`, `TYPE_CREATED`, `TYPE_IMPORTED`, `AVAILABILITY`, `CONFLICT_ALERT`). Workers MUST check the manifest and run qmd code pre-search (`{repo}-code`, `minScore: 0.4`, ADR-0024 fail-loud) before writing new shared helpers/types.
-- Trigger Tier 4 issues sync on entry (5-min dedup, warn-and-fallback on failure) and Tier 1 `{repo}-code` update on PR merge (best-effort) (ADR-0026, SPEC-0019).
-- Workers operate strictly inside their assigned worktree using absolute paths; never use bare `git stash` or `git stash pop` (use a WIP commit or tagged `stash push -u -m` + `stash apply <sha>`). Lead stays in the main checkout.
+- Batched pre-flight & lazy labels: run one pre-flight read (`gh label list`, `gh pr list --state open`, `gh issue list --label in-progress`, `git worktree list`, plus `gh issue view` for explicit targets) and create only missing lifecycle labels (`queued`, `in-progress`, `in-review`, `merged`); never run unconditional `--force`. Remove outgoing label before applying incoming; set assignee when supported. Label/assignee errors never block work.
+- Build the Sibling PR & worktree manifest (including pre-PR `in-progress` issues and linked worktrees) before editing/dispatch; coordinate live via `send_message` (`FILE_CLAIM`, `TYPE_CREATED`, `TYPE_IMPORTED`, `AVAILABILITY`, `CONFLICT_ALERT`). Run qmd code pre-search (`{repo}-code`, `minScore: 0.4`, ADR-0024 fail-loud) before writing new shared helpers/types.
+- Resolve `.sdd/issues/` and `.sdd/loop/` against `{sdd-root}` (`$(git rev-parse --path-format=absolute --git-common-dir)/..`, fallback `--show-toplevel`) so linked worktrees share Tier 4 cache (5-min dedup, warn-and-fallback) and telemetry; trigger best-effort Tier 1 `{repo}-code` update on PR merge (ADR-0026, SPEC-0019).
+- For `N == 1`, execute directly in-session without spawning a worker subagent (keep clean-context read-only review subagents in `sdd-review`); reserve `invoke_subagent` / `run_workflow` for `N >= 2`. In `N == 1` inside an already-isolated clean linked worktree on a non-default branch, checkout `-b {branch-name} origin/{default-branch}` in place instead of nesting `.sdd/worktrees/`; whenever `git worktree add` is used, fetch first and pass `origin/{default-branch}` (omit `origin/` only in local-only repos).
+- Workers operate strictly inside their assigned worktree using absolute paths; never use bare `git stash` or `git stash pop` (use a WIP commit or tagged `stash push -u -m` + `stash apply <sha>`). Lead stays in the main checkout on `N >= 2`.
 - Resolve worktree collisions per step 9.1a (resume local branches with progress through `sdd-work` keeping commits and label lifecycle; never park to backlog over a collision alone).
 - Protect `{spec-dir}`, `{adr-dir}`, `{constitution-path}`, root `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, and `.claude-plugin-design.json`: run `git diff --name-only` before staging, revert protected edits, and record them in `### Deferred Design Doc Updates` (batch PR after merges). Inline governing comments (ADR-0020) and single-worker `tasks.md` checkboxes are allowed.
 - Open regular (non-draft) PRs by default (`--draft` for drafts). On split-host setups, write `Tracker: {tracker-owner}/{tracker-repo}#{issue-number}` instead of bare close keywords. Skip push/PR/labels in local-only or `tasks.md` fallback mode.
@@ -398,7 +368,7 @@ Applies to **both** standard single-shot and `--loop` invocations of `sdd-work`.
    - `"needs-human"` → apply `needs-human-follow-up` label to PR #{N}; proceed to step 3.
    - `"errored"` (e.g., qmd unreachable) → apply `chain-failed-pre-autofix` label to PR #{N}; **skip** step 3; record `respond_invoked: false` and omit `respond_invocation_status`.
 3. **Run `sdd-respond` / inline CI-fix loop** on PR #{N}: if CI is green with no conflicts or unresolved comments, record `respond_invoked: false`, `respond_invocation_status: "skipped"`. Otherwise fix failing checks/conflicts/comments inside the existing worktree (bounded, never spin on `sleep`; record `"accepted"`, `"completed"`, or `"errored"`).
-4. **Telemetry**: Record `chain_invoked`, `review_outcome`, `respond_invoked`, and `respond_invocation_status` in `.sdd/loop/work.history.jsonl` (single-line in non-loop mode). Full failure-mode table, concurrency, and cost-accounting details live in `{plugin-root}/references/loop-mode-work.md` § "Post-PR Chain".
+4. **Telemetry**: Record `chain_invoked`, `review_outcome`, `respond_invoked`, and `respond_invocation_status` in `{sdd-root}/.sdd/loop/work.history.jsonl` (single-line in non-loop mode). Full failure-mode table, concurrency, and cost-accounting details live in `{plugin-root}/references/loop-mode-work.md` § "Post-PR Chain".
 
 ## Loop Mode (autonomous)
 
