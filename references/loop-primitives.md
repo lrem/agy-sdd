@@ -4,7 +4,7 @@
 
 This reference defines the **lease-based lockfile** and **`run_workflow` / budget** primitives for `sdd-work --loop` and `sdd-review --loop` in Google Antigravity.
 
-All `.sdd/loop/` paths resolve against `{sdd-root}` — the primary repository root `$(git rev-parse --path-format=absolute --git-common-dir)/..` (falling back to `git rev-parse --show-toplevel`) — so linked worktrees share one lockfile, budget, and telemetry history. Both lock and budget files are written **atomically** (write temp + `fsync` + `os.replace` / `rename` in the same directory).
+All `.sdd/loop/` paths resolve against `{sdd-root}` — the primary worktree root (via `--git-dir` / `--git-common-dir`, using `core.worktree` for linked worktrees of git submodules and falling back to `git rev-parse --show-toplevel`) — so linked worktrees share one lockfile, budget, and telemetry history without placing `.sdd/` under `.git/modules/…`. Both lock and budget files are written **atomically** (write temp + `fsync` + `os.replace` / `rename` in the same directory).
 
 The `{skill}` placeholder is `work` for `sdd-work --loop` and `review` for `sdd-review --loop`.
 
@@ -34,7 +34,7 @@ Because Antigravity executes each shell call in a fresh subshell (`$$` exits imm
 | `iteration` | int | Iteration number (1-based) of the holder |
 | `started_at` | string | ISO 8601 UTC timestamp when the lease was acquired |
 | `heartbeat_at` | string | ISO 8601 UTC timestamp of the holder's most recent heartbeat |
-| `lease_expires_at` | string | ISO 8601 UTC expiration timestamp (default: `heartbeat_at + 15 minutes`) |
+| `lease_expires_at` | string | ISO 8601 UTC expiration timestamp (default: `heartbeat_at + 30 minutes`, configurable via `--lease-minutes N`) |
 | `skill` | string | `"work"` or `"review"` |
 
 Example:
@@ -45,7 +45,7 @@ Example:
   "iteration": 3,
   "started_at": "2026-12-26T14:50:00Z",
   "heartbeat_at": "2026-12-26T14:55:00Z",
-  "lease_expires_at": "2026-12-26T15:10:00Z",
+  "lease_expires_at": "2026-12-26T15:25:00Z",
   "skill": "work"
 }
 ```
@@ -57,11 +57,11 @@ Readers MUST tolerate unknown extra fields.
 1. Create `{sdd-root}/.sdd/loop/` if absent.
 2. Serialize JSON with trailing newline to `{skill}.lock.tmp` in the same directory.
 3. `fsync` the temp file and atomically rename (`rename(2)` / `os.replace`) onto `{skill}.lock`.
-4. Renew `heartbeat_at` and extend `lease_expires_at` atomically before long-running steps (e.g., builds, subagent fan-out, PR review rounds).
+4. Because a single blocked agent step cannot heartbeat mid-call, renew `heartbeat_at` and extend `lease_expires_at` atomically **immediately before entering** each blocking step (builds, subagent fan-out, PR review rounds) and **immediately after it returns**. Size `--lease-minutes` (default `30`) longer than the longest expected single blocking step; inside `run_workflow`, renew between stages.
 
 ### Graceful exit
 
-On any graceful exit (stop condition, interrupt drain, or error after emitting the final report), remove `{skill}.lock` via `unlink` **after** the final report and telemetry line are written. If the session crashes before unlink, the next tick reaps the lock automatically once `now_utc > lease_expires_at`.
+On any graceful exit (stop condition, interrupt drain, or error after emitting the final report), call `release_lock(skill, owner_id)` **after** the final report and telemetry line are written: read `{skill}.lock` first and unlink **only** when `lock.owner_id == owner_id`. If the lease had already expired and another run acquired the lock, emit a one-line warning and do **not** delete the new owner's lock. If the session crashes before unlink, the next tick reaps the lock automatically once `now_utc > lease_expires_at`.
 
 ### Lease-expiry check (sole staleness signal)
 
@@ -137,9 +137,9 @@ On first write, record all active ceilings (`max_iterations`, `max_prs`, `max_mi
 
 ## Implementation Checklist
 
-- `acquire_lock(skill, mode, max_minutes, lease_minutes=15) -> {PROCEED, SKIP_TICK, HALT, WALL_CLOCK_BUDGET_EXHAUSTED}`
-- `renew_lease(skill, owner_id, lease_minutes=15)` — atomic heartbeat renewal
-- `release_lock(skill)` — graceful unlink after final report & telemetry
+- `acquire_lock(skill, mode, max_minutes, lease_minutes=30) -> {PROCEED, SKIP_TICK, HALT, WALL_CLOCK_BUDGET_EXHAUSTED}`
+- `renew_lease(skill, owner_id, lease_minutes=30)` — atomic heartbeat renewal immediately before and after blocking steps (or between `run_workflow` stages)
+- `release_lock(skill, owner_id)` — owner-checked unlink after final report & telemetry (warns and leaves the lock alone if `lock.owner_id != owner_id`)
 - `check_lease_expiry(lock) -> {ACTIVE, EXPIRED, AMBIGUOUS}`
 - `read_budget(path)` / `write_budget_atomic(path, budget)` / `init_budget(path, ceilings, started_at)`
 - `dedup_pr(budget, pr_id)` / `record_comment_pushed(budget)` / `record_merge_attempt(budget)`

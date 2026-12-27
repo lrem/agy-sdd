@@ -2,9 +2,11 @@
 # Governing: ADR-0025 (Tracker Issues as Fourth qmd Collection), ADR-0026 (Tiered Index Freshness), SPEC-0019 REQ "Tracker Sync Layer"
 """Normalize tracker issue JSON into shared .sdd/issues/{id}.md and _meta.json.
 
-Resolves the cache root against the primary repository root via
-`git rev-parse --path-format=absolute --git-common-dir`/.. (falling back to
-`--show-toplevel` or cwd) so linked worktrees share one Tier 4 cache.
+Resolves the cache root against the primary worktree via `--git-dir` /
+`--git-common-dir` (using `core.worktree` when inside a linked worktree of a
+git submodule, or `--show-toplevel` when not in a linked worktree) so linked
+git worktrees share one Tier 4 cache without placing `.sdd/` inside
+`.git/modules/...` for git submodules.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 SPEC_RE = re.compile(r"\bSPEC-\d{4}\b")
 ADR_RE = re.compile(r"\bADR-\d{4}\b")
@@ -30,18 +33,37 @@ ISSUE_REF_RE = re.compile(r"#\d+")
 
 
 def resolve_sdd_root(explicit_root: str | None = None) -> Path:
-    """Resolve primary repo root shared across linked git worktrees."""
+    """Resolve primary worktree root shared across linked worktrees (submodule-safe)."""
     if explicit_root:
         return Path(explicit_root).resolve()
 
-    proc = subprocess.run(
+    gd = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    gcd = subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
         capture_output=True,
         text=True,
         check=False,
     )
-    if proc.returncode == 0 and proc.stdout.strip():
-        return Path(proc.stdout.strip()).parent.resolve()
+    if gd.returncode == 0 and gcd.returncode == 0 and gd.stdout.strip() and gcd.stdout.strip():
+        git_dir = Path(gd.stdout.strip()).resolve()
+        common_dir = Path(gcd.stdout.strip()).resolve()
+        if git_dir != common_dir:
+            if common_dir.name == ".git":
+                return common_dir.parent.resolve()
+            cw = subprocess.run(
+                ["git", "config", "--get", "core.worktree"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if cw.returncode == 0 and cw.stdout.strip():
+                cw_path = Path(cw.stdout.strip())
+                return cw_path.resolve() if cw_path.is_absolute() else (common_dir / cw_path).resolve()
 
     top = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
@@ -115,9 +137,16 @@ def _yaml_list(items: list[str]) -> str:
     return "[" + ", ".join(encoded) + "]"
 
 
+def _unwrap_nodes(raw: Any) -> Any:
+    if isinstance(raw, dict) and isinstance(raw.get("nodes"), list):
+        return raw["nodes"]
+    return raw
+
+
 def _extract_labels(raw: Any) -> list[str]:
+    items = _unwrap_nodes(raw)
     out: list[str] = []
-    for item in raw or []:
+    for item in items or []:
         if isinstance(item, dict):
             name = item.get("name") or item.get("title")
             if name:
@@ -127,25 +156,107 @@ def _extract_labels(raw: Any) -> list[str]:
     return out
 
 
+def _extract_login_from_obj(obj: Any) -> str:
+    if isinstance(obj, dict):
+        return str(
+            obj.get("login")
+            or obj.get("username")
+            or obj.get("displayName")
+            or obj.get("name")
+            or obj.get("email")
+            or ""
+        )
+    return str(obj or "")
+
+
 def _extract_logins(raw: Any) -> list[str]:
+    items = _unwrap_nodes(raw)
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        items = [items]
     out: list[str] = []
-    for item in raw or []:
-        if isinstance(item, dict):
-            login = item.get("login") or item.get("username") or item.get("name")
-            if login:
-                out.append(str(login))
-        elif item:
-            out.append(str(item))
+    for item in items:
+        login = _extract_login_from_obj(item)
+        if login:
+            out.append(login)
     return out
 
 
-def _normalize_status(issue: dict[str, Any]) -> str:
-    raw = str(issue.get("state") or issue.get("status") or "open").lower()
-    if raw in {"merged", "draft", "open", "closed"}:
-        return raw
-    if raw in {"opened", "todo", "in_progress"}:
+def _extract_adf_text(node: Any) -> str:
+    """Recursively extract plain text from a Jira Atlassian Document Format (ADF) dict."""
+    if isinstance(node, str):
+        return node
+    if isinstance(node, list):
+        return "".join(_extract_adf_text(child) for child in node)
+    if isinstance(node, dict):
+        node_type = node.get("type")
+        if node_type == "text":
+            return str(node.get("text") or "")
+        if node_type == "hardBreak":
+            return "\n"
+        content = node.get("content")
+        inner = _extract_adf_text(content) if content is not None else ""
+        if node_type in {"paragraph", "heading", "listItem", "codeBlock", "blockquote"}:
+            return inner + "\n"
+        return inner
+    return ""
+
+
+def _normalize_status_string(raw: str) -> str:
+    low = raw.strip().lower()
+    if low in {"merged", "draft"}:
+        return low
+    if low in {
+        "open",
+        "opened",
+        "todo",
+        "to do",
+        "in_progress",
+        "in progress",
+        "in review",
+        "in-progress",
+        "blocked",
+        "backlog",
+        "unstarted",
+        "started",
+    }:
         return "open"
-    return raw
+    if low in {"closed", "done", "resolved", "completed", "canceled", "cancelled"}:
+        return "closed"
+    return low or "open"
+
+
+def _normalize_status(issue: dict[str, Any], fields: dict[str, Any]) -> str:
+    # Linear workflow state dict: {"type": "backlog|unstarted|started|completed|canceled", "name": ...}
+    state = issue.get("state")
+    if isinstance(state, dict):
+        state_type = state.get("type")
+        if isinstance(state_type, str) and state_type.strip():
+            return _normalize_status_string(state_type)
+        state_name = state.get("name")
+        if isinstance(state_name, str) and state_name.strip():
+            return _normalize_status_string(state_name)
+    elif isinstance(state, str) and state.strip():
+        return _normalize_status_string(state)
+
+    # Jira status dict (top-level or inside fields): statusCategory.key or name
+    status_obj = issue.get("status") if issue.get("status") is not None else fields.get("status")
+    if isinstance(status_obj, dict):
+        cat = status_obj.get("statusCategory")
+        if isinstance(cat, dict):
+            cat_key = str(cat.get("key") or "").strip().lower()
+            if cat_key == "done":
+                return "closed"
+            if cat_key in {"new", "indeterminate"}:
+                return "open"
+        status_name = status_obj.get("name")
+        if isinstance(status_name, str) and status_name.strip():
+            return _normalize_status_string(status_name)
+    elif isinstance(status_obj, str) and status_obj.strip():
+        return _normalize_status_string(status_obj)
+
+    return "open"
 
 
 def _dedupe(items: list[str]) -> list[str]:
@@ -158,34 +269,96 @@ def _dedupe(items: list[str]) -> list[str]:
     return result
 
 
+def _resolve_issue_id(issue: dict[str, Any]) -> str:
+    for field in ("key", "identifier", "iid", "number", "id"):
+        val = issue.get(field)
+        if val is not None and str(val).strip() != "":
+            issue_id = str(val).strip()
+            if "/" in issue_id or ".." in issue_id:
+                raise ValueError(f"unsafe issue id {issue_id!r}")
+            return issue_id
+    raise ValueError(f"issue missing key/identifier/iid/number/id: {issue!r}")
+
+
+def _resolve_url(issue: dict[str, Any], issue_id: str) -> str:
+    url = issue.get("url") or issue.get("html_url") or issue.get("web_url")
+    if url:
+        return str(url)
+    self_url = issue.get("self")
+    if isinstance(self_url, str) and self_url.strip():
+        parsed = urlparse(self_url)
+        if parsed.scheme and parsed.netloc and issue.get("key"):
+            return f"{parsed.scheme}://{parsed.netloc}/browse/{issue_id}"
+        return self_url
+    return ""
+
+
 def normalize_issue(issue: dict[str, Any], tracker: str) -> tuple[str, str]:
     """Return (issue_id, normalized_markdown) matching references/tracker-sync.md."""
-    raw_id = issue.get("number")
-    if raw_id is None:
-        raw_id = issue.get("iid")
-    if raw_id is None:
-        raw_id = issue.get("id")
-    if raw_id is None:
-        raise ValueError(f"issue missing id/number/iid: {issue!r}")
-    issue_id = str(raw_id)
+    fields = issue.get("fields") if isinstance(issue.get("fields"), dict) else {}
+    issue_id = _resolve_issue_id(issue)
 
-    title = str(issue.get("title") or "").strip()
-    body = str(issue.get("body") if issue.get("body") is not None else issue.get("description") or "")
-    status = _normalize_status(issue)
-    labels = _extract_labels(issue.get("labels"))
-    assignees = _extract_logins(issue.get("assignees"))
+    title = str(
+        issue.get("title") or issue.get("summary") or fields.get("summary") or ""
+    ).strip()
 
-    author_raw = issue.get("author") or issue.get("user")
-    if isinstance(author_raw, dict):
-        author = str(author_raw.get("login") or author_raw.get("username") or author_raw.get("name") or "")
+    raw_body = (
+        issue.get("body")
+        if issue.get("body") is not None
+        else issue.get("description")
+        if issue.get("description") is not None
+        else fields.get("description")
+    )
+    if isinstance(raw_body, dict):
+        body = _extract_adf_text(raw_body).rstrip()
     else:
-        author = str(author_raw or "")
+        body = str(raw_body or "")
 
-    created = str(issue.get("createdAt") or issue.get("created_at") or issue.get("created") or _iso_utc())
-    updated = str(issue.get("updatedAt") or issue.get("updated_at") or issue.get("updated") or created)
-    closed_raw = issue.get("closedAt") or issue.get("closed_at") or issue.get("closed")
+    status = _normalize_status(issue, fields)
+    labels = _extract_labels(
+        issue.get("labels") if issue.get("labels") is not None else fields.get("labels")
+    )
+
+    assignees_raw = issue.get("assignees")
+    if assignees_raw is None:
+        assignees_raw = issue.get("assignee")
+    if assignees_raw is None:
+        assignees_raw = fields.get("assignee")
+    assignees = _extract_logins(assignees_raw)
+
+    author_raw = (
+        issue.get("author")
+        or issue.get("user")
+        or issue.get("creator")
+        or issue.get("reporter")
+        or fields.get("reporter")
+    )
+    author = _extract_login_from_obj(author_raw)
+
+    created = str(
+        issue.get("createdAt")
+        or issue.get("created_at")
+        or issue.get("created")
+        or fields.get("created")
+        or _iso_utc()
+    )
+    updated = str(
+        issue.get("updatedAt")
+        or issue.get("updated_at")
+        or issue.get("updated")
+        or fields.get("updated")
+        or created
+    )
+    closed_raw = (
+        issue.get("closedAt")
+        or issue.get("closed_at")
+        or issue.get("closed")
+        or fields.get("resolutiondate")
+        or issue.get("completedAt")
+        or issue.get("canceledAt")
+    )
     closed = str(closed_raw) if closed_raw else None
-    url = str(issue.get("url") or issue.get("html_url") or issue.get("web_url") or "")
+    url = _resolve_url(issue, issue_id)
 
     combined = f"{title}\n{body}"
     specs = _dedupe(SPEC_RE.findall(combined))
@@ -204,7 +377,12 @@ def normalize_issue(issue: dict[str, Any], tracker: str) -> tuple[str, str]:
         blocks.extend(str(x) for x in refs.get("blocks") or [])
         blocked_by.extend(str(x) for x in refs.get("blocked_by") or [])
 
-    id_yaml = int(issue_id) if issue_id.isdigit() else _yaml_scalar(issue_id)
+    if issue_id.isdigit():
+        id_yaml = issue_id
+    elif re.fullmatch(r"[A-Za-z0-9._-]+", issue_id):
+        id_yaml = issue_id
+    else:
+        id_yaml = _yaml_scalar(issue_id)
     frontmatter_lines = [
         "---",
         f"id: {id_yaml}",
@@ -267,19 +445,46 @@ def check_freshness(issues_dir: Path, ttl_seconds: int) -> tuple[bool, str]:
     return False, f"stale: synced {int(age)}s ago (ttl {ttl_seconds}s)"
 
 
+def _pick_newer_cursor(existing: str | None, candidate: str) -> str:
+    if not existing:
+        return candidate
+    try:
+        return candidate if _parse_iso(candidate) >= _parse_iso(existing) else existing
+    except ValueError:
+        return candidate if candidate >= existing else existing
+
+
 def sync_issues(
     issues: list[dict[str, Any]], issues_dir: Path, tracker: str
 ) -> dict[str, Any]:
     issues_dir.mkdir(parents=True, exist_ok=True)
+    added = 0
+    updated = 0
     max_updated: str | None = None
+
     for issue in issues:
         issue_id, md = normalize_issue(issue, tracker)
-        _atomic_write_text(issues_dir / f"{issue_id}.md", md)
-        upd = issue.get("updatedAt") or issue.get("updated_at") or issue.get("updated")
+        target = issues_dir / f"{issue_id}.md"
+        if target.exists():
+            updated += 1
+        else:
+            added += 1
+        _atomic_write_text(target, md)
+
+        fields = issue.get("fields") if isinstance(issue.get("fields"), dict) else {}
+        upd = (
+            issue.get("updatedAt")
+            or issue.get("updated_at")
+            or issue.get("updated")
+            or fields.get("updated")
+        )
         if upd:
             upd_s = str(upd)
-            if max_updated is None or upd_s > max_updated:
-                max_updated = upd_s
+            max_updated = _pick_newer_cursor(max_updated, upd_s)
+
+    total_issue_count = sum(
+        1 for p in issues_dir.iterdir() if p.is_file() and p.suffix == ".md"
+    )
 
     meta_path = issues_dir / "_meta.json"
     existing_cursor: dict[str, Any] = {}
@@ -292,12 +497,24 @@ def sync_issues(
             existing_cursor = {}
 
     now_iso = _iso_utc()
-    existing_cursor[tracker] = max_updated or now_iso
+    if max_updated is not None:
+        prev = existing_cursor.get(tracker)
+        existing_cursor[tracker] = _pick_newer_cursor(
+            str(prev) if prev else None, max_updated
+        )
+    # On an empty batch (max_updated is None), preserve existing_cursor[tracker]
+    # unchanged rather than advancing it to now and risking skipped updates.
+
     meta = {
         "schema_version": 1,
         "tracker": tracker,
         "last_sync": now_iso,
-        "issue_count": len(issues),
+        "issue_count": total_issue_count,
+        "sync_counts": {
+            "added": added,
+            "updated": updated,
+            "removed": 0,
+        },
         "cursor": existing_cursor,
     }
     _atomic_write_text(meta_path, json.dumps(meta, indent=2) + "\n")
@@ -310,7 +527,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--root",
-        help="Repository root override (default: primary repo root via --git-common-dir).",
+        help="Repository root override (default: primary non-bare worktree root).",
     )
     parser.add_argument(
         "--tracker",
@@ -367,6 +584,7 @@ def main(argv: list[str] | None = None) -> int:
                 "issues_dir": str(issues_dir),
                 "tracker": meta["tracker"],
                 "issue_count": meta["issue_count"],
+                "synced_count": meta["sync_counts"]["added"] + meta["sync_counts"]["updated"],
                 "last_sync": meta["last_sync"],
             }
         )

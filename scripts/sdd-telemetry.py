@@ -5,6 +5,13 @@
 Enforces:
 - Canonical `respond_invoked` / `respond_invocation_status` fields (rejects
   deprecated `autofix_pr_invoked` / `autofix_pr_invocation_status`).
+- Allowed `outcome` (`ok`, `halted`, `skipped_lock`, `errored`) and `mode`
+  (`loop`, `single-shot`) values.
+- Required core fields (`started_at`, `ended_at`, `skill`, `outcome`) and
+  loop-mode required fields (`iteration`, `gates`, `stop_conditions_fired`,
+  `tracked_prs`, `active_worktrees`).
+- Skill consistency against `--skill` (on `append`) or filename / `--skill`
+  (on `validate`).
 - Unavailable token/dollar metrics outside `run_workflow` are recorded as JSON
   `null`, never fake `0`.
 - When `chain_invoked == false`, omits `review_outcome`, `respond_invoked`,
@@ -25,6 +32,8 @@ from typing import Any
 
 STALE_KEYS = {"autofix_pr_invoked", "autofix_pr_invocation_status"}
 VALID_SKILLS = {"work", "review"}
+VALID_OUTCOMES = {"ok", "halted", "skipped_lock", "errored"}
+VALID_MODES = {"loop", "single-shot"}
 VALID_REVIEW_OUTCOMES = {"approve", "changes-requested", "needs-human", "errored"}
 VALID_RESPOND_STATUSES = {"accepted", "completed", "skipped", "unavailable", "errored"}
 
@@ -32,14 +41,33 @@ VALID_RESPOND_STATUSES = {"accepted", "completed", "skipped", "unavailable", "er
 def resolve_sdd_root(explicit_root: str | None = None) -> Path:
     if explicit_root:
         return Path(explicit_root).resolve()
-    proc = subprocess.run(
+    gd = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    gcd = subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
         capture_output=True,
         text=True,
         check=False,
     )
-    if proc.returncode == 0 and proc.stdout.strip():
-        return Path(proc.stdout.strip()).parent.resolve()
+    if gd.returncode == 0 and gcd.returncode == 0 and gd.stdout.strip() and gcd.stdout.strip():
+        git_dir = Path(gd.stdout.strip()).resolve()
+        common_dir = Path(gcd.stdout.strip()).resolve()
+        if git_dir != common_dir:
+            if common_dir.name == ".git":
+                return common_dir.parent.resolve()
+            cw = subprocess.run(
+                ["git", "config", "--get", "core.worktree"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if cw.returncode == 0 and cw.stdout.strip():
+                cw_path = Path(cw.stdout.strip())
+                return cw_path.resolve() if cw_path.is_absolute() else (common_dir / cw_path).resolve()
     top = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
         capture_output=True,
@@ -53,6 +81,19 @@ def resolve_sdd_root(explicit_root: str | None = None) -> Path:
 
 def _iso_utc() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _is_valid_iso(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    candidate = value.strip()
+    if candidate.endswith("Z"):
+        candidate = candidate[:-1] + "+00:00"
+    try:
+        datetime.datetime.fromisoformat(candidate)
+    except ValueError:
+        return False
+    return True
 
 
 def _parse_bool(value: str) -> bool:
@@ -76,7 +117,15 @@ def _parse_opt_float(value: str | None) -> float | None:
     return float(value)
 
 
-def validate_record(record: dict[str, Any]) -> list[str]:
+def _infer_skill_from_path(path: Path) -> str | None:
+    if path.name == "work.history.jsonl":
+        return "work"
+    if path.name == "review.history.jsonl":
+        return "review"
+    return None
+
+
+def validate_record(record: dict[str, Any], expected_skill: str | None = None) -> list[str]:
     """Validate one telemetry JSON object; return list of error strings."""
     errors: list[str] = []
     if not isinstance(record, dict):
@@ -89,9 +138,31 @@ def validate_record(record: dict[str, Any]) -> list[str]:
     skill = record.get("skill")
     if skill not in VALID_SKILLS:
         errors.append(f"invalid or missing skill: {skill!r} (expected 'work' or 'review')")
+    elif expected_skill is not None and skill != expected_skill:
+        errors.append(f"skill mismatch: record has {skill!r}, expected {expected_skill!r}")
 
-    if not record.get("timestamp") and not record.get("started_at"):
-        errors.append("missing timestamp (or started_at)")
+    if "mode" in record and record["mode"] not in VALID_MODES:
+        errors.append(
+            f"invalid mode: {record['mode']!r} (expected one of {sorted(VALID_MODES)})"
+        )
+
+    for ts_field in ("started_at", "ended_at"):
+        if not _is_valid_iso(record.get(ts_field)):
+            errors.append(f"missing or invalid ISO-8601 {ts_field}: {record.get(ts_field)!r}")
+
+    outcome = record.get("outcome")
+    if outcome not in VALID_OUTCOMES:
+        errors.append(
+            f"invalid or missing outcome: {outcome!r} (expected one of {sorted(VALID_OUTCOMES)})"
+        )
+
+    if record.get("mode") != "single-shot":
+        iteration = record.get("iteration")
+        if isinstance(iteration, bool) or not isinstance(iteration, int) or iteration < 1:
+            errors.append(f"loop record requires integer iteration >= 1, got {iteration!r}")
+        for list_field in ("gates", "stop_conditions_fired", "tracked_prs", "active_worktrees"):
+            if not isinstance(record.get(list_field), list):
+                errors.append(f"loop record requires list field {list_field!r}")
 
     for key in ("tokens_in_this_iter", "tokens_out_this_iter", "dollars_this_iter"):
         if key in record and record[key] is not None:
@@ -138,13 +209,16 @@ def _build_record_from_args(args: argparse.Namespace) -> dict[str, Any]:
         record = json.loads(raw)
         if not isinstance(record, dict):
             raise ValueError("--record-json must decode to a JSON object")
-        record.setdefault("skill", args.skill)
-        record.setdefault("timestamp", _iso_utc())
+        if "skill" not in record:
+            record["skill"] = args.skill
         return record
 
     now = _iso_utc()
+    started_at = args.started_at or now
+    ended_at = args.ended_at or now
     record: dict[str, Any] = {
-        "timestamp": now,
+        "started_at": started_at,
+        "ended_at": ended_at,
         "skill": args.skill,
         "mode": args.mode,
         "outcome": args.outcome,
@@ -176,17 +250,33 @@ def _build_record_from_args(args: argparse.Namespace) -> dict[str, Any]:
             if args.review_outcome != "errored" and args.respond_invocation_status:
                 record["respond_invocation_status"] = args.respond_invocation_status
 
-    if args.gates_json:
+    if args.gates_json is not None:
         record["gates"] = json.loads(args.gates_json)
+    elif args.mode == "loop":
+        record["gates"] = []
+
     if args.stop_conditions is not None:
         record["stop_conditions_fired"] = [
             s.strip() for s in args.stop_conditions.split(",") if s.strip()
         ]
-    if args.tracked_prs_json:
+    elif args.mode == "loop":
+        record["stop_conditions_fired"] = []
+
+    if args.tracked_prs_json is not None:
         record["tracked_prs"] = json.loads(args.tracked_prs_json)
-    if args.active_worktrees_json:
+    elif args.mode == "loop":
+        record["tracked_prs"] = []
+
+    if args.active_worktrees_json is not None:
         record["active_worktrees"] = json.loads(args.active_worktrees_json)
-    if args.budget_snapshot_json:
+    elif args.mode == "loop":
+        record["active_worktrees"] = []
+
+    if args.mode == "loop":
+        record.setdefault("prs_touched_this_iter", [])
+        record.setdefault("agents_dispatched_this_iter", 0)
+
+    if args.budget_snapshot_json is not None:
         record["budget_snapshot"] = json.loads(args.budget_snapshot_json)
 
     return record
@@ -199,7 +289,7 @@ def cmd_append(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    errors = validate_record(record)
+    errors = validate_record(record, expected_skill=args.skill)
     if errors:
         for err in errors:
             print(f"error: {err}", file=sys.stderr)
@@ -221,6 +311,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
         print(f"error: file not found: {path}", file=sys.stderr)
         return 2
 
+    expected_skill = args.skill or _infer_skill_from_path(path)
     failures = 0
     lines = path.read_text(encoding="utf-8").splitlines()
     for line_no, raw in enumerate(lines, start=1):
@@ -232,7 +323,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
             print(f"{path}:{line_no}: invalid JSON: {exc}", file=sys.stderr)
             failures += 1
             continue
-        for err in validate_record(obj):
+        for err in validate_record(obj, expected_skill=expected_skill):
             print(f"{path}:{line_no}: {err}", file=sys.stderr)
             failures += 1
 
@@ -250,11 +341,13 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = sub.add_parser("append", help="Validate and append a telemetry record.")
     ap.add_argument("--skill", required=True, choices=sorted(VALID_SKILLS))
-    ap.add_argument("--root", help="Repository root override (default: --git-common-dir primary root).")
+    ap.add_argument("--root", help="Repository root override (default: primary non-bare worktree root).")
     ap.add_argument("--record-json", help="Complete JSON object string, or '-' to read from stdin.")
-    ap.add_argument("--mode", default="single-shot")
+    ap.add_argument("--mode", default="single-shot", choices=sorted(VALID_MODES))
+    ap.add_argument("--started-at", help="ISO-8601 UTC start timestamp (default: now).")
+    ap.add_argument("--ended-at", help="ISO-8601 UTC end timestamp (default: now).")
     ap.add_argument("--iteration", type=int)
-    ap.add_argument("--outcome", default="ok")
+    ap.add_argument("--outcome", default="ok", choices=sorted(VALID_OUTCOMES))
     ap.add_argument("--issue", type=int)
     ap.add_argument("--pr", type=int)
     ap.add_argument("--branch")
@@ -275,6 +368,7 @@ def main(argv: list[str] | None = None) -> int:
 
     vp = sub.add_parser("validate", help="Validate every line of a history.jsonl file.")
     vp.add_argument("path", help="Path to history.jsonl file.")
+    vp.add_argument("--skill", choices=sorted(VALID_SKILLS), help="Expected skill for every record.")
     vp.set_defaults(func=cmd_validate)
 
     args = parser.parse_args(argv)

@@ -12,7 +12,7 @@ Rules (SPEC-0015 REQ "Conflict-Marker CI Gate"):
 Exit codes:
 - 0: clean (no conflict markers found)
 - 1: conflict markers detected
-- 2: usage or I/O error
+- 2: usage, I/O, or empty/non-diff input error
 """
 
 from __future__ import annotations
@@ -51,6 +51,22 @@ def _scan_indexed_lines(file_path: str, lines: Iterable[tuple[int, str]]) -> lis
             findings.append({"file": file_path, "line": line_no, "marker": ">>>>>>>"})
 
     return findings
+
+
+def has_diff_headers(diff_text: str) -> bool:
+    """Return True when diff_text contains unified diff headers."""
+    has_old = False
+    has_new = False
+    for raw in diff_text.splitlines():
+        if raw.startswith("diff --git "):
+            return True
+        if raw.startswith("--- "):
+            has_old = True
+        elif raw.startswith("+++ "):
+            has_new = True
+        if has_old and has_new:
+            return True
+    return False
 
 
 def scan_diff_text(diff_text: str) -> list[dict]:
@@ -160,6 +176,9 @@ def main(argv: list[str] | None = None) -> int:
                 if args.diff == "-"
                 else Path(args.diff).read_text(encoding="utf-8", errors="replace")
             )
+            if not has_diff_headers(diff_text):
+                print("error: input does not contain a unified diff", file=sys.stderr)
+                return 2
             findings = scan_diff_text(diff_text)
         elif args.git_diff:
             proc = subprocess.run(
@@ -170,6 +189,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             if proc.returncode != 0:
                 print(f"error: git diff failed: {proc.stderr.strip()}", file=sys.stderr)
+                return 2
+            if not has_diff_headers(proc.stdout):
+                print("error: input does not contain a unified diff", file=sys.stderr)
                 return 2
             findings = scan_diff_text(proc.stdout)
         else:

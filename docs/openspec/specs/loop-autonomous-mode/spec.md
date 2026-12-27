@@ -10,9 +10,9 @@ extends: [SPEC-0009]
 
 ## Overview
 
-Defines how `/sdd:work` and `/sdd:review` cooperate with the runtime `/loop` skill so users can grind a backlog (or watch a single PR) autonomously without losing the user-in-the-loop preference. The contract is opt-in via a `--loop` flag on each skill: the runtime re-invokes the skill, and the skill enforces stop conditions, concurrency, user-prompt gates, budget ceilings, and inter-iteration telemetry. `/loop` itself is unchanged. In addition to the loop iteration mechanics, this spec governs the post-PR chain pattern that hands off PR follow-up from `/sdd:work` to `/sdd:review` (one architectural round) and then to `/autofix-pr` (Claude Code built-in for ongoing CI/maintenance), per ADR-0030.
+Defines how `sdd-work` and `sdd-review` cooperate with the runtime loop scheduler (`schedule` / `run_workflow`) so users can grind a backlog (or watch a single PR) autonomously without losing the user-in-the-loop preference. The contract is opt-in via a `--loop` flag on each skill: the runtime re-invokes the skill, and the skill enforces stop conditions, concurrency, user-prompt gates, budget ceilings, and inter-iteration telemetry. In addition to the loop iteration mechanics, this spec governs the post-PR chain pattern that hands off PR follow-up from `sdd-work` to `sdd-review` (one architectural round) and then to `sdd-respond` (or an inline CI-fix loop in the worktree), per ADR-0030.
 
-This spec realizes ADR-0028 by translating its sub-decisions into RFC 2119 requirements. It covers the CLI surface for both skills, the twelve stop conditions (iteration / PR / wall-clock / dollar budgets, repeated failure, dependency cycle, user interrupt, lockfile contention, qmd-unreachable, and prior-gate stop), the lock-and-skip concurrency model with PID liveness as the sole staleness signal, the six `AskUserQuestion` gates (backlog drift, ambiguous criteria, budget escalation, post-feedback merge, force-unlock, repeated failure), the on-disk artifacts (`.sdd/loop/{skill}.lock`, `.budget.json`, `.history.jsonl`), the resume contract for crash recovery, and the single-PR `/sdd:review --loop --pr <N>` watch mode.
+This spec realizes ADR-0028 (as amended for Antigravity by ADR-0038) by translating its sub-decisions into RFC 2119 requirements. It covers the CLI surface for both skills, the twelve stop conditions (iteration / PR / wall-clock / dollar budgets, repeated failure, dependency cycle, user interrupt, lockfile contention, qmd-unreachable, and prior-gate stop), the lock-and-skip concurrency model with **heartbeat/lease expiry** as the sole staleness signal, the six `ask_question` gates (backlog drift, ambiguous criteria, budget escalation, post-feedback merge, force-unlock, repeated failure), the on-disk artifacts (`.sdd/loop/{skill}.lock`, `.budget.json`, `.history.jsonl`), the resume contract for crash recovery, and the single-PR `sdd-review --loop --pr <N>` watch mode.
 
 This spec is not web-facing. No public HTTP surface is created; ADR-0018 security-by-default does not apply. All artifacts are project-local under `.sdd/loop/` and treated as treat-as-secret by default per the sensitive-content note in this spec's "Telemetry Schema" requirement.
 
@@ -148,17 +148,17 @@ The loop MUST honor user-initiated interrupts (Ctrl-C, session close, explicit `
 
 ### Requirement: Lockfile Contention Skip (Condition #9)
 
-When the lockfile holds a live PID and `--lock` is `skip` (the default), the new iteration MUST skip with a one-line note ("Previous iteration N still active (pid {pid}) — skipping this tick") and MUST NOT advance any counters. When `--lock=wait`, the new iteration MUST block until the lock releases, bounded by `max_minutes`. When `--lock=force`, the skill MUST trigger the "Force-Unlock" `AskUserQuestion` gate before overriding the lock.
+When the lockfile holds an active lease (`now_utc <= lease_expires_at`, or an unparseable timestamp treated as active) and `--lock` is `skip` (the default), the new iteration MUST skip with a one-line note ("Previous iteration N still active (owner {owner_id}, lease until {lease_expires_at}) — skipping this tick") and MUST NOT advance any counters. When `--lock=wait`, the new iteration MUST block until the lease expires or releases, bounded by `max_minutes`. When `--lock=force`, the skill MUST trigger the "Force-Unlock" `ask_question` gate before overriding the lock.
 
-#### Scenario: Default skip on live previous iteration
+#### Scenario: Default skip on active previous lease
 
-- **WHEN** `/sdd:work --loop` ticks while `.sdd/loop/work.lock` holds PID 12345 and `kill -0 12345` succeeds
-- **THEN** the skill MUST emit the one-line skip note, NOT increment `iterations_used`, and return so `/loop` can schedule the next tick
+- **WHEN** `sdd-work --loop` ticks while `.sdd/loop/work.lock` has `lease_expires_at` in the future (`now_utc <= lease_expires_at`)
+- **THEN** the skill MUST emit the one-line skip note, NOT increment `iterations_used`, and return so the scheduler can fire the next tick
 
 #### Scenario: Wait mode blocks until lock releases
 
 - **WHEN** the user passes `--lock=wait --max-minutes 60` and the lock is held
-- **THEN** the skill MUST block (polling at a reasonable interval) until the lock releases or `minutes_elapsed >= max_minutes`
+- **THEN** the skill MUST block (polling at a reasonable interval) until the lock releases or expires, or `minutes_elapsed >= max_minutes`
 - **AND** if the wait exceeds `max_minutes`, the wall-clock budget stop MUST fire
 
 ### Requirement: Prior-Gate-Stop Honor (Condition #10)
@@ -188,49 +188,54 @@ The loop MUST stop after qmd has been unreachable for two consecutive iterations
 
 ### Requirement: Cost Budget Stop (Condition #12)
 
-The loop MUST stop when `dollars_estimate >= max_dollars`. `dollars_estimate` MUST be recomputed on each tick as `Σ(tokens_in × rate_in + tokens_out × rate_out)` over each model used. The per-model rate table MUST be sourced in priority order: (1) a `### Loop Cost Rates` block in CLAUDE.md's `### SDD Configuration`; (2) a built-in default table compiled into the plugin. The chosen source MUST be recorded in `budget.json` `rate_table_source`. Setting `--max-dollars 0` MUST disable this stop.
+For bounded multi-iteration or parallel fan-out runs, `run_workflow` enforces `max_tokens`, `max_agents`, and `max_seconds` natively via `with_budget(...)` and exposes exact `tokens_used()` counts. The loop MUST stop on condition #12 when `dollars_estimate` is non-null, `max_dollars > 0`, AND `dollars_estimate >= max_dollars`. `dollars_estimate` MUST be recomputed as `Σ(tokens_in × rate_in + tokens_out × rate_out)` ONLY when exact token counts are available AND the active project memory file (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`) declares a `#### Loop Cost Rates` block under `### SDD Configuration`. No vendor dollar rate table is compiled into the plugin. The chosen source MUST be recorded in `budget.json` `rate_table_source` (`"{memory-file} SDD config"` or `"none"`). When token counts or cost rates are unavailable, `tokens_in`, `tokens_out`, and `dollars_estimate` MUST be recorded as JSON `null` (never fake `0`) and condition #12 is inactive. Setting `--max-dollars 0` MUST disable this stop.
 
 #### Scenario: Cost ceiling reached mid-run
 
-- **WHEN** iteration 4 of a `--max-dollars 25` run pushes `dollars_estimate` to 25.43
+- **WHEN** iteration 4 of a `--max-dollars 25` run with `run_workflow` token counts and configured `#### Loop Cost Rates` pushes `dollars_estimate` to 25.43
 - **THEN** the skill MUST stop on iteration 4's exit, emit "Cost budget reached: \$25.43 / \$25.00", and record `stop_conditions_fired: ["cost_budget"]`
 
 #### Scenario: Cost ceiling disabled
 
 - **WHEN** the user passes `--max-dollars 0`
 - **THEN** the skill MUST NOT evaluate condition #12 on any tick
-- **AND** `dollars_estimate` MUST still be tracked and reported for transparency
+- **AND** `dollars_estimate` MUST still be tracked when counts and rates are available (otherwise `null`)
 
 ### Requirement: Lockfile Schema and Acquisition
 
-On entry, before any other work, the skill MUST acquire `.sdd/loop/{skill}.lock` (where `{skill}` is `work` or `review`). The lockfile MUST be written atomically (write-temp + rename) and MUST contain at minimum: `pid`, `iteration`, `started_at` (ISO 8601 UTC), and `skill`. On graceful exit the skill MUST remove the lockfile. On crash the lockfile MUST be reaped on the next tick per the "PID Liveness" requirement.
+On entry, before any other work, the skill MUST acquire `.sdd/loop/{skill}.lock` (where `{skill}` is `work` or `review`, resolved against the primary non-bare worktree root). The lockfile MUST be written atomically (write-temp + `fsync` + rename) and MUST contain at minimum: `owner_id`, `iteration`, `started_at` (ISO 8601 UTC), `heartbeat_at` (ISO 8601 UTC), `lease_expires_at` (ISO 8601 UTC, default `heartbeat_at + 30 minutes`, configurable via `--lease-minutes`), and `skill`. Because a single blocked agent step cannot heartbeat mid-call, the skill MUST renew `heartbeat_at` and extend `lease_expires_at` atomically immediately before entering each blocking step and immediately after it returns (sizing `--lease-minutes` longer than the longest expected single step). On graceful exit the skill MUST call `release_lock(skill, owner_id)` and unlink the lockfile ONLY if `lock.owner_id == owner_id`; if another run already acquired the lock after expiry, it MUST warn and leave the new owner's lock intact. On crash the lockfile MUST be reaped on the next tick per the "Lease Expiry as Sole Staleness Signal" requirement.
 
 #### Scenario: Fresh lock acquisition
 
-- **WHEN** `/sdd:work --loop` enters tick 1 and `.sdd/loop/work.lock` does not exist
-- **THEN** the skill MUST write the lockfile atomically with the current PID, iteration number, ISO-8601 timestamp, and `skill: "work"`
+- **WHEN** `sdd-work --loop` enters tick 1 and `.sdd/loop/work.lock` does not exist
+- **THEN** the skill MUST write the lockfile atomically with `owner_id`, `iteration`, `started_at`, `heartbeat_at`, `lease_expires_at`, and `skill: "work"`
 - **AND** MUST proceed to budget evaluation
 
-### Requirement: PID Liveness as Sole Staleness Signal
+### Requirement: Lease Expiry as Sole Staleness Signal
 
-When a lockfile already exists, the skill MUST evaluate staleness using PID liveness alone: on POSIX, `kill -0 <pid>` succeeding means the lock is held; failing with `ESRCH` means the lock is stale and MUST be reaped. On Windows, the platform-equivalent probe (e.g., `OpenProcess` + `GetExitCodeProcess`) MUST be used. Ambiguous results MUST be treated as "alive" (skip the iteration) and a one-line warning MUST be surfaced. The presence or absence of worktrees MUST NOT be used as a staleness signal because failed-issue worktrees are preserved indefinitely per `skills/work/SKILL.md` Rules. The presence or absence of team members MUST NOT be used as a staleness signal because `TeamCreate` failures cause `/sdd:work` to fall back to single-agent mode where there are no team members.
+When a lockfile already exists, the skill MUST evaluate staleness using lease expiry alone: `now_utc <= lease_expires_at` means the lease is **active**; `now_utc > lease_expires_at` means the lease is **expired** and MUST be reaped. Unparseable `lease_expires_at` values MUST be treated as **active** (skip the iteration) and a one-line warning MUST be surfaced. Ephemeral shell subshell PID checks MUST NOT be used. The presence or absence of worktrees MUST NOT be used as a staleness signal because failed-issue worktrees are preserved indefinitely per `skills/sdd-work/SKILL.md` Rules. The presence or absence of subagents/team members MUST NOT be used as a staleness signal because single-agent fallback iterations have no subagents to enumerate.
 
-#### Scenario: Stale lock from a crashed previous iteration
+#### Scenario: Expired lease from a crashed previous iteration
 
-- **WHEN** the lockfile records PID 9999 and `kill -0 9999` returns `ESRCH`
-- **THEN** the skill MUST reap the lockfile (remove it), emit a one-line note ("Reaped stale lock for pid 9999"), and acquire a fresh lock
+- **WHEN** the lockfile records `owner_id: "conv-old"` and `now_utc > lease_expires_at`
+- **THEN** the skill MUST reap the lockfile (remove it), emit a one-line note ("Reaped expired lease for conv-old (expired {lease_expires_at})"), and acquire a fresh lease
 
-#### Scenario: Live previous iteration with worktrees still present
+#### Scenario: Active previous lease with worktrees still present
 
-- **WHEN** the lockfile records a live PID AND failed-issue worktrees from a much earlier iteration still exist on disk
-- **THEN** the skill MUST treat the lock as held based on the live PID alone
+- **WHEN** the lockfile records an active lease (`now_utc <= lease_expires_at`) AND failed-issue worktrees from a much earlier iteration still exist on disk
+- **THEN** the skill MUST treat the lock as held based on the active lease alone
 - **AND** MUST NOT use the worktree presence as evidence either way
 
 #### Scenario: Single-agent fallback iteration's lock is honored
 
-- **WHEN** `TeamCreate` previously failed and the prior iteration ran in single-agent mode (no team members), and that PID is still live
-- **THEN** the new tick MUST treat the lock as held by the live PID
-- **AND** MUST NOT use the absence of team members to claim the lock is stale
+- **WHEN** the prior iteration ran in single-agent mode (no subagents), and its lease is still active
+- **THEN** the new tick MUST treat the lock as held by the active lease
+- **AND** MUST NOT use the absence of subagents to claim the lock is stale
+
+#### Scenario: Owner-checked release does not delete successor lock
+
+- **WHEN** iteration 1's lease expires, iteration 2 reaps it and acquires the lock with a new `owner_id`, and iteration 1 subsequently exits
+- **THEN** iteration 1's `release_lock(skill, owner_id)` MUST detect the `owner_id` mismatch, emit a warning, and leave iteration 2's lockfile untouched
 
 ### Requirement: Concurrency Invariants for /sdd:work
 
@@ -314,7 +319,7 @@ When `--lock=force` is set and a lockfile is present, the skill MUST trigger the
 
 #### Scenario: Force-unlock requested with a held lock
 
-- **WHEN** the user passes `--lock=force` and the lockfile holds a live PID
+- **WHEN** the user passes `--lock=force` and the lockfile holds an active lease
 - **THEN** the skill MUST fire the gate ("Force-unlock previous iteration's lock? This may corrupt in-flight work.") with `yes`, `no`, `stop`
 - **AND** MUST proceed only on `yes`
 
@@ -354,11 +359,11 @@ The skill MUST persist budget state to `.sdd/loop/{skill}.budget.json` (or the `
 | `comments_pushed` | int | Cumulative review comments pushed |
 | `merges_attempted` | int | Cumulative merge API calls |
 | `minutes_elapsed` | int | Cumulative wall-clock |
-| `tokens_in` | int | Cumulative |
-| `tokens_out` | int | Cumulative |
-| `agents_dispatched` | int | Cumulative worker / reviewer / responder Task spawns |
-| `dollars_estimate` | number | Recomputed each tick |
-| `rate_table_source` | string | `"CLAUDE.md SDD config"` or `"built-in default"` |
+| `tokens_in` | int \| null | Cumulative (`null` when unavailable outside `run_workflow`) |
+| `tokens_out` | int \| null | Cumulative (`null` when unavailable outside `run_workflow`) |
+| `agents_dispatched` | int | Cumulative worker / reviewer / responder subagent spawns |
+| `dollars_estimate` | number \| null | Recomputed when token counts and `#### Loop Cost Rates` are present, else `null` |
+| `rate_table_source` | string | `"{memory-file} SDD config"` or `"none"` |
 | `qmd_failures_consecutive` | int | Resets to 0 on any successful iteration |
 
 On every tick, the skill MUST read the file, increment the relevant counters, evaluate stop conditions 3, 4, 5, and 12, and write the file back. Budgets MUST reset only when the user invokes a fresh loop run (no `--resume`) or deletes the budget file.
@@ -393,7 +398,7 @@ Each iteration MUST emit a stdout status block (visible in the session) summariz
 
 `active_worktrees` MUST be an array of objects, one per worktree the iteration left on disk (whether successful or failed). Each object MUST include at minimum: `path` (string, absolute or repo-relative path to the worktree), `branch` (string, the branch checked out in the worktree), and `head_sha` (string, the worktree branch's HEAD SHA at iteration exit). The array MUST include failed-issue worktrees so the resume contract can re-attach or report them without external probing.
 
-The line schema MUST also include the post-PR chain fields defined under "Chain Outcome Telemetry" (`chain_invoked`, `review_outcome`, `autofix_pr_invoked`, `autofix_pr_invocation_status`), with the values and conditional-presence rules specified there.
+The line schema MUST also include the post-PR chain fields defined under "Chain Outcome Telemetry" (`chain_invoked`, `review_outcome`, `respond_invoked`, `respond_invocation_status`), with the values and conditional-presence rules specified there. Deprecated `autofix_pr_invoked` / `autofix_pr_invocation_status` keys MUST be rejected by `scripts/sdd-telemetry.py`.
 
 The `history.jsonl` file MUST be treated as containing potentially-sensitive content. It is written under `.sdd/loop/` (covered by the `.sdd/` gitignore entry from SPEC-0019). The file MUST NOT be uploaded to telemetry without explicit user opt-in. Where a project declares a `### Loop Logging` block in CLAUDE.md with redaction patterns, the skill SHOULD apply those patterns before writing. Where no such block exists, the file MUST be documented as treat-as-secret in the same class as `.env` and tracker tokens.
 
@@ -415,12 +420,12 @@ The `history.jsonl` file MUST be treated as containing potentially-sensitive con
 
 ### Requirement: Resume Contract
 
-`--resume` MUST recover state from the most recent `history.jsonl` line. The skill MUST restore from the last line: `iterations_used`, `prs_touched`, `minutes_elapsed`, `tokens_in`, `tokens_out`, `agents_dispatched`, `dollars_estimate`, `comments_pushed`, `merges_attempted`, `qmd_failures_consecutive`, the iteration counter, the `tracked_prs` array, the `active_worktrees` array, and the recorded `gates[]` entries (kept as audit context only — they MUST NOT be replayed as silent answers). The skill MUST recompute from scratch: the next iteration's stop-condition evaluation, the next iteration's gate evaluation, the per-iteration timestamp, and the elapsed-since-last-tick wall-clock delta. The lockfile MUST be treated as stale per the PID-liveness rule. In-flight worktrees and open PRs from the prior iteration MUST be inspected exactly once at resume entry, using the typed inputs in `tracked_prs` and `active_worktrees` (per "Resume Contract Reconciliation").
+`--resume` MUST recover state from the most recent `history.jsonl` line. The skill MUST restore from the last line: `iterations_used`, `prs_touched`, `minutes_elapsed`, `tokens_in`, `tokens_out`, `agents_dispatched`, `dollars_estimate`, `comments_pushed`, `merges_attempted`, `qmd_failures_consecutive`, the iteration counter, the `tracked_prs` array, the `active_worktrees` array, and the recorded `gates[]` entries (kept as audit context only — they MUST NOT be replayed as silent answers). The skill MUST recompute from scratch: the next iteration's stop-condition evaluation, the next iteration's gate evaluation, the per-iteration timestamp, and the elapsed-since-last-tick wall-clock delta. The lockfile MUST be treated as stale per the lease-expiry rule. In-flight worktrees and open PRs from the prior iteration MUST be inspected exactly once at resume entry, using the typed inputs in `tracked_prs` and `active_worktrees` (per "Resume Contract Reconciliation").
 
-#### Scenario: Resume finds the prior PID is still alive
+#### Scenario: Resume finds the prior lease is still active
 
-- **WHEN** `/sdd:work --loop --resume` runs and the lockfile's recorded PID is still live
-- **THEN** the skill MUST abort the resume with a one-line note directing the user to use `--lock=force` or wait for the live process to exit
+- **WHEN** `sdd-work --loop --resume` runs and the lockfile's lease has not expired (`now_utc <= lease_expires_at`)
+- **THEN** the skill MUST abort the resume with a one-line note directing the user to use `--lock=force` or wait for the lease to expire
 
 #### Scenario: Stale gate answers are not replayed
 
@@ -474,52 +479,52 @@ For each entry in `active_worktrees`, the skill MUST verify the worktree exists 
 
 Governing: ADR-0030.
 
-WHEN `/sdd:work` opens a PR for an issue THEN `/sdd:work` MUST invoke `/sdd:review` on that PR before exiting, unless the user passed `--no-chain`.
+WHEN `sdd-work` opens a PR for an issue THEN `sdd-work` MUST invoke `sdd-review` on that PR before exiting, unless the user passed `--no-chain`.
 
-WHEN `/sdd:review` exits with `review_outcome: "errored"` (qmd unreachable or other infrastructure failure) THEN `/sdd:work` MUST NOT invoke `/autofix-pr`, MUST add the `chain-failed-pre-autofix` label to the PR, and MUST emit telemetry with `autofix_pr_invoked: false` and `autofix_pr_invocation_status` absent.
+WHEN `sdd-review` exits with `review_outcome: "errored"` (qmd unreachable or other infrastructure failure) THEN `sdd-work` MUST NOT invoke `sdd-respond` / inline CI-fix loop, MUST add the `chain-failed-pre-autofix` label to the PR, and MUST emit telemetry with `respond_invoked: false` and `respond_invocation_status` absent.
 
-WHEN `/sdd:review` exits with any healthy outcome (`"approve"`, `"changes-requested"`, `"needs-human"`) THEN `/sdd:work` MUST invoke `/autofix-pr` on the same PR before exiting, unless the user passed `--no-chain`.
+WHEN `sdd-review` exits with any healthy outcome (`"approve"`, `"changes-requested"`, `"needs-human"`) THEN `sdd-work` MUST check CI status, merge conflicts, and unresolved comments and invoke `sdd-respond` (or an inline CI-fix loop inside the worktree) if action is needed — or skip with `respond_invoked: false`, `respond_invocation_status: "skipped"` when the PR is clean — unless the user passed `--no-chain`.
 
-WHEN `/autofix-pr` is unavailable (the Claude Code build does not ship the command) THEN `/sdd:work` MUST log a warning, MUST open a tracker issue tagged `claude-code-version-required` describing the version requirement, and MUST exit cleanly without blocking PR creation.
+WHEN `sdd-respond` errors THEN `sdd-work` MUST record `respond_invocation_status: "errored"`, log a warning, and exit cleanly without blocking PR creation.
 
 #### Scenario: Chain runs to completion after PR creation
 
-- **WHEN** `/sdd:work` creates PR #X
-- **THEN** it MUST invoke `/sdd:review X` and, after `/sdd:review` exits, MUST invoke `/autofix-pr X` before exiting
+- **WHEN** `sdd-work` creates PR #X
+- **THEN** it MUST invoke `sdd-review` on X and, after `sdd-review` exits, MUST proceed to the `sdd-respond` / inline CI-fix stage before exiting
 
 #### Scenario: --no-chain suppresses both follow-ups
 
-- **WHEN** the user passes `--no-chain` and `/sdd:work` opens a PR
-- **THEN** `/sdd:work` MUST exit after PR creation without invoking `/sdd:review` or `/autofix-pr`
+- **WHEN** the user passes `--no-chain` and `sdd-work` opens a PR
+- **THEN** `sdd-work` MUST exit after PR creation without invoking `sdd-review` or `sdd-respond`
 
-#### Scenario: /autofix-pr is unavailable in this Claude Code build
+#### Scenario: PR is clean so respond stage skips
 
-- **WHEN** `/autofix-pr` is not available in the current Claude Code build
-- **THEN** `/sdd:work` MUST log a warning, MUST open a tracker issue with the `claude-code-version-required` label naming the missing command and required version, and MUST exit cleanly without blocking PR creation
+- **WHEN** `sdd-review` exits healthy and PR #X has green CI, no conflicts, and no unresolved comments
+- **THEN** `sdd-work` MUST record `respond_invoked: false` and `respond_invocation_status: "skipped"` and exit cleanly without blocking PR creation
 
-#### Scenario: /sdd:review errors on qmd unreachability
+#### Scenario: sdd-review errors on qmd unreachability
 
-- **WHEN** `/sdd:review` exits with `review_outcome: "errored"` because qmd is unreachable (or another infrastructure failure)
-- **THEN** `/sdd:work` MUST skip the `/autofix-pr` invocation, MUST add the `chain-failed-pre-autofix` label to the PR, and MUST emit telemetry with `autofix_pr_invoked: false` and `autofix_pr_invocation_status` absent per "Chain Outcome Telemetry"
+- **WHEN** `sdd-review` exits with `review_outcome: "errored"` because qmd is unreachable (or another infrastructure failure)
+- **THEN** `sdd-work` MUST skip the `sdd-respond` invocation, MUST add the `chain-failed-pre-autofix` label to the PR, and MUST emit telemetry with `respond_invoked: false` and `respond_invocation_status` absent per "Chain Outcome Telemetry"
 
 ### Requirement: Chain Outcome Telemetry
 
 Governing: ADR-0028, ADR-0030.
 
-WHEN `/sdd:work` invokes the post-PR chain THEN the per-iteration entry in `history.jsonl` MUST include `chain_invoked: true|false`, `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"errored"`), `autofix_pr_invoked: true|false`, and `autofix_pr_invocation_status` (one of `"accepted"`, `"unavailable"`, `"errored"`).
+WHEN `sdd-work` invokes the post-PR chain THEN the per-iteration entry in `history.jsonl` MUST include `chain_invoked: true|false`, `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"errored"`), `respond_invoked: true|false`, and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"`).
 
-WHEN `--no-chain` is set THEN the per-iteration entry MUST record `chain_invoked: false` and MUST omit the `review_outcome`, `autofix_pr_invoked`, and `autofix_pr_invocation_status` fields.
+WHEN `--no-chain` is set THEN the per-iteration entry MUST record `chain_invoked: false` and MUST omit the `review_outcome`, `respond_invoked`, and `respond_invocation_status` fields.
 
 #### Scenario: Chain runs to completion and all four fields are recorded
 
-- **WHEN** PR #X is created and the chain runs to completion (`/sdd:review` returns `approve` and `/autofix-pr` is invoked and accepted)
-- **THEN** the iteration's `history.jsonl` line MUST record `chain_invoked: true`, `review_outcome: "approve"`, `autofix_pr_invoked: true`, and `autofix_pr_invocation_status: "accepted"`
+- **WHEN** PR #X is created and the chain runs to completion (`sdd-review` returns `approve` and `sdd-respond` is invoked and accepted)
+- **THEN** the iteration's `history.jsonl` line MUST record `chain_invoked: true`, `review_outcome: "approve"`, `respond_invoked: true`, and `respond_invocation_status: "accepted"`
 
 #### Scenario: --no-chain omits the per-stage fields
 
 - **WHEN** `--no-chain` is set on the iteration that opens PR #X
 - **THEN** the iteration's `history.jsonl` line MUST record `chain_invoked: false`
-- **AND** MUST NOT include `review_outcome`, `autofix_pr_invoked`, or `autofix_pr_invocation_status`
+- **AND** MUST NOT include `review_outcome`, `respond_invoked`, or `respond_invocation_status`
 
 ### Requirement: ADR-0010 Bounded-Iteration Preservation
 

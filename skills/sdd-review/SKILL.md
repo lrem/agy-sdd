@@ -61,7 +61,7 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
       - **Gitea**: `tea api --login {login} repos/{owner}/{repo}/pulls/{number}.diff`
       - **GitLab**: `glab mr diff {number} -R {owner}/{repo} --raw`
 
-   2. Scan every line of the diff deterministically with `python3 {plugin-root}/scripts/sdd-check-conflicts.py --diff -` (e.g., `gh pr diff {number} | python3 {plugin-root}/scripts/sdd-check-conflicts.py --diff -`; exit `0` = clean, `1` = conflict markers found, rendering the Markdown file/line table). Do not improvise inline Python one-liners. The script flags any line beginning with `<<<<<<<` or `>>>>>>>`, and flags `=======` **only when it appears between a `<<<<<<<` line and a `>>>>>>>` line in the same file** — standalone seven-equals lines (e.g., Markdown setext H1 underlines) are never flagged.
+   2. Scan every line of the diff deterministically with `python3 {plugin-root}/scripts/sdd-check-conflicts.py --diff -` (e.g., `gh pr diff {number} | python3 {plugin-root}/scripts/sdd-check-conflicts.py --diff -`; exit `0` = clean, `1` = conflict markers found, rendering the Markdown file/line table, `2` = error/no diff). Do not improvise inline Python one-liners. The script flags any line beginning with `<<<<<<<` or `>>>>>>>`, and flags `=======` **only when it appears between a `<<<<<<<` line and a `>>>>>>>` line in the same file** — standalone seven-equals lines (e.g., Markdown setext H1 underlines) are never flagged.
 
    3. **If ANY conflict markers are found:**
       - Collect all offending file paths and line numbers.

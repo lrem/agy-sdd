@@ -3,7 +3,7 @@ status: proposed
 date: 2026-05-09
 decision-makers: joestump
 extends: [ADR-0010, ADR-0017]
-related: [ADR-0026, ADR-0021]
+related: [ADR-0026, ADR-0021, ADR-0038]
 ---
 
 # ADR-0028: /loop Autonomous Mode for /sdd:work and /sdd:review
@@ -60,10 +60,10 @@ A loop iteration evaluates stop conditions on entry and on exit. Any one matchin
 | 6 | Same issue/PR fails twice with the same root cause | both | Stop, escalate via `AskUserQuestion` |
 | 7 | Dependency cycle detected in backlog | work | Stop, surface cycle, request manual resolution |
 | 8 | User interrupt (Ctrl-C, session close, explicit `/loop stop`) | both | Stop after current iteration drains, no half-states |
-| 9 | A previous iteration's lockfile holds a live PID AND `--lock=skip` is not set | both | See concurrency model below |
+| 9 | A previous iteration's lockfile holds an active lease (`now_utc <= lease_expires_at`) AND `--lock=skip` is not set | both | See concurrency model below |
 | 10 | `AskUserQuestion` returned "stop the loop" at any prior gate | both | Stop |
 | 11 | qmd unreachable on entry, persisting for **2 consecutive iterations** | both | Stop, surface "qmd unreachable — fix per ADR-0024 and resume" with the captured error |
-| 12 | Cost-budget reached (default: **\$25 USD**, computed from `tokens_in`/`tokens_out` × per-model rates) | both | Stop, report budget |
+| 12 | Cost-budget reached (default: **\$25 USD**, active when exact token counts are available via `run_workflow` `tokens_used()` AND project-configured `#### Loop Cost Rates` is present) | both | Stop, report budget |
 
 Defaults are conservative by design. Users widen budgets explicitly: `--max-iterations 20`, `--max-prs 50`, `--max-minutes 240`, `--max-dollars 100`. Budgets are inclusive across the entire `/loop` run, not per-iteration — a 20-PR ceiling means 20 across all iterations combined.
 
@@ -71,14 +71,14 @@ Defaults are conservative by design. Users widen budgets explicitly: `--max-iter
 
 #### Concurrency model
 
-The default concurrency model is **lock-and-skip**:
+The default concurrency model is **lock-and-skip** using **heartbeat/lease timestamps** (Antigravity-native amendment per ADR-0038; because each shell call runs in a fresh subshell where `$$` exits immediately, ephemeral OS PID checks falsely report live runs as dead):
 
-* On entry, the skill writes a lockfile at `.sdd/loop/{skill}.lock` with PID, iteration number, and timestamp.
-* If a lockfile already exists, the new iteration evaluates **PID liveness alone** as the staleness signal: if `kill -0 <pid>` succeeds (the process exists and the caller has permission to signal it), the lock is **held** and the new iteration **skips** silently — a one-line note lands in the iteration report: "Previous iteration N still active (pid {pid}) — skipping this tick." If `kill -0 <pid>` fails with `ESRCH` (process gone), the lock is **stale** and the new iteration reaps it and claims a fresh lock. PID liveness is the **sole authoritative** staleness signal — the presence or absence of worktrees and team members is **NOT** a staleness signal because (a) `skills/work/SKILL.md` Rules require worktrees for failed issues to be preserved indefinitely as the manual-pickup hand-off, so live worktrees can long outlive the iteration that created them; and (b) `TeamCreate` failures cause `/sdd:work` to fall back to single-agent mode where there are no team members to enumerate. Worktrees and team membership are orthogonal cleanup state, not lock state.
-* On graceful exit, the lockfile is removed. On crash, the lockfile is reaped on the next iteration's PID-liveness check.
-* On platforms where PID semantics differ (notably Windows, where `kill -0` is unavailable), the implementation MUST use the platform-equivalent liveness probe (e.g., `OpenProcess` + `GetExitCodeProcess`); ambiguous results MUST be treated as "alive" (skip the iteration) and a one-line warning surfaced.
+* On entry, the skill writes a lockfile at `.sdd/loop/{skill}.lock` (resolved against the primary non-bare worktree root) containing `owner_id`, `iteration`, `started_at`, `heartbeat_at`, `lease_expires_at` (default: `heartbeat_at + 30 minutes`, configurable via `--lease-minutes N`), and `skill`.
+* If a lockfile already exists, the new iteration evaluates **lease expiry alone** as the staleness signal: if `now_utc <= lease_expires_at`, the lease is **active** and the new iteration **skips** silently — a one-line note lands in the iteration report: "Previous iteration N still active (owner {owner_id}, lease until {lease_expires_at}) — skipping this tick." If `now_utc > lease_expires_at`, the lease is **expired** and the new iteration reaps it and claims a fresh lease. Unparseable `lease_expires_at` values are treated as **active** (ambiguous) with a one-line warning. Lease expiry is the **sole authoritative** staleness signal — the presence or absence of worktrees and team members/subagents is **NOT** a staleness signal because (a) `skills/sdd-work/SKILL.md` Rules require worktrees for failed issues to be preserved indefinitely as the manual-pickup hand-off, so live worktrees can long outlive the iteration that created them; and (b) fallback to single-agent mode leaves no subagents to enumerate. Worktrees and subagent membership are orthogonal cleanup state, not lock state.
+* **Heartbeat renewal:** Because a single blocked agent step cannot heartbeat mid-call, renew `heartbeat_at` and extend `lease_expires_at` atomically **immediately before entering** each blocking step and **immediately after it returns** (sizing `--lease-minutes`, default `30`, longer than the longest expected single step; inside `run_workflow`, renew between stages).
+* **Owner-checked release:** On graceful exit, `release_lock(skill, owner_id)` reads `{skill}.lock` first and unlinks **only** if `lock.owner_id == owner_id`. If the lease had already expired and another run acquired the lock, it logs a warning and leaves the new owner's lock intact. On crash, the lockfile is reaped on the next iteration once `now_utc > lease_expires_at`.
 * `--lock=skip` (default): skip the iteration on contention.
-* `--lock=wait`: block this iteration until the previous one finishes (use only with `--max-minutes` to bound wait time).
+* `--lock=wait`: block this iteration until the previous lease expires or releases (use only with `--max-minutes` to bound wait time).
 * `--lock=force` (DISCOURAGED): override the lock. Triggers `AskUserQuestion` confirmation each time — the user must reaffirm.
 
 Concurrency invariants:
@@ -122,11 +122,11 @@ Budgets are declared at loop entry and persisted in `.sdd/loop/{skill}.budget.js
   "tokens_out": 412057,
   "agents_dispatched": 6,
   "dollars_estimate": 14.92,
-  "rate_table_source": "CLAUDE.md SDD config (or built-in default)"
+  "rate_table_source": "AGENTS.md SDD config (or none)"
 }
 ```
 
-On every tick, the skill reads the file, increments the relevant counters, evaluates stop conditions 3–5 and 12 (cost), writes the file back. The PR set is deduped — a PR re-reviewed across two iterations counts once toward `max_prs`. The `tokens_in`/`tokens_out`/`agents_dispatched` counters are cumulative across the entire loop run; `dollars_estimate` is recomputed each tick as `Σ(tokens_in × rate_in + tokens_out × rate_out)` over each model used, where the per-model rate table is sourced (in priority order): (1) a `### Loop Cost Rates` block in CLAUDE.md's `### SDD Configuration`, (2) a built-in default table compiled into the plugin and surfaced via `/sdd:config show`. The chosen source is recorded in `rate_table_source` for auditability. `agents_dispatched` is the cumulative count of worker / reviewer / responder Task spawns across the run and is the rough fan-out proxy used in iteration-cost reporting.
+On every tick, the skill reads the file, increments the relevant counters, evaluates stop conditions 3–5 and 12 (cost), writes the file back. The PR set is deduped — a PR re-reviewed across two iterations counts once toward `max_prs`. For bounded multi-iteration runs, Antigravity's `run_workflow` enforces native caps via `with_budget(max_tokens=..., max_agents=..., max_seconds=...)` and exposes exact `tokens_used()` counts. Outside `run_workflow`, when exact token counts are unavailable, `tokens_in`, `tokens_out`, and `dollars_estimate` MUST be recorded as JSON `null` (never fake `0`). When exact counts are available AND the project explicitly configures a `#### Loop Cost Rates` block in its active memory file (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`) under `### SDD Configuration`, `dollars_estimate` is recomputed each tick as `Σ(tokens_in × rate_in + tokens_out × rate_out)` and `rate_table_source` records `"{memory-file} SDD config"`. No vendor dollar rate table is compiled into the plugin; when `#### Loop Cost Rates` is absent, `rate_table_source` is `"none"`, `dollars_estimate` is `null`, and condition #12 is inactive. `agents_dispatched` is the cumulative count of worker / reviewer / responder subagent spawns across the run and is the rough fan-out proxy used in iteration-cost reporting.
 
 The two review-loop counters (`comments_pushed`, `merges_attempted`) are the meaningful budget surface for `/sdd:review --loop --pr <single>` (see "Single-PR review loop semantics" below); they are also tracked for `/sdd:work --loop` for symmetry but are typically dominated by `prs_touched` there.
 
@@ -220,7 +220,7 @@ The history JSONL is the source of truth for `--resume`. A new `/loop /sdd:work 
 
 * **Restored from the last `history.jsonl` entry (authoritative):** `iterations_used`, `prs_touched`, `minutes_elapsed`, `tokens_in`, `tokens_out`, `agents_dispatched`, `dollars_estimate`, `comments_pushed`, `merges_attempted`, `qmd_failures_consecutive`, the iteration counter, and the user's prior gate answers (consumed only as audit context — they are NOT replayed).
 * **Recomputed from scratch:** the next iteration's stop-condition evaluation, the next iteration's gate evaluation (so a stale "continue" answer cannot rubber-stamp the resumed run), the per-iteration timestamp and elapsed-since-last-tick wall-clock delta.
-* **Lockfile handling:** treated as stale per the PID-liveness rule from "Concurrency model" above. If the recorded PID is dead, the lockfile is reaped and a fresh lock is claimed for the resumed iteration. If the recorded PID is *alive* (extremely rare on resume — implies the prior process did not actually crash), the resume aborts with a one-line note directing the user to use `--lock=force` or wait for the live process to exit.
+* **Lockfile handling:** treated as stale per the lease-expiry rule from "Concurrency model" above. If `now_utc > lease_expires_at`, the lockfile is reaped and a fresh lease is claimed for the resumed iteration. If the recorded lease is still active (`now_utc <= lease_expires_at`), the resume aborts with a one-line note directing the user to use `--lock=force` or wait for the lease to expire.
 * **In-flight worktrees and open PRs from the prior crashed iteration:** inspected exactly **once** at resume entry, before the first new iteration begins. For each open PR or active worktree referenced in the last `history.jsonl` entry, the loop compares the recorded branch HEAD SHA against the current remote HEAD: if they match, the artifact is **re-attached** silently and the resumed run proceeds; if they have diverged (someone pushed, force-pushed, or rebased), the loop pauses and surfaces the drift via `AskUserQuestion` ("PR #N has diverged since the prior iteration crashed — re-attach, skip, or stop the loop?"). Worktrees with no associated open PR are reported but not auto-cleaned, consistent with `skills/work/SKILL.md` Rules ("MUST preserve worktrees for failed issues — never auto-clean failures").
 
 ### Consequences
@@ -233,7 +233,7 @@ The history JSONL is the source of truth for `--resume`. A new `/loop /sdd:work 
 * Good, because telemetry between iterations gives the user a sampling point to intervene without halting the loop manually.
 * Bad, because six user-prompt gates can feel chatty on a long autonomous run. Mitigated by the explicit goal: chatty is the conservative default; users who want quieter autonomy can lower budgets so the loop ends sooner instead of relaxing gates.
 * Bad, because budget-file-on-disk adds a small failure surface (file corruption, race with another shell). Mitigated by atomic writes (write-temp + rename) and the lockfile.
-* Bad, because the lockfile-and-stale-PID dance is OS-dependent — on Windows, the `kill -0` liveness check is unavailable and the platform-equivalent probe must be used. Mitigated by treating ambiguous lock state as "active" by default (skip the iteration) and surfacing a one-line warning.
+* Bad, because lease-expiry locking requires sizing `--lease-minutes` (default 30) longer than the longest expected single blocking step and renewing before/after blocking steps. Mitigated by treating unparseable/ambiguous lease timestamps as "active" by default (skip the iteration) and surfacing a one-line warning, plus checking `owner_id` before unlinking so a timed-out run never deletes a successor's lock.
 * Neutral, because `--lock=force` exists as an escape hatch but requires an `AskUserQuestion` confirmation every use.
 
 ### Confirmation
@@ -244,11 +244,11 @@ Compliance is confirmed by:
 2. `skills/review/SKILL.md` documents the `--loop` flag with the post-feedback-merge gate explicitly cross-referenced to ADR-0010's bounded-iteration rule, and the single-PR review semantics from "Single-PR review loop semantics" above.
 3. Both skills implement the `.sdd/loop/{skill}.lock`, `.budget.json`, and `.history.jsonl` files at the documented paths, with `budget.json` carrying the documented cost fields (`tokens_in`, `tokens_out`, `agents_dispatched`, `dollars_estimate`, `comments_pushed`, `merges_attempted`) and `history.jsonl` lines carrying the documented `gates[]` field.
 4. An integration test runs `/loop /sdd:work --loop --max-iterations 5 --max-prs 1` against a fixture backlog with two ready stories and asserts the loop stops at iteration 2 with `prs_touched`-budget exhaustion as the recorded stop cause (replaces the prior `--max-prs 0 --dry-run` test, which conflated dry-run with budget enforcement).
-5. An integration test runs `/loop /sdd:review --loop --pr {N}` while a previous iteration's lockfile holds a **live** PID and asserts the new iteration skips with the expected "previous iter alive" note; a parallel test with a **dead** PID asserts the lock is reaped and the new iteration proceeds — confirming that PID liveness is the sole staleness signal (Concern 1).
+5. An integration test runs `sdd-review --loop --pr {N}` while a previous iteration's lockfile holds an **active** lease (`now_utc <= lease_expires_at`) and asserts the new iteration skips with the expected active-lease note; a parallel test with an **expired** lease (`now_utc > lease_expires_at`) asserts the lock is reaped and the new iteration proceeds — confirming that lease expiry is the sole staleness signal (Concern 1).
 6. A sandbox test triggers each of the six user-prompt gates and asserts `AskUserQuestion` is called with the documented question text and that each invocation appears as a `gates[]` entry in the next `history.jsonl` line.
 7. An integration test simulates qmd unreachable for 2 consecutive iterations and asserts the loop halts with stop condition #11 (qmd-unreachable-after-N-attempts), surfacing the ADR-0024 remediation message; a parallel test with a single transient outage followed by recovery asserts the counter resets and the loop continues (Concern 3).
-8. An integration test exhausts the cost budget by setting `--max-dollars 0.01` against a non-zero workload and asserts stop condition #12 fires, with `dollars_estimate >= max_dollars` recorded in the final `history.jsonl` line (Concern 2).
-9. An integration test resumes a loop after killing the prior iteration mid-flight: the test asserts (a) the lockfile is treated as stale per PID-liveness, (b) any open PR from the prior iteration is inspected once and either re-attached on matching HEAD or surfaced via `AskUserQuestion` on drift, (c) budget counters resume from the last `history.jsonl` line (Concern 4).
+8. An integration test exhausts the cost budget using `run_workflow` token counts + configured `#### Loop Cost Rates` by setting `--max-dollars 0.01` against a non-zero workload and asserts stop condition #12 fires, with `dollars_estimate >= max_dollars` recorded in the final `history.jsonl` line (Concern 2).
+9. An integration test resumes a loop after killing the prior iteration mid-flight: the test asserts (a) the lockfile is treated as stale per lease expiry, (b) any open PR from the prior iteration is inspected once and either re-attached on matching HEAD or surfaced via `AskUserQuestion` on drift, (c) budget counters resume from the last `history.jsonl` line (Concern 4).
 10. A spec follows this ADR (named e.g. SPEC-00XX "Loop Autonomous Mode for Work and Review") translating these sub-decisions into RFC-2119 requirements.
 
 ## Pros and Cons of the Options
@@ -305,18 +305,18 @@ flowchart TD
   RuntimeLoop --> Tick{New tick fires}
   Tick --> LockCheck{Lockfile present?}
   LockCheck -->|no| AcquireLock[Acquire .sdd/loop/work.lock]
-  LockCheck -->|yes| PidCheck{kill -0 pid<br/>succeeds?}
-  PidCheck -->|yes, --lock=skip| SkipNote[One-line skip note:<br/>'previous iter alive'] --> RuntimeLoop
-  PidCheck -->|no| ReapLock[Reap stale lock<br/>'pid dead'] --> AcquireLock
+  LockCheck -->|yes| LeaseCheck{"now_utc <= lease_expires_at?"}
+  LeaseCheck -->|yes, --lock=skip| SkipNote["One-line skip note:<br/>'previous iter active'"] --> RuntimeLoop
+  LeaseCheck -->|no| ReapLock["Reap expired lease<br/>'lease expired'"] --> AcquireLock
 
   AcquireLock --> ReadBudget[Read budget.json]
-  ReadBudget --> StopEval{Stop conditions<br/>1-7, 10-12 met?}
-  StopEval -->|yes| FinalReport[Emit final report] --> ReleaseLock[Release lock] --> Done([Loop ends])
+  ReadBudget --> StopEval{"Stop conditions<br/>1-7, 10-12 met?"}
+  StopEval -->|yes| FinalReport[Emit final report] --> ReleaseLock["Owner-checked release_lock"] --> Done([Loop ends])
   StopEval -->|no| GateBlock[See gate-flow diagram below]
 
-  GateBlock --> RunBody[Run skill body:<br/>discover, dispatch workers,<br/>open PRs]
-  RunBody --> Telemetry[Append history.jsonl<br/>incl. gates fired<br/>+ emit status block]
-  Telemetry --> UpdateBudget[Increment budget.json<br/>tokens, dollars, agents,<br/>PRs, comments, merges] --> ReleaseLock2[Release lock] --> RuntimeLoop
+  GateBlock --> RunBody["Run skill body:<br/>renew lease before/after<br/>blocking steps, open PRs"]
+  RunBody --> Telemetry["Append history.jsonl<br/>incl. gates fired<br/>+ emit status block"]
+  Telemetry --> UpdateBudget["Update budget.json<br/>tokens/dollars or null,<br/>agents, PRs, comments, merges"] --> ReleaseLock2["Owner-checked release_lock"] --> RuntimeLoop
 
   classDef gate fill:#fce8b2,stroke:#b58900
   classDef stop fill:#fbb,stroke:#900

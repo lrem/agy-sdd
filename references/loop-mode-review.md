@@ -44,7 +44,7 @@ Each tick follows this canonical flow:
 8. **Before merging an APPROVED PR**, evaluate the **Post-Feedback-Merge** gate (see below).
 9. **Update budget** — increment `iterations_used`, `comments_pushed` (top-level + replies both count, per SPEC-0020 REQ "Budget Schema — comments_pushed Definition"), `merges_attempted`, `agents_dispatched`, exact `tokens_in`/`tokens_out` from `run_workflow` `tokens_used()` (or `null` outside `run_workflow`), recompute `dollars_estimate` only when `#### Loop Cost Rates` is configured, evaluate exit-time stop conditions 3 / 5 / 12 (and #4 in multi-PR mode).
 10. **Emit telemetry** — append via `python3 {plugin-root}/scripts/sdd-telemetry.py append --skill review ...` to `{sdd-root}/.sdd/loop/review.history.jsonl` (per `{plugin-root}/references/loop-telemetry.md`) and emit the stdout status block.
-11. **Release lockfile** and allow `schedule` to trigger the next tick (unless a stop condition halted the loop).
+11. **Release lockfile** via owner-checked `release_lock("review", owner_id)` (unlink only when `lock.owner_id == owner_id`) and allow `schedule` to trigger the next tick (unless a stop condition halted the loop).
 
 ### Stop conditions
 
@@ -159,7 +159,7 @@ Every iteration appends a line to `.sdd/loop/review.history.jsonl` and emits the
 
 - Pair `sdd-review --loop` with Antigravity's `schedule` tool for tick cadence — the skill enforces only intra-iteration semantics
 - MUST acquire the lockfile on entry, before any other work, per `{plugin-root}/references/loop-primitives.md` § Acquisition flow
-- MUST evaluate lease expiry (`now_utc > lease_expires_at`) as the **sole** staleness signal; renew heartbeats during long steps
+- MUST evaluate lease expiry (`now_utc > lease_expires_at`) as the **sole** staleness signal; renew the lease immediately before and after blocking steps (with lease TTL longer than the longest expected single step, default 30 min) and check `owner_id` before releasing the lock
 - Prefer `/goal` for single-session completion, `/schedule` (`automation` skill) for cross-session ticks, and `run_workflow` (`with_budget` + `tokens_used()`) for hard-capped multi-iteration runs; record `null` (never fake `0`) when token counts are unavailable outside `run_workflow`
 - MUST persist the budget atomically (write-temp + rename) on every tick
 - MUST record active ceilings on first write so `--resume` cannot silently widen them
