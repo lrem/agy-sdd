@@ -3,11 +3,11 @@ name: sdd-status
 description: Change the lifecycle status of a PRD, ADR, or OpenSpec spec while preserving its existing status format, check constitution rule impact, or backfill YAML frontmatter onto legacy inline-bullet artifacts. Use when accepting an ADR, approving a spec or PRD, marking an artifact deprecated or superseded, or migrating legacy status lines.
 ---
 
-# Change ADR or Spec Status
+# Change PRD, ADR, or Spec Status
 
 > **Antigravity runtime.** This skill is native to Google Antigravity. Resolve `{plugin-root}` as two directories up from this `SKILL.md` and see `{plugin-root}/references/antigravity-runtime.md` for tool conventions, project memory resolution (`AGENTS.md` → `GEMINI.md` → `CLAUDE.md`), and argument handling. Citations of the form `shared-patterns.md § "Section"` refer to one `##` heading in `{plugin-root}/references/shared-patterns.md` — load only that section.
 
-Update the status of an ADR or spec, **preserving the file's existing status format**. Two formats exist in the wild: YAML frontmatter (canonical SDD template) and inline `- **Status:** {value}` bullets (used by legacy / hand-authored repos that predate the template). This skill detects which format is in use and edits in place — it MUST NOT silently introduce a new format that creates two sources of truth in the same file.
+Update the status of a PRD, ADR, or spec, **preserving the file's existing status format**. Two formats exist in the wild: YAML frontmatter (canonical SDD template) and inline `- **Status:** {value}` bullets (used by legacy / hand-authored repos that predate the template). This skill detects which format is in use and edits in place — it MUST NOT silently introduce a new format that creates two sources of truth in the same file.
 
 ## Process
 
@@ -18,10 +18,10 @@ Update the status of an ADR or spec, **preserving the file's existing status for
    Also resolve the project constitution once per `{plugin-root}/references/shared-patterns.md` § "Constitution Resolution"; the resolved file is `{constitution-path}`. Status changes retire the design records that constitution rules point at, so the report in step 6 needs to know which rules do. No constitution means no constitution line in the report and no prompt (Governing: ADR-0037).
 
 1. **Parse arguments**: Extract the identifier and new status from the user's request.
-   - Identifier: `ADR-XXXX` or `SPEC-XXXX` (or a capability name for specs)
+   - Identifier: `PRD-XXXX`, `ADR-XXXX`, or `SPEC-XXXX` (or a capability name for specs)
    - Status: the new status value
 
-2. **If identifier is missing**: Scan for available ADRs and specs (using `{adr-dir}` and `{spec-dir}`), present a list with current statuses (using the **Format Detection** algorithm in Step 4a so legacy-format files render their actual status, not blank), and use `ask_question` to ask which to update.
+2. **If identifier is missing**: Scan for available PRDs (only when `{prd-dir}` exists — `{prd-dir}/PRD-*.md`), ADRs (`{adr-dir}`), and specs (`{spec-dir}`), present a list with current statuses (using `python3 {plugin-root}/skills/sdd-graph/lib/summary.py catalog --root .` or the **Format Detection** algorithm in Step 4a so legacy-format files render their actual status, not blank), and use `ask_question` to ask which to update. Skip PRDs silently when `{prd-dir}` does not exist.
 
 3. **If status is missing**: Show the current status and use `ask_question` to ask what to change it to. Show valid options:
    - ADR statuses: `proposed`, `accepted`, `deprecated`, `superseded`
@@ -57,7 +57,7 @@ Update the status of an ADR or spec, **preserving the file's existing status for
    - "Add YAML frontmatter (canonical SDD template — `---\nstatus: {value}\n---\n` at file top). Recommended for repos using the current SDD template."
    - "Add inline bullet `- **Status:** {value}` immediately after the H1 heading. Recommended for repos that already use this format on their other artifacts."
 
-   The default selection should be derived from the surrounding files: if other files in the same `{adr-dir}` (or `{spec-dir}`) use one format dominantly, suggest that one. If the repo is new with no other artifacts, default to YAML frontmatter. **Never silently default** — even with a clear preference, present the question so the user has the chance to override.
+   The default selection should be derived from the surrounding files: if other files in the same `{prd-dir}`, `{adr-dir}`, or `{spec-dir}` use one format dominantly, suggest that one. If the repo is new with no other artifacts, default to YAML frontmatter. **Never silently default** — even with a clear preference, present the question so the user has the chance to override.
 
 6. **Report the change**: Tell the user what changed AND which format was preserved/added, e.g.,
    - "Updated ADR-0003 status: proposed → accepted (yaml-frontmatter, in place)"
@@ -78,7 +78,7 @@ Update the status of an ADR or spec, **preserving the file's existing status for
 
    <!-- Governing: ADR-0026 (Tiered Index Freshness), SPEC-0019 REQ "Tier 1 Mutation-Aware Updates" -->
 
-   After updating the status field, trigger a narrow re-sync of the qmd collection containing the artifact whose status changed — `{repo}-adrs` for ADRs, `{repo}-specs` for specs (or per-module variant in workspace mode per `{plugin-root}/references/qmd-helpers.md` § "This-Repo Collection Identification"). Use the canonical update pattern from `{plugin-root}/references/qmd-helpers.md` § "Update Patterns" → "Narrow update". Synchronous and silent on success. On failure, append a one-line warning to the report ("Index refresh failed for `{collection}` — run `sdd-index update` manually") but report the status change itself as successful.
+   After updating the status field, trigger a narrow re-sync of the qmd collection containing the artifact whose status changed — `{repo}-prds` for PRDs, `{repo}-adrs` for ADRs, `{repo}-specs` for specs (or per-module variant in workspace mode per `{plugin-root}/references/qmd-helpers.md` § "This-Repo Collection Identification"). Use the canonical update pattern from `{plugin-root}/references/qmd-helpers.md` § "Update Patterns" → "Narrow update". Synchronous and silent on success. On failure, append a one-line warning to the report ("Index refresh failed for `{collection}` — run `sdd-index update` manually") but report the status change itself as successful.
 
    Then check that collection's context blurb for drift per `{plugin-root}/references/qmd-helpers.md` § "Update Patterns" → "The update maintains the index, not the context". This is the sharpest case: a context that groups the artifact under its *old* status now contradicts the artifact's own frontmatter, and qmd returns both in the same result. Warn in one line if it has drifted; do not rewrite it silently.
 
@@ -86,10 +86,10 @@ Update the status of an ADR or spec, **preserving the file's existing status for
 
 When the user's request starts with `backfill`, the skill does NOT update any status value — it migrates legacy-format artifacts to the canonical YAML frontmatter, in bulk, with a preview. This is the explicit, user-initiated inverse of the format-preservation rule: that rule keeps a repo's existing format stable during one-off status changes; backfill is how a repo deliberately moves to the canonical format once.
 
-1. **Scan and classify**: walk every `*.md` in `{adr-dir}` and every `spec.md` in `{spec-dir}/*/`, running the Step 4a Format Detection algorithm on each: `yaml-frontmatter`, `inline-bullet`, or `none`. Exclude `0000-template.md` and `README.md` from `{adr-dir}` — they are not artifacts and have no lifecycle status, and stamping frontmatter onto the ADR template would seed a hardcoded `status:`/`date:` into every ADR authored from it afterwards. (Same two files `sdd-docs` skips.) Files already in `yaml-frontmatter` format are skipped and counted. Files with BOTH formats are skipped and reported as corrupt (the Step 4a dual-source-of-truth error) — backfill must not extend existing corruption.
+1. **Scan and classify**: walk every `PRD-*.md` in `{prd-dir}` (when `{prd-dir}` exists), every `*.md` in `{adr-dir}`, and every `spec.md` in `{spec-dir}/*/`, running the Step 4a Format Detection algorithm on each: `yaml-frontmatter`, `inline-bullet`, or `none`. Exclude `0000-template.md` and `README.md` from `{adr-dir}` — they are not artifacts and have no lifecycle status, and stamping frontmatter onto the ADR template would seed a hardcoded `status:`/`date:` into every ADR authored from it afterwards. (Same two files `sdd-docs` skips.) Skip `{prd-dir}` silently when it does not exist. Files already in `yaml-frontmatter` format are skipped and counted. Files with BOTH formats are skipped and reported as corrupt (the Step 4a dual-source-of-truth error) — backfill must not extend existing corruption.
 
 2. **Derive the frontmatter values** for each `inline-bullet` / `none` file:
-   - **status**: from the inline `- **Status:** {value}` bullet when present, normalized to the artifact type's enum (e.g., `Accepted` → `accepted`; a parenthetical refinement note is preserved as a YAML comment line above `status:`). For `none`-format files, ask per file — there is nothing to derive from.
+   - **status**: from the inline `- **Status:** {value}` bullet when present, normalized to the artifact type's enum (ADRs: `proposed | accepted | deprecated | superseded`; specs: `draft | review | approved | implemented | deprecated`; PRDs: `draft | client-review | approved | shipped`; e.g., `Accepted` → `accepted`, `Client Review` → `client-review`; a parenthetical refinement note is preserved as a YAML comment line above `status:`). For `none`-format files, ask per file — there is nothing to derive from.
    - **date**: from an inline `- **Date:** {value}` bullet when present; otherwise from the file's first commit (`git log --diff-filter=A --format=%as -- <path>` via `run_command`); otherwise ask per file.
    - Existing frontmatter keys other than `status`/`date` (e.g., already-authored edge fields on a file that lacks `status:`) MUST be preserved verbatim — backfill adds the two lifecycle keys, it does not rewrite the block.
 
@@ -103,6 +103,7 @@ When the user's request starts with `backfill`, the skill does NOT update any st
 
 - Valid ADR statuses: `proposed`, `accepted`, `deprecated`, `superseded`
 - Valid spec statuses: `draft`, `review`, `approved`, `implemented`, `deprecated`
+- Valid PRD statuses: `draft`, `client-review`, `approved`, `shipped` (per ADR-0036 / SPEC-0037). Refuse transitioning a PRD to `approved` or `shipped` when it governs no existing ADR or spec, or when `## Open questions` still holds unresolved entries; warn before transitioning to `shipped` if any success criterion lacks met evidence or a recorded waiver
 - If the user provides an invalid status, show the valid options and ask again
 - MUST run the **Format Detection** algorithm in Step 4a before any mutation — never assume a file's status format
 - MUST preserve the detected format when updating — `yaml-frontmatter` files stay YAML; `inline-bullet` files stay inline. The "if no frontmatter, add one" rule from prior versions of this skill was a real-world bug that silently created two sources of truth in legacy-format files
@@ -113,6 +114,6 @@ When the user's request starts with `backfill`, the skill does NOT update any st
 - Do not modify any content outside the status field — neither YAML keys nor body content nor adjacent bullets. In particular this skill MUST NOT edit a constitution, retire a rule, or re-point a `Governs` pointer; it reports the rules that need a decision and leaves them to a person (Governing: ADR-0037)
 - MUST report which constitution rules cite the artifact when a constitution exists, and MUST warn when the new status orphans a live rule (Governing: ADR-0037)
 - Refinement note format is preserved in source files (per the prior `sdd-prime` and `sdd-list` updates that strip parentheticals from the table view) — this skill's job is to update the lifecycle word, not the refinement annotation, and only on explicit user direction
-- In `backfill` mode: MUST exclude `{adr-dir}/0000-template.md` and `{adr-dir}/README.md` from the scan — neither is an artifact, and writing frontmatter into the template propagates a fixed status and date into every ADR seeded from it; MUST classify every artifact with the Format Detection algorithm first and MUST skip dual-format files as corrupt; MUST remove the inline Status/Date bullets when migrating (leaving them creates the dual-source-of-truth corruption); MUST preserve any existing frontmatter keys verbatim; MUST show the per-file plan before writing (or with `--dry-run`, instead of writing); MUST NOT change any status VALUE during backfill — a value change is a separate explicit `sdd-status` run
-- **v5.0.0+**: MUST trigger Tier 1 update of the affected collection (`{repo}-adrs` or `{repo}-specs`) per Step 7 — best-effort, silent on success, one-line warning on failure (Governing: ADR-0026, SPEC-0019 REQ "Tier 1 Mutation-Aware Updates")
+- In `backfill` mode: MUST scan `{prd-dir}/PRD-*.md` when `{prd-dir}` exists (normalizing statuses against `draft | client-review | approved | shipped`) alongside ADRs and specs; MUST skip `{prd-dir}` silently when absent; MUST exclude `{adr-dir}/0000-template.md` and `{adr-dir}/README.md` from the scan — neither is an artifact, and writing frontmatter into the template propagates a fixed status and date into every ADR seeded from it; MUST classify every artifact with the Format Detection algorithm first and MUST skip dual-format files as corrupt; MUST remove the inline Status/Date bullets when migrating (leaving them creates the dual-source-of-truth corruption); MUST preserve any existing frontmatter keys verbatim; MUST show the per-file plan before writing (or with `--dry-run`, instead of writing); MUST NOT change any status VALUE during backfill — a value change is a separate explicit `sdd-status` run
+- **v5.0.0+**: MUST trigger Tier 1 update of the affected collection (`{repo}-prds`, `{repo}-adrs`, or `{repo}-specs`) per Step 7 — best-effort, silent on success, one-line warning on failure (Governing: ADR-0026, SPEC-0019 REQ "Tier 1 Mutation-Aware Updates")
 - MUST check the affected collection's context blurb for drift after the Tier 1 update per Step 7 — a status grouping naming the artifact whose status just changed now contradicts its frontmatter
