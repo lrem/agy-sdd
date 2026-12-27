@@ -45,8 +45,8 @@ You are breaking down an existing specification into trackable work items (epics
 
    **With `--review`**: Subagent review mode (do NOT invoke `swarm` unless the user explicitly requested `/swarm`).
    - Tell the user: "Launching a planning and review pair to break down the spec and verify the issue plan. This takes a minute or two."
-   - Register lean read-only types via `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`) and launch via `invoke_subagent`:
-     - **Planner** (`Model: "inherit"`, `Workspace: "inherit"` — use `TypeName: "self"` with read-only instructions only if tracker/shell CLI lookup is needed) to draft the issue breakdown.
+   - Register lean read-only types via `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`; reuse existing type names if already defined in this session) and launch via `invoke_subagent` (`EnableWriteTools: false` removes both file edits and `run_command`; read-only research tools remain):
+     - **Planner** (`Model: "inherit"`, `Workspace: "inherit"` — use `TypeName: "self"` with read-only instructions only if `run_command` lookup is needed) to draft the issue breakdown.
      - **Reviewer** (`Model: "flash"`, `Workspace: "inherit"`) to verify completeness, acceptance criteria, dependency ordering, and that every spec requirement has at least one issue.
    - Exchange drafts/feedback via `send_message` (max 2 revision rounds; then approve with noted concerns). Release via `manage_subagents`.
    - If subagents are unavailable, fall back to single-agent sequential mode per `{plugin-root}/references/antigravity-runtime.md`.
@@ -79,10 +79,10 @@ Follow the standard story-sizing logic (steps 2, 4–5.5) to produce 3-4 story-s
 
 ### Phase 4: Backlog Grooming Ceremony
 
-Because the five personas only score already-decomposed stories (no repo or CLI access), avoid 5× cloning the parent system prompt, skills, MCP schemas, and `<user_rules>` (do **not** invoke `swarm` unless the user explicitly invoked `/swarm`):
+Because the five personas only score already-decomposed stories (no write or CLI access needed; `define_subagent` retains read-only research tools so Architect can inspect files directly), avoid 5× cloning the parent system prompt, skills, MCP schemas, and `<user_rules>` (do **not** invoke `swarm` unless the user explicitly invoked `/swarm`):
 
-- **Preferred (`run_workflow`)**: Call `run_workflow` with `parallel([agent(prompt=stories, system_prompt=persona, tools=False), ...])` for the five personas below, then run Phase 5 dissent resolution as a follow-up `agent(..., tools=False)` stage.
-- **Alternative (`define_subagent` + `invoke_subagent`)**: Register each persona with `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`), then invoke in parallel via `invoke_subagent(..., TypeName: ..., Workspace: "inherit", Model: "flash")`; collect compact verdict + rationale per story via `send_message`.
+- **Preferred (`run_workflow`)**: Register `define_subagent(Name="sdd-scrum-persona", EnableWriteTools=false, EnableMCPTools=false, EnableSubagentTools=false)` (reusing it if already defined), then call `run_workflow` with `parallel(personas, lambda p: agent(f"{p['persona']}\n\n{payload}", schema={"type": "string"}, role=p["role"], type_name="sdd-scrum-persona", workspace="inherit", model="flash"))` for the five personas below. Inline `design.md` (or key sections) and the size ladder (`{plugin-root}/references/shared-patterns.md` § "Size Labels") in `payload`. One failed item cancels `parallel(...)`: catch `Exception` (keep `except BudgetExceeded: raise` if budgeted) and fall back to per-persona `invoke_subagent` or sequential passes.
+- **Alternative (`define_subagent` + `invoke_subagent`)**: Reuse `sdd-scrum-persona` (or register per-persona types once with `EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`), then invoke in parallel via `invoke_subagent(..., TypeName: ..., Workspace: "inherit", Model: "flash")`; collect compact verdict + rationale per story via `send_message`.
 - **Sequential fallback**: Evaluate each persona inline with compact per-story summaries only (`{plugin-root}/references/antigravity-runtime.md`).
 
 **Spawn the following reviewers with these exact personas:**
@@ -111,7 +111,7 @@ Collect all five verdicts per story before proceeding. Stories with all five APP
 For each story with dissent:
 
 1. **Identify the dissenting agent(s)** and extract their specific objection.
-2. **One negotiation round**: Present the dissent to the PO and dissenting reviewer (follow-up `run_workflow` `agent(..., tools=False)` stage, or `send_message` if `invoke_subagent` was used). Each states their position once; synthesize a proposed resolution.
+2. **One negotiation round**: Present the dissent to the PO and dissenting reviewer (follow-up `run_workflow` `agent(..., schema={"type": "string"}, role=..., type_name="sdd-scrum-persona", model="flash")` stage, or `send_message` if `invoke_subagent` was used). Each states their position once; synthesize a proposed resolution.
 3. **Outcome**:
    - If the PO accepts the dissenting reviewer's revision → apply the revision, finalize the story.
    - If the dissenting reviewer accepts the PO's justification → finalize the story as-is.

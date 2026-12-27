@@ -81,10 +81,10 @@ flowchart TB
     end
 
     subgraph "Review Mode"
-        drafter["Drafter Agent"]
-        architect["Architect Agent"]
-        drafter -->|"draft ready"| architect
-        architect -->|"APPROVED or\nrevisions (max 2)"| drafter
+        parent["Parent Agent (Drafter)"]
+        architect["Architect Reviewer"]
+        parent -->|"draft ready"| architect
+        architect -->|"APPROVED or\nrevisions (max 2)"| parent
     end
 
     adr_skill -->|creates| adr_dir
@@ -100,8 +100,8 @@ flowchart TB
     status_skill -->|updates frontmatter| adr_file
     status_skill -->|updates frontmatter| spec_file
 
-    adr_skill -.->|"--review"| drafter
-    spec_skill -.->|"--review"| drafter
+    adr_skill -.->|"--review"| parent
+    spec_skill -.->|"--review"| parent
 
     subgraph "Status Lifecycles"
         adr_lc["ADR: proposed → accepted\n→ deprecated / superseded"]

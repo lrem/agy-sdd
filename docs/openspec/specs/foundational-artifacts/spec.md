@@ -44,7 +44,7 @@ When drafting without `--quick` surfaces only one viable option, the skill MUST 
 #### Scenario: ADR with team review
 
 - **WHEN** a user runs `/sdd:adr --review`
-- **THEN** the skill SHALL spawn a team with a drafter agent and an architect agent, with a maximum of 2 revision rounds before the architect approves
+- **THEN** the parent agent SHALL draft the ADR directly (preserving Step 0 grill Q&A) and spawn one clean-context architect reviewer subagent, with a maximum of 2 revision rounds before the architect approves
 
 ### Requirement: Architecture Diagrams
 

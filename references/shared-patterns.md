@@ -391,15 +391,14 @@ Skills use different team structures depending on the task:
 
 ### Parent-Drafter + Architect Reviewer (used by: adr, spec)
 - Parent drafts directly from Step 0 grill + confirmed `qmd` edges (no separate drafter dropping Q&A)
-- Spawns 1 lean `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`) architect reviewer (`Workspace: "inherit"`, `Model: "inherit"`)
-- Max 2 revision rounds via `send_message`
+- Spawns 1 lean `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`; reuse if already defined) architect reviewer (`Workspace: "inherit"`, `Model: "inherit"`); max 2 revision rounds via `send_message`
 
 ### Grooming Ceremony (used by: plan --scrum)
 - 5 personas: Product Owner, Scrum Master, Engineer A, Engineer B ("Grumpy"), Architect
-- Run via `run_workflow` (`tools=False`) or lean `define_subagent` (`Model: "flash"`) with dissent resolution; Engineer B challenges vague requirements
+- Register lean persona type (`sdd-scrum-persona`, reuse if defined) and run via `run_workflow` `parallel(personas, lambda p: agent(..., schema={"type": "string"}, type_name="sdd-scrum-persona", model="flash"))` or `invoke_subagent`; inline `design.md` + size ladder in payload; Engineer B challenges vague requirements
 
 ### Triage Ceremony (used by: audit --scrum)
-- 5 personas (same roles, triage responsibilities) via `run_workflow` (`tools=False`) or lean `define_subagent` (`Model: "flash"`)
+- 5 personas (same roles, triage responsibilities) via the same lean `run_workflow` `parallel(items, fn)` or `invoke_subagent` pattern
 - Engineer B challenges drift vs intentional evolution; Architect decides source-of-truth disputes
 
 ### Worker Coordination (used by: work, review)
@@ -407,12 +406,12 @@ Skills use different team structures depending on the task:
 
 ### Subagent Coordination (`TypeName`, `define_subagent`, `run_workflow`)
 
-Always pass a valid `TypeName` to `invoke_subagent` (`"self"`, `"research"`, or a `define_subagent` type) — see `references/antigravity-runtime.md` § "Subagent `TypeName` Selection":
+Always pass a valid `TypeName` to `invoke_subagent` (`"self"`, `"research"`, or a `define_subagent` type; if a type already exists in this session, reuse it directly instead of failing) — see `references/antigravity-runtime.md` § "Subagent `TypeName` Selection". Note: `EnableWriteTools: false` removes **both** file edits and `run_command` (read-only research tools remain available).
 
-- **Pure scoring/persona ceremonies over collected payloads** (`sdd-plan --scrum`, `sdd-audit --scrum`): prefer `run_workflow` (`parallel([agent(prompt=..., system_prompt=persona, tools=False)])` → dissent phase) or `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`) + `invoke_subagent(..., Model: "flash")` to avoid 5× cloning parent prompt, skills, MCP schemas, and `<user_rules>`.
-- **Pure workspace-file research** (`sdd-discover` Step 4): built-in `TypeName: "research"`, `Model: "flash"`, `Workspace: "inherit"` — strict no-network read-only sandbox (unsuitable for `gh`/`glab`/`tea` or network CLIs).
-- **Read-only verification needing tracker/shell CLIs** (`sdd-triage`, `sdd-audit --review` auditor CLI fallback): `define_subagent` (`EnableWriteTools: false`) or `TypeName: "self"` with explicit read-only instructions (never `"research"`).
-- **Single-reviewer architectural review** (`sdd-adr --review`, `sdd-spec --review`): parent drafts directly + 1 lean `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`), `Workspace: "inherit"`, `Model: "inherit"`.
+- **Persona ceremonies** (`sdd-plan --scrum`, `sdd-audit --scrum`): register lean `sdd-scrum-persona` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`), then call `run_workflow` `parallel(personas, lambda p: agent(f"{p['persona']}\n\n{payload}", schema={"type": "string"}, role=p["role"], type_name="sdd-scrum-persona", model="flash"))` (or `invoke_subagent`). Inline `design.md` (or key sections) and the size ladder (`§ "Size Labels"`). One failed item cancels `parallel(...)`: catch `Exception` (preserve `except BudgetExceeded: raise`) and fall back to `invoke_subagent` or sequential passes.
+- **Workspace research** (`sdd-discover` Step 4): built-in `TypeName: "research"`, `Model: "flash"`, `Workspace: "inherit"` — read-only research subagent suitable for codebase exploration (not for tracker CLIs).
+- **Read-only CLI verification** (`sdd-triage`, `sdd-audit --review` auditor): `TypeName: "self"` with explicit read-only instructions when `run_command` (`gh`/`glab`/`tea`/`qmd` CLI) is needed; use `define_subagent(EnableWriteTools: false, EnableMCPTools: true, EnableSubagentTools: false)` only when connected MCP tools cover all queries (never `"research"`).
+- **Single-reviewer review** (`sdd-adr --review`, `sdd-spec --review`): parent drafts + 1 lean `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`; reuse if defined), `Workspace: "inherit"`, `Model: "inherit"`.
 - **Editing workers** (`sdd-work`, `sdd-review` responder): `TypeName: "self"` with `Workspace: "share"` / `"branch"` (or `.sdd/worktrees/`), managed via `manage_subagents`.
 - **Model routing** (`antigravity-runtime.md` § "Subagent Model Selection"): `"flash"` for mechanical/read-only/scoring/`size/S`; `"inherit"` for `size/M`–`size/L` and contested architectural reviews; optional `"pro"` escalation.
 - Relay file claims, created types, and conflicts via `send_message` (`conversationId`). Do **not** invoke `swarm` unless the user explicitly invoked `/swarm`.
