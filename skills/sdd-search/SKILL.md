@@ -145,48 +145,25 @@ Search ADRs, specs, and code simultaneously using `qmd` hybrid retrieval, then e
 
 6. **Generate call graph with cgg**:
 
-   <!-- Governing: ADR-0033 (cgg call graph integration), SPEC-0034 REQ "Call Graph Generation Uses cgg With Filtering", SPEC-0034 REQ "Error Messages and Logs Must Be Clear" -->
-
-   Follow `{plugin-root}/references/cgg-integration.md` § "Availability Check" first via `run_command`:
-
-   ```bash
-   which cgg >/dev/null 2>&1
-   ```
-
-   If `cgg` is not found, record the unavailability notice and skip to step 7 (graceful degradation).
+   <!-- Governing: ADR-0033 (cgg call graph integration), ADR-0038 (Antigravity-Native Port), SPEC-0034 REQ "Call Graph Generation Uses cgg With Filtering", SPEC-0034 REQ "Error Messages and Logs Must Be Clear" -->
 
    Determine the target path:
    - Standard mode: repo root (`git rev-parse --show-toplevel`)
    - Workspace mode (`--module <name>`): resolve module source dir per `{plugin-root}/references/shared-patterns.md` § "Artifact Path Resolution"
 
-   Invoke `cgg` via `run_command` per `{plugin-root}/references/cgg-integration.md` § "cgg Invocation Pattern":
+   Invoke the cross-platform wrapper per `{plugin-root}/references/cgg-integration.md` § "cgg Invocation Pattern" via `run_command` (handles availability, Python `subprocess.run(..., timeout=30)` with no GNU `timeout` dependency, unsupported-language `warnings`, 20-node cap, and deterministic Mermaid normalization):
 
    ```bash
    # With filter:
-   timeout 30 cgg <target-path> --filter "<filter-regex>" --format mermaid 2>/tmp/cgg-stderr-$$.txt
+   python3 {plugin-root}/scripts/sdd-cgg.py <target-path> --filter "<filter-regex>" --timeout 30 --format json
    # Without filter (--unfiltered):
-   timeout 30 cgg <target-path> --format mermaid 2>/tmp/cgg-stderr-$$.txt
-   CGG_EXIT=$?
-   CGG_STDERR=$(cat /tmp/cgg-stderr-$$.txt)
-   rm -f /tmp/cgg-stderr-$$.txt
+   python3 {plugin-root}/scripts/sdd-cgg.py <target-path> --unfiltered --timeout 30 --format json
    ```
 
-   Handle exit codes per `{plugin-root}/references/cgg-integration.md` § "Exit code handling":
-   - Exit 0: normalize the Mermaid output per `{plugin-root}/references/cgg-integration.md` § "Mermaid Output Normalization"
-   - Exit 1: record "Call graph generation failed: {stderr}" and skip to step 7
-   - Exit 124: record timeout message per `{plugin-root}/references/cgg-integration.md` § "Timeout Handling" and skip to step 7
-   - Other exit: treat as exit 1
-
-   Apply node cap: if the Mermaid output has more than 20 nodes (lines matching `^\s+\w+\[`), trim to top 20 by connectivity and add the trimming comment per `{plugin-root}/references/cgg-integration.md` § "Node cap".
-
-   Normalize output per `{plugin-root}/references/cgg-integration.md` § "Mermaid Output Normalization":
-   - Sort nodes alphabetically
-   - Rewrite `graph LR` or `graph RL` to `graph TD`
-   - Strip memory-address node ID prefixes
-   - Append legend footer `%% Showing entry points + main flow; internal helpers omitted`
-   - Validate all `-->` edges reference declared nodes; remove dangling edges
-
-   Handle unsupported-language warnings per `{plugin-root}/references/cgg-integration.md` § "Unsupported Language Handling".
+   Map the JSON response fields (`status`, `mermaid`, `warnings`, `error`) directly into Step 7 output per `{plugin-root}/references/cgg-integration.md` § "Status / exit code handling":
+   - Emit any per-file notices in `warnings`
+   - `"ok"`: embed `mermaid` in Markdown Section 4 and JSON `call_graphs[0].mermaid` (`error: null`)
+   - `"unavailable"`, `"timeout"`, `"error"`, `"all_skipped"`, or `"empty"`: display `error` (and any `warnings`) in Markdown Section 4 and JSON `call_graphs[0].error` (`mermaid: null`), never failing the skill
 
 7. **Produce output**:
 

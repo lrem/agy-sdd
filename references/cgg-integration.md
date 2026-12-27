@@ -1,4 +1,4 @@
-<!-- Governing: ADR-0033 (cgg call graph integration), SPEC-0034 REQ "Call Graph Generation Uses cgg With Filtering", SPEC-0034 REQ "Error Messages and Logs Must Be Clear" -->
+<!-- Governing: ADR-0033 (cgg call graph integration), ADR-0038 (Antigravity-Native Port), SPEC-0034 REQ "Call Graph Generation Uses cgg With Filtering", SPEC-0034 REQ "Error Messages and Logs Must Be Clear" -->
 
 # cgg Integration Reference
 
@@ -8,11 +8,7 @@ cgg is an **optional** runtime dependency — skills that use it MUST degrade gr
 
 ## Availability Check
 
-Before invoking cgg, every skill MUST probe for its presence. Do not assume cgg is installed.
-
-```bash
-which cgg >/dev/null 2>&1
-```
+Before invoking `cgg`, every skill MUST probe for its presence — do not assume `cgg` is installed. `scripts/sdd-cgg.py` runs this check automatically via `shutil.which("cgg")` and returns `status: "unavailable"` with the exact notice below (if checking manually, run `command -v cgg >/dev/null 2>&1`):
 
 **If cgg is not found**, surface this exact message to the user and fall back to qmd-only results:
 
@@ -47,54 +43,55 @@ When filtering from spec requirement names (e.g., "Payment Processing", "Token V
 
 ### Node cap
 
-After cgg returns its Mermaid output, count the nodes (lines matching `^\s+\w+\[`). If the diagram exceeds **20 nodes**, trim to the 20 nodes with the highest in-degree + out-degree scores (most connected = most relevant). Append the legend footer (see § Mermaid Output Normalization).
+`scripts/sdd-cgg.py` counts declared Mermaid nodes and, when a diagram exceeds **20 nodes** (`--max-nodes 20`), keeps the 20 nodes with the highest in-degree + out-degree scores (most connected = most relevant), then appends the legend footer (see § Mermaid Output Normalization).
 
-If trimming is needed, add a comment inside the Mermaid block:
+When trimming occurs, it adds this comment inside the Mermaid block:
 
 ```
-%% Showing top 20 nodes by connectivity; {N} nodes omitted. Use /cgg with --filter to refine.
+%% Showing top 20 nodes by connectivity; {N} nodes omitted. Use cgg with --filter to refine.
 ```
 
 ### `--unfiltered` escape hatch
 
-When a skill exposes an `--unfiltered` flag, skip filter derivation and pass the raw query keywords directly to cgg without `--filter`. Warn the user:
+When a skill exposes an `--unfiltered` flag, skip filter derivation and pass `--unfiltered` to `scripts/sdd-cgg.py` (invoking `cgg` without `--filter`). Warn the user:
 
 ```
-Generating unfiltered call graph — output may be large. Use /cgg directly for advanced scoping.
+Generating unfiltered call graph — output may be large. Use cgg directly for advanced scoping.
 ```
 
 ## cgg Invocation Pattern
 
-Use the following invocation shape. Always capture stdout (the Mermaid output) and stderr (cgg diagnostics) separately.
+Use the cross-platform stdlib wrapper `scripts/sdd-cgg.py` (uses Python `subprocess.run(..., timeout=30)` instead of GNU `timeout`, which stock macOS lacks). It handles availability checks, timeout and exit-code classification, unsupported-language stderr parsing, 20-node connectivity capping, and deterministic Mermaid normalization in a single JSON call:
 
 ```bash
-timeout 30 cgg <target-path> --filter "<filter-regex>" --format mermaid 2>/tmp/cgg-stderr-$$.txt
-CGG_EXIT=$?
-CGG_STDERR=$(cat /tmp/cgg-stderr-$$.txt)
-rm -f /tmp/cgg-stderr-$$.txt
+python3 {plugin-root}/scripts/sdd-cgg.py <target-path> --filter "<filter-regex>" --timeout 30 --format json
+# Unfiltered (--unfiltered):
+python3 {plugin-root}/scripts/sdd-cgg.py <target-path> --unfiltered --timeout 30 --format json
 ```
 
 - `<target-path>`: the directory or file to analyze (repo root by default; module directory in workspace mode — see § Workspace-Mode Scoping)
-- `--filter "<filter-regex>"`: derived per § Filter Derivation Strategy; omit when `--unfiltered`
-- `--format mermaid`: always request Mermaid output; use `--format json` only when the skill explicitly needs structured output
-- `timeout 30`: the default 30-second wall-clock cap; skills MAY expose a config option to override it
+- `--filter "<filter-regex>"`: derived per § Filter Derivation Strategy; omit and pass `--unfiltered` when requested
+- `--timeout 30`: wall-clock cap in seconds (default 30)
+- `--format json` (default): controls `sdd-cgg.py`'s output format (internally it passes `-t mermaid` to `cgg`, since `cgg` has no `--format` flag). Returns `{status, filter, unfiltered, target, timeout_seconds, exit_code, node_count, omitted_nodes, skipped_files, warnings, mermaid, error}` with exit code `0` for all classified `cgg` outcomes (`2` on invalid CLI args). Use `--format mermaid` only when raw stdout Mermaid is desired (`0` on ok, `124` on timeout, `1` on other degradation).
 
-### Exit code handling
+### Status / exit code handling
 
-| Exit code | Meaning | Action |
-|-----------|---------|--------|
-| 0 | Success | Read stdout as Mermaid content |
-| 1 | cgg error (parse failure, no entry points found, etc.) | Surface stderr as-is with the "error" message template below; fall back to qmd-only |
-| 124 | Timeout (from `timeout` shell builtin) | Surface the timeout message (see § Timeout Handling); fall back to qmd-only |
-| Any other | Unknown failure | Treat as cgg error; surface stderr |
+| JSON `status` | Underlying `exit_code` | Meaning | Action |
+|---------------|------------------------|---------|--------|
+| `"ok"` | `0` | Success | Read `mermaid` (already normalized & capped) and emit any `warnings` |
+| `"unavailable"` | `null` | `cgg` not in `PATH` | Emit `error` (exact notice from § Availability Check); fall back to qmd-only |
+| `"empty"` | `0` | 0 nodes matched filter | Emit `error`; fall back to qmd-only |
+| `"all_skipped"` | `0` | All files unsupported | Emit per-file `warnings` and fall back to qmd-only |
+| `"error"` | `1` / other | `cgg` error (parse failure, etc.) | Emit `error` ("Call graph generation failed: …"); fall back to qmd-only |
+| `"timeout"` | `124` | Timeout (from `sdd-cgg.py` subprocess timeout; `exit_code: 124` in JSON) | Emit `error` (see § Timeout Handling); fall back to qmd-only |
 
 ## Timeout Handling
 
-When the `timeout` wrapper exits with code 124, surface this exact message:
+When `sdd-cgg.py` reports `status: "timeout"` (`exit_code: 124` in JSON, exit `124` under `--format mermaid`), surface this exact message:
 
 ```
 Call graph generation timed out (30s). The codebase may be very large.
-Try: /cgg <module/path> --filter <keyword> to narrow the scope.
+Try: cgg <module/path> --filter <keyword> to narrow the scope.
 ```
 
 Do NOT fail the skill. Return qmd results and include the timeout notice in place of the call graphs section.
@@ -118,6 +115,8 @@ Call graph generation skipped for path/to/file.prisma (language not supported by
 One line per skipped file. Do NOT aggregate or suppress individual file notices — operators need to know which files were excluded.
 
 If ALL target files were skipped (cgg exits 0 but produces no Mermaid nodes), treat the result the same as a cgg error and fall back to qmd-only results.
+
+> **Note:** `sdd-cgg.py` retains the `warning: unsupported language for <path>` stderr parser for SPEC-0034 compatibility. Current `cgg` releases record skipped files in audit output rather than printing that stderr warning, and emit `Empty["no callables"]` when nothing matches — which `sdd-cgg.py` classifies as `status: "empty"`.
 
 ## Graceful Degradation
 
@@ -172,4 +171,4 @@ Resolution:
 2. Use the module root as `<target-path>` in the cgg invocation (not the repo root)
 3. Scope qmd collections to `{repo}-{module}-code` (not `{repo}-code`) when deriving filters
 
-This prevents call graphs from spanning module boundaries unintentionally. Users who want cross-module graphs should invoke `/cgg` directly with explicit path arguments.
+This prevents call graphs from spanning module boundaries unintentionally. Users who want cross-module graphs should invoke `cgg` directly with explicit path arguments.

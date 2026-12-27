@@ -74,40 +74,31 @@ You are creating a new ADR using the MADR (Markdown Architectural Decision Recor
 
    **Default to "no"** when: the session is non-interactive, batch/CI mode is detected, or the question times out. In those cases, proceed directly to Step 3 as if the user answered "no" — no error, no deviation from existing behavior.
 
-   **If the user answers "no" or "skip"**: Proceed to Step 3 with no call graph. The `## Architecture Diagram` section is still REQUIRED (SPEC-0003 REQ "Architecture Diagrams") — hand-author a small flowchart, sequence, or C4 diagram of the decision instead. Only the cgg-generated call graph is skipped, never the section.
+   **If the user answers "no" or "skip"**: Proceed to Step 3 with no call graph. The `## Architecture Diagram` section is still REQUIRED (SPEC-0003 REQ "Architecture Diagrams") — hand-author a small Antigravity-supported Mermaid diagram (`flowchart TD` / `flowchart LR` with subgraphs, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, or `erDiagram`) instead. Only the cgg-generated call graph is skipped, never the section.
 
    **If the user answers "yes"**:
 
-   1. **Availability check**: Run `which cgg >/dev/null 2>&1` via `run_command`. If cgg is not found, surface the exact unavailability notice from `{plugin-root}/references/cgg-integration.md` § "Availability Check" and proceed to Step 3 without a call graph.
+   1. **Derive the filter**: Extract keywords from the ADR's `## Decision Outcome` section (the chosen option name, key technology names, system names, and any verbs describing the decision). Apply the **From requirement keywords** strategy from `{plugin-root}/references/cgg-integration.md` § "Filter Derivation Strategy" — lowercase, split on spaces/punctuation, strip stop words, compose a regex alternation. In workspace mode, use the module source directory as `<target-path>` per § "Workspace-Mode Scoping".
 
-   2. **Derive the filter**: Extract keywords from the ADR's `## Decision Outcome` section (the chosen option name, key technology names, system names, and any verbs describing the decision). Apply the **From requirement keywords** strategy from `{plugin-root}/references/cgg-integration.md` § "Filter Derivation Strategy" — lowercase, split on spaces/punctuation, strip stop words, compose a regex alternation. In workspace mode, use the module source directory as `<target-path>` per `{plugin-root}/references/cgg-integration.md` § "Workspace-Mode Scoping".
-
-   3. **Invoke cgg** via `run_command` using the canonical invocation pattern from `{plugin-root}/references/cgg-integration.md` § "cgg Invocation Pattern":
+   2. **Invoke `scripts/sdd-cgg.py`** via `run_command` per `{plugin-root}/references/cgg-integration.md` § "cgg Invocation Pattern" (checks `cgg` availability, uses Python `subprocess.run(..., timeout=30)` with no GNU `timeout` dependency, parses unsupported-language warnings, caps at 20 nodes, and normalizes Mermaid deterministically):
       ```bash
-      timeout 30 cgg <target-path> --filter "<filter-regex>" --format mermaid 2>/tmp/cgg-stderr-$$.txt
-      CGG_EXIT=$?
-      CGG_STDERR=$(cat /tmp/cgg-stderr-$$.txt)
-      rm -f /tmp/cgg-stderr-$$.txt
+      python3 {plugin-root}/scripts/sdd-cgg.py <target-path> --filter "<filter-regex>" --timeout 30 --format json
       ```
 
-   4. **Handle exit codes** per `{plugin-root}/references/cgg-integration.md` § "Exit code handling":
-      - Exit 0: normalize the Mermaid output per § "Mermaid Output Normalization" (sort nodes, rewrite to `graph TD`, strip hash prefixes, apply 20-node cap, append legend footer).
-      - Exit 1 or other non-zero: surface `"Call graph generation failed: "` + stderr; proceed to Step 3 without a call graph.
-      - Exit 124 (timeout): surface the exact timeout message from § "Timeout Handling"; proceed to Step 3 without a call graph.
+   3. **Handle classified status** per `{plugin-root}/references/cgg-integration.md` § "Status / exit code handling" and § "Unsupported Language Handling":
+      - Emit any per-file notices in `warnings`.
+      - `"ok"`: replace `## Architecture Diagram` with `mermaid` wrapped per § "Embedding in markdown":
+        ```markdown
+        <!-- Call graph: <filter used>, generated <YYYY-MM-DD> -->
+        ```mermaid
+        graph TD
+            ...
+        ```
+        ```
+        The caption comment MUST record the exact filter regex used and today's date.
+      - Any other status (`"unavailable"`, `"timeout"`, `"error"`, `"all_skipped"`, `"empty"`): surface `error` (or `warnings` for `"all_skipped"`) and proceed to Step 3 with a hand-authored diagram instead.
 
-   5. **Handle unsupported-language warnings** per `{plugin-root}/references/cgg-integration.md` § "Unsupported Language Handling" — emit per-file skip notices; if all files were skipped, fall back to no call graph.
-
-   6. **Embed in the ADR**: On success, replace the `## Architecture Diagram` section with the normalized Mermaid block wrapped per `{plugin-root}/references/cgg-integration.md` § "Embedding in markdown":
-      ```markdown
-      <!-- Call graph: <filter used>, generated <YYYY-MM-DD> -->
-      ```mermaid
-      graph TD
-          ...
-      ```
-      ```
-      The caption comment MUST record the exact filter regex used and today's date.
-
-   In every degradation case (cgg missing, timeout, non-zero exit, all files skipped), the skill MUST complete and write the ADR without a call graph — hand-authoring the `## Architecture Diagram` section as above, since the section itself is not optional. Never surface a hard failure to the user when cgg is the only failing component.
+   In every degradation case (cgg missing, timeout, non-zero exit, all files skipped, empty match), the skill MUST complete and write the ADR without a call graph — hand-authoring the `## Architecture Diagram` section as above, since the section itself is not optional. Never surface a hard failure to the user when cgg is the only failing component.
 
 3. **Write the ADR** with `write_file` to `{adr-dir}/ADR-XXXX-short-title.md` using the template for the tier chosen in Step 1b. Include the user-confirmed frontmatter edges from Step 1a in the YAML frontmatter (per the canonical edge schema in `{plugin-root}/references/shared-patterns.md` § "Graph Edge Resolution"). A lightweight ADR carries `tier: quick` in its frontmatter so readers and `sdd-audit` know the omitted sections are deliberate.
 
@@ -209,7 +200,7 @@ Chosen option: "{option}", because {justification}.
 
 ```mermaid
 {Mermaid diagram illustrating the architecture, decision flow, or component relationships.
-Use flowchart, sequence, or C4 diagrams as appropriate.}
+Use Antigravity-supported types: flowchart TD / flowchart LR with subgraphs, sequenceDiagram, stateDiagram-v2, classDiagram, or erDiagram.}
 ```
 
 ## More Information
@@ -272,7 +263,7 @@ tier: quick
 - Keep the title short and descriptive
 - Focus on the "why" -- what problem does this solve and why this solution?
 - Reference existing ADRs if this supersedes or relates to them
-- Every full-tier ADR MUST include at least one Mermaid diagram in its Architecture Diagram section, matching the mandatory section in SPEC-0003 -- use flowchart, sequence, or C4 diagrams as appropriate. When the cgg call-graph opt-in (Step 2b) is declined or unavailable, write a small hand-authored diagram instead of leaving the section empty
+- Every full-tier ADR MUST include at least one Mermaid diagram in its Architecture Diagram section, matching the mandatory section in SPEC-0003 -- use Antigravity-supported types (`flowchart TD` / `flowchart LR` with subgraphs, `sequenceDiagram`, `stateDiagram-v2`, `classDiagram`, or `erDiagram`). When the cgg call-graph opt-in (Step 2b) is declined or unavailable, write a small hand-authored diagram instead of leaving the section empty
 - Lightweight ADRs (`tier: quick`) MUST NOT include an Architecture Diagram section -- SPEC-0003 REQ "Architecture Diagrams" exempts them, and an empty or placeholder section is worse than none
 - **v5.0.0+**: MUST run qmd-aware edge pre-search per Step 1a — surface candidate `supersedes`/`extends`/`related` edges to the user before drafting (`ask_question` or a plain-text numbered list). The user's confirmed edges land in the new ADR's frontmatter (Governing: ADR-0024, SPEC-0019 REQ "qmd-Smart Authoring Skills")
 - **v5.0.0+**: MUST trigger Tier 1 `{repo}-adrs` re-sync after writing the new file per Step 3a — best-effort, silent on success, one-line warning on failure (Governing: ADR-0026, SPEC-0019 REQ "Tier 1 Mutation-Aware Updates")
