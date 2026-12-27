@@ -378,15 +378,24 @@ fi
 
 # --- Antigravity-native cleanliness ----------------------------------------
 
-leaky_pattern='CLAUDE_PLUGIN_ROOT|AskUserQuestion|TeamCreate|TeamDelete|TaskCreate|TaskUpdate|TaskList|TaskGet|EnterWorktree|ToolSearch|/sdd:|\.claude/worktrees|\.claude/settings\.local\.json|harness-compat|claude-md-template|/autofix-pr'
-leaky_hits=$(grep -rnE "$leaky_pattern" skills/ 2>/dev/null | grep -vE '<!-- Governing:|# Governing:|Governing:.*REQ "|SPEC-[0-9]+ REQ "' || true)
-if [ -n "$leaky_hits" ]; then
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    fail "Claude Code leak: ${line:0:200}"
-  done <<<"$leaky_hits"
+leaky_pattern='CLAUDE_PLUGIN_ROOT|AskUserQuestion|TeamCreate|TeamDelete|TaskCreate|TaskUpdate|TaskList|TaskGet|EnterWorktree|ToolSearch|/sdd:|\.claude/worktrees|\.claude/settings\.local\.json|harness-compat|claude-md-template|/autofix-pr|mcp__plugin_|disable-model-invocation'
+leaky_hits=$(grep -rnE "$leaky_pattern" skills/ references/ 2>/dev/null | grep -vE '<!-- Governing:|# Governing:|Governing:.*REQ "|SPEC-[0-9]+ REQ "' || true)
+cgg_slash_hits=$(grep -rnE '(^|[^A-Za-z0-9_./:-])/cgg([^A-Za-z0-9_-]|$)' skills/ references/ 2>/dev/null || true)
+if [ -n "$leaky_hits" ] || [ -n "$cgg_slash_hits" ]; then
+  if [ -n "$leaky_hits" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      fail "Claude Code leak: ${line:0:200}"
+    done <<<"$leaky_hits"
+  fi
+  if [ -n "$cgg_slash_hits" ]; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      fail "Claude Code /cgg slash-command leak: ${line:0:200}"
+    done <<<"$cgg_slash_hits"
+  fi
 else
-  pass "no stray Claude Code symbols in skills/"
+  pass "no stray Claude Code symbols in skills/ or references/"
 fi
 
 eval_leaky_pattern='AskUserQuestion|ToolSearch|SendMessage|TaskCreate|TeamCreate|EnterWorktree|CLAUDE_PLUGIN_ROOT|\.claudeignore|\.claude/settings\.json|/autofix-pr|joestump/agy-sdd|/sdd:'

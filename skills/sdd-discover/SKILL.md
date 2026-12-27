@@ -108,15 +108,15 @@ Explore an existing codebase to discover implicit architectural decisions and sp
 
    This step only runs when the user's request contains `--with-graphs`. Without the flag, skip directly to Step 8 — existing behavior is fully preserved.
 
-   For each proposed ADR from Step 7, enrich it with a call graph via `sdd-search`:
+   For each proposed ADR from Step 7, invoke `scripts/sdd-cgg.py` directly (avoiding `sdd-search`'s 3 redundant `qmd` queries per ADR):
 
-   1. **Extract query keywords**: From the ADR suggestion's decision title and evidence (technology names, subsystem names, pattern names), derive 2–4 key search terms. For example, a "Chose JWT for authentication" suggestion yields keywords `"JWT authentication"`.
+   1. **Derive filter regex**: From the ADR suggestion's decision title and evidence (technology, subsystem, pattern names), derive a regex alternation (`jwt|auth|middleware`) using **From requirement keywords** in `{plugin-root}/references/cgg-integration.md` § "Filter Derivation Strategy".
 
-   2. **Determine scope**: If discovery is scoped to a specific directory (from Step 1) or `--module <name>` was passed, derive the `--module` argument for `sdd-search` accordingly so `qmd` and `cgg` target only that subtree per `{plugin-root}/references/cgg-integration.md` § "Workspace-Mode Scoping".
+   2. **Determine scope**: If discovery is scoped to a directory (Step 1) or `--module <name>` was passed, set `<target-path>` to that directory per `{plugin-root}/references/cgg-integration.md` § "Workspace-Mode Scoping"; otherwise use the repo root.
 
-   3. **Invoke `sdd-search`**: Execute `sdd-search "<keywords>" --output json` (by reading and following `{plugin-root}/skills/sdd-search/SKILL.md`, with `--module <name>` appended when scoped). Parse the JSON response's `call_graphs[]` array.
+   3. **Invoke `scripts/sdd-cgg.py`**: Run `python3 {plugin-root}/scripts/sdd-cgg.py <target-path> --filter "<filter-regex>" --timeout 30 --format json` via `run_command` and parse the JSON response.
 
-   4. **Embed if available**: If `call_graphs[0].mermaid` is non-null, embed the normalized Mermaid diagram in the ADR suggestion's `## Architecture Diagram` section in the discovery report, using the embedding format from `{plugin-root}/references/cgg-integration.md` § "Embedding in markdown":
+   4. **Embed if available**: If `status == "ok"` and `mermaid` is non-null, embed the normalized Mermaid diagram in the ADR suggestion's `## Architecture Diagram` section in the discovery report, using the embedding format from `{plugin-root}/references/cgg-integration.md` § "Embedding in markdown":
 
       ````markdown
       <!-- Call graph: <filter used>, generated <YYYY-MM-DD> -->
@@ -127,13 +127,13 @@ Explore an existing codebase to discover implicit architectural decisions and sp
       ```
       ````
 
-   5. **Graceful degradation**: If `sdd-search` is unavailable, errors, or returns `call_graphs[0].mermaid: null` (`cgg` degraded), record the failure and continue. After enriching all ADRs, if any call graphs could not be generated, add a single notice line at the top of the discovery report:
+   5. **Graceful degradation**: If `sdd-cgg.py` returns any non-`"ok"` `status` (`"unavailable"`, `"timeout"`, `"error"`, `"all_skipped"`, `"empty"`), record the failure (emitting any `warnings`) and continue. After enriching all ADRs, if any call graphs could not be generated, add a single notice line at the top of the discovery report:
 
       ```
       Call graph enrichment unavailable for {N} of {total} suggested ADRs — cgg may not be installed or the codebase is too large. Install cgg with: cargo install cgg
       ```
 
-      Never fail discovery because of `cgg` or `sdd-search` unavailability.
+      Never fail discovery because of `cgg` unavailability or errors.
 
 8. **Produce the discovery report** using the output format below.
 

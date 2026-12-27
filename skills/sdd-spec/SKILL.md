@@ -79,19 +79,19 @@ When creating a new spec from scratch, both files are created together — align
 
    **When user answers yes**:
 
-   1. **Availability check**: Run `which cgg >/dev/null 2>&1` via `run_command` per `{plugin-root}/references/cgg-integration.md` § "Availability Check". If cgg is not found, surface the one-line unavailability notice from that section and skip to Step 5 — write `spec.md` without an `## Implementation` section.
-
-   2. **Extract requirement keywords**: For each `### Requirement:` section heading in the drafted `spec.md`, extract the requirement name (text after `### Requirement:`). Apply the **From requirement keywords** filter derivation from `{plugin-root}/references/cgg-integration.md` § "Filter Derivation Strategy":
+   1. **Extract requirement keywords**: For each `### Requirement:` section heading in the drafted `spec.md`, extract the requirement name (text after `### Requirement:`). Apply the **From requirement keywords** filter derivation from `{plugin-root}/references/cgg-integration.md` § "Filter Derivation Strategy":
       - Lowercase and split on spaces/punctuation
       - Strip common stop words
       - Compose a regex alternation from remaining terms (e.g., `payment|processing|token|validation`)
 
-   3. **Find implementing code files via qmd**: Search the `{repo}-code` collection (or `{repo}-{module}-code` in workspace mode) using the requirement keywords as query terms. This surfaces the file paths most likely to implement each requirement.
+   2. **Find implementing code files via qmd**: Search the `{repo}-code` collection (or `{repo}-{module}-code` in workspace mode) using the requirement keywords as query terms. This surfaces the file paths most likely to implement each requirement.
 
-   4. **Invoke cgg** via `run_command`: Use the invocation pattern from `{plugin-root}/references/cgg-integration.md` § "cgg Invocation Pattern":
+   3. **Invoke `scripts/sdd-cgg.py`** via `run_command` per `{plugin-root}/references/cgg-integration.md` § "cgg Invocation Pattern":
+      ```bash
+      python3 {plugin-root}/scripts/sdd-cgg.py <target-path> --filter "<filter-regex>" --timeout 30 --format json
+      ```
       - Derive `--filter` by combining qmd file-path stems with requirement keyword terms per § "Filter Derivation Strategy" → "From qmd code matches"
-      - Apply the 20-node cap and Mermaid normalization per § "Node cap" and § "Mermaid Output Normalization"
-      - Handle all exit codes and degradation cases per § "Exit code handling" and § "Graceful Degradation"
+      - `sdd-cgg.py` handles availability checks, subprocess timeout (30s, cross-platform), unsupported-language `warnings`, 20-node cap, and deterministic Mermaid normalization automatically; on any non-`"ok"` `status`, emit `error`/`warnings` and write `spec.md` without an `## Implementation` section
       - In workspace mode, scope `<target-path>` to the module directory per § "Workspace-Mode Scoping"
 
    5. **Build the `## Implementation` section**: Append to the in-memory `spec.md` draft (not yet on disk):
@@ -451,7 +451,7 @@ date: {YYYY-MM-DD}
 {High-level architecture description. MUST include at least one Mermaid diagram.}
 
 ```mermaid
-{Mermaid diagram: C4 context/container for system-level, sequence for flows, ERD for data models.}
+{Mermaid diagram: flowchart TD / flowchart LR with subgraphs for system architecture, sequenceDiagram for flows, stateDiagram-v2, classDiagram, or erDiagram for data models.}
 ```
 
 ## Risks / Trade-offs
@@ -492,7 +492,7 @@ date: {YYYY-MM-DD}
   - Every relative markdown link in both files resolves to an existing file
   - `design.md` retains its `## Open Questions` section (an explicit "None currently" is acceptable; silently dropping the section loses the designated home for unresolved questions)
 - If converting from an ADR, reference the ADR number in the spec's Overview section
-- `design.md` MUST include at least one Mermaid architecture diagram. Prefer C4 context/container diagrams for system-level, sequence diagrams for flows, and ERDs for data models.
+- `design.md` MUST include at least one Antigravity-supported Mermaid architecture diagram (`flowchart TD` / `flowchart LR` with subgraphs for system architecture, `sequenceDiagram` for flows, `stateDiagram-v2`, `classDiagram`, or `erDiagram` for data models).
 - When implementing code governed by this spec, agents MUST leave governing comments per `{plugin-root}/references/shared-patterns.md` § "Governing Comment Format": `// Governing: ADR-XXXX (desc), SPEC-XXXX REQ "Requirement Name"`
 - For web-facing specs: MUST inject the Security Requirements section covering authentication, rate limiting, security headers, body size limits, CSRF protection, and redirect validation (Governing: ADR-0018, SPEC-0016 REQ "Mandatory Security Section in Web Specs")
 - For web-facing specs: MUST apply auth-by-default — every endpoint defaults to "Auth: Required"; public endpoints need "Auth: Public" with explicit justification (Governing: ADR-0018, SPEC-0016 REQ "Auth-by-Default")
