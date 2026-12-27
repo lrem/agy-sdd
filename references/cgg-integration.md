@@ -72,7 +72,7 @@ python3 {plugin-root}/scripts/sdd-cgg.py <target-path> --unfiltered --timeout 30
 - `<target-path>`: the directory or file to analyze (repo root by default; module directory in workspace mode — see § Workspace-Mode Scoping)
 - `--filter "<filter-regex>"`: derived per § Filter Derivation Strategy; omit and pass `--unfiltered` when requested
 - `--timeout 30`: wall-clock cap in seconds (default 30)
-- `--format json` (default): returns `{status, filter, unfiltered, target, timeout_seconds, exit_code, node_count, omitted_nodes, skipped_files, warnings, mermaid, error}` with exit code `0` for all classified `cgg` outcomes (`2` on invalid CLI args). Use `--format mermaid` only when raw stdout Mermaid is desired (`0` on ok, `124` on timeout, `1` on other degradation).
+- `--format json` (default): controls `sdd-cgg.py`'s output format (internally it passes `-t mermaid` to `cgg`, since `cgg` has no `--format` flag). Returns `{status, filter, unfiltered, target, timeout_seconds, exit_code, node_count, omitted_nodes, skipped_files, warnings, mermaid, error}` with exit code `0` for all classified `cgg` outcomes (`2` on invalid CLI args). Use `--format mermaid` only when raw stdout Mermaid is desired (`0` on ok, `124` on timeout, `1` on other degradation).
 
 ### Status / exit code handling
 
@@ -115,6 +115,8 @@ Call graph generation skipped for path/to/file.prisma (language not supported by
 One line per skipped file. Do NOT aggregate or suppress individual file notices — operators need to know which files were excluded.
 
 If ALL target files were skipped (cgg exits 0 but produces no Mermaid nodes), treat the result the same as a cgg error and fall back to qmd-only results.
+
+> **Note:** `sdd-cgg.py` retains the `warning: unsupported language for <path>` stderr parser for SPEC-0034 compatibility. Current `cgg` releases record skipped files in audit output rather than printing that stderr warning, and emit `Empty["no callables"]` when nothing matches — which `sdd-cgg.py` classifies as `status: "empty"`.
 
 ## Graceful Degradation
 

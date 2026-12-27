@@ -48,7 +48,7 @@ When drafting without `--quick` surfaces only one viable option, the skill MUST 
 
 ### Requirement: Architecture Diagrams
 
-Every full-tier ADR MUST include an Architecture Diagram section containing at least one Mermaid diagram. The diagram SHOULD use C4 context/container diagrams for system-level decisions, sequence diagrams for flows, and ERDs for data models. Lightweight ADRs (`tier: quick`) MUST NOT include an Architecture Diagram section — it is omitted, not left empty.
+Every full-tier ADR MUST include an Architecture Diagram section containing at least one Mermaid diagram. The diagram SHOULD use Antigravity-supported Mermaid types (`flowchart TD` / `flowchart LR` with subgraphs for system-level architecture, `sequenceDiagram` for flows, `stateDiagram-v2`, `classDiagram`, and `erDiagram` for data models). Lightweight ADRs (`tier: quick`) MUST NOT include an Architecture Diagram section — it is omitted, not left empty.
 
 #### Scenario: Mermaid diagram inclusion
 

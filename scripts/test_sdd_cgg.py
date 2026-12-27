@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -32,7 +33,19 @@ sdd_cgg = _load_module()
 
 def _make_fake_cgg(directory: Path, body: str) -> Path:
     path = directory / "fake-cgg"
-    content = f"#!{sys.executable}\n" + textwrap.dedent(body)
+    preamble = """\
+import argparse as _ap
+import sys as _sys
+_parser = _ap.ArgumentParser(prog="cgg")
+_parser.add_argument("target")
+_parser.add_argument("-t", "--type", dest="output_type", required=True)
+_parser.add_argument("--filter", dest="filter_regex", default=None)
+_ns = _parser.parse_args()
+if _ns.output_type != "mermaid":
+    print(f"error: unexpected output type {_ns.output_type!r}", file=_sys.stderr)
+    raise SystemExit(2)
+"""
+    content = f"#!{sys.executable}\n" + preamble + textwrap.dedent(body)
     path.write_text(content, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return path
@@ -251,6 +264,57 @@ class TestSddCgg(unittest.TestCase):
         )
         self.assertNotIn("/cgg", mermaid)
         self.assertTrue(mermaid.endswith(sdd_cgg.LEGEND_FOOTER))
+
+    def test_empty_placeholder_node_reported_as_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = _make_fake_cgg(
+                Path(tmp),
+                """
+                print('graph TD')
+                print('    Empty["no callables"]')
+                """,
+            )
+            proc = _run_cli(tmp, "--cgg-bin", str(fake), "--filter", "nomatch", "--format", "json")
+            self.assertEqual(proc.returncode, 0)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["status"], "empty")
+            self.assertIsNone(data["mermaid"])
+            self.assertEqual(data["node_count"], 0)
+            self.assertIn("No call graph nodes matched the filter", data["error"])
+
+    def test_fake_cgg_rejects_format_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = _make_fake_cgg(Path(tmp), 'print("graph TD")')
+            proc = subprocess.run(
+                [str(fake), tmp, "-t", "mermaid", "--format", "mermaid"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("unrecognized arguments: --format", proc.stderr)
+
+    @unittest.skipUnless(shutil.which("cgg"), "cgg not installed")
+    def test_real_cgg_smoke(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = Path(tmp) / "sample.py"
+            sample.write_text(
+                "def helper():\n    return 1\n\ndef main():\n    return helper()\n",
+                encoding="utf-8",
+            )
+            proc_hit = _run_cli(tmp, "--filter", "main", "--format", "json")
+            self.assertEqual(proc_hit.returncode, 0)
+            hit = json.loads(proc_hit.stdout)
+            self.assertEqual(hit["status"], "ok")
+            self.assertTrue(hit["mermaid"])
+
+            proc_miss = _run_cli(
+                tmp, "--filter", "__definitely_no_such_symbol_xyz__", "--format", "json"
+            )
+            self.assertEqual(proc_miss.returncode, 0)
+            miss = json.loads(proc_miss.stdout)
+            self.assertEqual(miss["status"], "empty")
+            self.assertIsNone(miss["mermaid"])
 
     def test_invalid_timeout_returns_2(self) -> None:
         proc = _run_cli(".", "--timeout", "0")

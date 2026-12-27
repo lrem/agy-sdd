@@ -160,6 +160,12 @@ def normalize_mermaid(raw: str, max_nodes: int = 20) -> tuple[str | None, int, i
         norm_id = id_map[nid]
         nodes[norm_id] = raw_nodes[nid]
 
+    # Treat cgg's empty-result placeholder node (`Empty["no callables"]`) as empty.
+    if len(nodes) == 1:
+        only_id, only_shape = next(iter(nodes.items()))
+        if only_id.lower() == "empty" and "no callables" in only_shape.lower():
+            return None, 0, 0
+
     # Remap edges using declared IDs only so undeclared hash-prefixed endpoints drop as dangling.
     valid_edges: set[tuple[str, str, str]] = set()
     for src, arrow, dst in raw_edges:
@@ -228,7 +234,7 @@ def run_cgg(
         base["error"] = UNAVAILABLE_MSG
         return base
 
-    cmd = [resolved, str(target_path), "--format", "mermaid"]
+    cmd = [resolved, str(target_path), "-t", "mermaid"]
     if effective_filter is not None:
         cmd.extend(["--filter", effective_filter])
 
