@@ -27,7 +27,7 @@ help: ## Show this help
 check: test lint scan ## Run tests, linters, and the secret scan
 
 .PHONY: test
-test: test-unit test-graph test-scripts build ## Run build-script, graph-helper, and helper-script unit tests, then build the docs site
+test: test-unit test-graph test-scripts test-check build ## Run build-script, graph-helper, helper-script, and static-check unit tests, then build the docs site
 
 .PHONY: lint
 lint: lint-structure lint-graph lint-types ## Validate plugin structure, artifact graph, and docs-site types
@@ -62,6 +62,10 @@ test-graph: ## Run the sdd-graph helper unit tests
 .PHONY: test-scripts
 test-scripts: ## Run unit tests for bundled stdlib helper scripts
 	python3 -m unittest discover -s scripts -p 'test_*.py'
+
+.PHONY: test-check
+test-check: ## Run unit tests for sdd-check static_checks.py helper
+	python3 -m unittest discover -s skills/sdd-check/scripts -p 'test_*.py'
 
 # --- Lint components -------------------------------------------------------
 
