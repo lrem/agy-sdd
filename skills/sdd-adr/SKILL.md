@@ -11,7 +11,7 @@ You are creating a new ADR using the MADR (Markdown Architectural Decision Recor
 
 ## Process
 
-0. **Grill-first interrogation**: Before drafting, stress-test the request per `{plugin-root}/references/shared-patterns.md` § "Grill-First Interrogation Pattern" — work the question frontier in rounds, recommend answers, reserve decisions for the user, and converge before writing. Emit a clarification log section if grilling occurred.
+0. **Grill-first interrogation**: Before drafting, stress-test the request per `{plugin-root}/references/shared-patterns.md` § "Grill-First Interrogation Pattern" — map the design tree, look up facts in the repo first, and work the question frontier in rounds via `ask_question` (`questions[]`, putting `(Recommended)` on the first option; built-in `"Other"` handles custom answers). Fall back to numbered `❓ Q1 / ➡️` prose only for purely open-ended questions or non-interactive/eval harnesses. Under Orchestrator Plan Mode, complete all grill rounds before `exit_plan_mode` (mention `/grill-me` when an extended stress-test is helpful). Converge before drafting and record Q&A rounds in a clarification log inside the ADR.
 
 <!-- Governing: ADR-0016 (Workspace Mode), SPEC-0014 REQ "Artifact Path Resolution" -->
 
@@ -54,14 +54,13 @@ You are creating a new ADR using the MADR (Markdown Architectural Decision Recor
 
    **Default (no `--review`)**: Single-agent mode. Research the codebase (read relevant files with `read_file`, search with `run_command` using `rg`/`find`, understand the current architecture), draft the ADR directly, self-review against the architect's checklist in the Rules section, then write the file.
 
-   **With `--review`**: Subagent review mode (do NOT invoke `swarm` unless the user explicitly requested `/swarm`).
-   - Tell the user: "Starting a drafter subagent and architect reviewer subagent to write and review the ADR. This takes a minute or two."
-   - Use `invoke_subagent` to coordinate drafting and review:
-     - Spawn a **drafter** subagent (`Workspace: "inherit"`) to research the codebase and return a full draft of the ADR based on the user's description.
-     - Spawn an **architect** reviewer subagent (`Workspace: "inherit"`) to review the drafter's output via `send_message` for completeness, accuracy, and adherence to MADR format (or hand the draft to the architect via `invoke_subagent` after the drafter returns).
-     - The architect MUST review and approve the ADR before it is finalized and written to disk.
-     - Update live progress via `update_focus` / `update_steps` while subagents run.
-     - If subagent invocation fails or is unavailable, fall back to single-agent mode: draft the ADR directly, then self-review against the architect's checklist in the Rules section before writing.
+   **With `--review`**: Single-reviewer mode (do NOT invoke `swarm` unless the user explicitly requested `/swarm`).
+   - Tell the user: "Drafting the ADR directly from our grill session and launching a lean architect reviewer subagent to review it. This takes a minute or two."
+   - **Parent drafts directly** (preserving all Step 0 grill Q&A and confirmed Step 1a `qmd` edges — do **not** spawn a separate drafter subagent that would drop grill context). Research the codebase as needed and keep the full ADR draft in memory.
+   - Register **1** lean read-only reviewer via `define_subagent` (`Name: "sdd-adr-reviewer"`, `EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`) and launch it with `invoke_subagent(..., TypeName: "sdd-adr-reviewer", Workspace: "inherit", Model: "inherit")`. If `define_subagent` reports `"sdd-adr-reviewer"` already exists in this session, reuse it directly instead of failing or dropping to self-review.
+   - Pass the complete draft to the architect reviewer (in the prompt or via `send_message`) to check completeness, tier fit, balanced pros/cons, rationale, and MADR format. Run up to **2 revision rounds** via `send_message`; finalize and write to disk only after `"APPROVED"` (or after round 2 with noted concerns).
+   - Update live progress via `update_focus` / `update_steps` while reviewing.
+   - If subagent invocation fails or is unavailable, fall back to single-agent mode: self-review against the architect's checklist in the Rules section before writing.
 
 2b. **Optional call graph embedding** (opt-in, SPEC-0034; full tier only):
 
@@ -137,7 +136,7 @@ You are creating a new ADR using the MADR (Markdown Architectural Decision Recor
 
 ### Subagent Handoff Protocol (only for `--review` mode)
 
-Follow the standard handoff protocol from `{plugin-root}/references/shared-patterns.md` § "Team Handoff Protocol", using `invoke_subagent` and `send_message`. The drafter writes the ADR; the architect reviews against the Rules checklist below.
+Follow the parent-as-drafter handoff protocol from `{plugin-root}/references/shared-patterns.md` § "Team Handoff Protocol", using `define_subagent` + `invoke_subagent` (`TypeName: "sdd-adr-reviewer"`, `Workspace: "inherit"`, `Model: "inherit"`) and `send_message`. The parent retains Step 0 grill context and drafts the ADR; the single lean architect reviewer checks it against the Rules checklist below for up to 2 revision rounds.
 
 ## MADR Template
 

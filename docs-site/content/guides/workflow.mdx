@@ -94,9 +94,9 @@ After creating the ADR, the agent suggests formalizing the decision into
 a specification with `sdd-spec`.
 
 :::tip Use `--review` for important decisions
-For consequential decisions, add the `--review` flag to spawn a two-agent
-team: a drafter writes the ADR and an architect reviews it, with up to
-2 revision rounds.
+For consequential decisions, add the `--review` flag so the parent
+agent drafts directly (preserving your grill Q&A) and spawns one
+clean-context architect reviewer subagent, with up to 2 revision rounds.
 
 ```
 sdd-adr Add authentication using JWT tokens --review
@@ -267,8 +267,9 @@ system to a project.
 sdd-adr Add WebSocket-based real-time notifications --review
 ```
 
-The drafter and architect produce an ADR exploring WebSockets vs SSE vs
-polling. The team accepts WebSockets for bidirectional communication needs.
+The parent drafts the ADR from your grill Q&A and the architect reviewer
+verifies the comparison of WebSockets vs SSE vs polling. WebSockets are
+accepted for bidirectional communication needs.
 
 ### 2. Write the specifications
 

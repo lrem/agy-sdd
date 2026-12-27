@@ -13,7 +13,7 @@ Explore an existing codebase to discover implicit architectural decisions and sp
 
 <!-- Governing: ADR-0016 (Workspace Mode), SPEC-0014 REQ "Artifact Path Resolution" -->
 
-0. **Resolve artifact paths**: Follow the **Artifact Path Resolution** pattern from `{plugin-root}/references/shared-patterns.md` § "Artifact Path Resolution" to determine the ADR and spec directories. If the user's request contains `--module <name>`, resolve paths relative to that module; otherwise, in a workspace, aggregate across all modules. The resolved ADR directory is `{adr-dir}` and spec directory is `{spec-dir}`.
+0. **Resolve artifact paths**: Follow the **Artifact Path Resolution** pattern from `{plugin-root}/references/shared-patterns.md` § "Artifact Path Resolution" to determine the ADR, spec, and optional PRD directories. If the user's request contains `--module <name>`, resolve paths relative to that module; otherwise, in a workspace, aggregate across all modules. The resolved directories are `{adr-dir}`, `{spec-dir}`, and `{prd-dir}` (default `docs/prds/`, per ADR-0036).
 
 1. **Parse the scope**: Extract the optional scope from the user's request.
    - A directory path: `src/auth/` -- limit analysis to that subtree
@@ -29,13 +29,14 @@ Explore an existing codebase to discover implicit architectural decisions and sp
 
    On entry, check the `qmd` index's last-modified timestamp for this repo's collections (use the exact-prefix match algorithm from `{plugin-root}/references/qmd-helpers.md` § "This-Repo Collection Identification"). If no collections exist for this repo, stop and tell the user to run `sdd-index` first. If older than the configured staleness threshold (default 120m, set in the project memory file `AGENTS.md`, `GEMINI.md`, or `CLAUDE.md` under `### SDD Configuration` → `#### Index Freshness` → `**Staleness Threshold**`), trigger a silent `qmd update` via `run_command` first and emit a one-line note in the report header: `Index was {age} stale — refreshed before running.` On fresh, proceed silently.
 
-3. **Load existing design artifacts**:
-   - Find `{adr-dir}/ADR-*.md` via `run_command` (`find`) and read each file's title, context, and decision outcome with `read_file`
-   - Find `{spec-dir}/*/spec.md` via `run_command` (`find`) and read each file's title and overview with `read_file`. Validate spec pairing per `{plugin-root}/references/shared-patterns.md` § "Spec Pairing Validation".
-   - Build an exclusion list of already-documented decisions and subsystems
-   - If neither directory exists, note that no existing artifacts were found (this is expected for first-time discovery)
+3. **Index existing design artifacts (lightweight)**:
+   - Because Step 5a runs `qmd`-based semantic duplicate suppression over `{repo}-adrs` (and `{repo}-specs` when indexed), **avoid full-corpus reads** here.
+   - List `{adr-dir}/ADR-*.md` via `run_command` (`find`) and read only each file's YAML frontmatter + H1 title / short summary (e.g., first ~20 lines with `read_file`) to build the initial exclusion list. Deep-read an ADR's full body only if Step 5/5a flags a partial overlap.
+   - List `{spec-dir}/*/spec.md` via `run_command` (`find`), validate spec pairing per `{plugin-root}/references/shared-patterns.md` § "Spec Pairing Validation", and read only each file's frontmatter + H1 title / brief overview.
+   - If `{prd-dir}` exists (optional per ADR-0036), also list `{prd-dir}/PRD-*.md` and read only each file's frontmatter + H1 title so already-captured product intent is excluded from suggestions. If `{prd-dir}` does not exist, skip silently.
+   - If no artifact directories exist, note that no existing artifacts were found (expected for first-time discovery).
 
-4. **Analyze the codebase** across four categories. Use `invoke_subagent` (`Workspace: "inherit"`, read-only) to spawn four parallel research subagents — one for each category; each subagent should return only a concise list of findings with evidence (not raw file contents). Track progress with `update_focus` and release completed subagents with `manage_subagents`. If subagent spawning is unavailable or fails, run the four category analyses sequentially inline — same checklists, same findings format — and keep only each category's findings list in context (not the raw file reads) before starting the next category.
+4. **Analyze the codebase** across four categories. Use `invoke_subagent` with built-in **`TypeName: "research"`**, **`Model: "flash"`**, and **`Workspace: "inherit"`** to spawn four parallel research subagents — one per category. Built-in `research` is Antigravity's read-only research subagent (suitable for codebase exploration; not for tracker CLI workflows like `gh`/`glab`/`tea`). Each subagent should return only a concise list of findings with evidence (not raw file contents). Track progress with `update_focus` and release completed subagents with `manage_subagents`. If subagent spawning is unavailable or fails, run the four category analyses sequentially inline — same checklists, same findings format — and keep only each category's findings list in context (not the raw file reads) before starting the next category.
 
    **Subagent 1 -- Dependency & Framework Analysis**:
    - Scan for project manifests (e.g., `package.json`, `requirements.txt`, `pyproject.toml`, `Cargo.toml`, `Gemfile`, `pom.xml`, `build.gradle`, `composer.json`, and other ecosystem-specific files).
@@ -70,20 +71,20 @@ Explore an existing codebase to discover implicit architectural decisions and sp
 5. **Merge and deduplicate findings**:
    - Combine results from all four subagents
    - Group related findings (e.g., "chose Express" and "REST API pattern" both relate to the API layer)
-   - Remove findings that overlap with existing ADRs or specs from step 3
+   - Remove findings that overlap with existing ADRs, specs, or (when `{prd-dir}` exists) PRDs from step 3
    - For partial overlaps, note what the existing artifact covers and what remains undocumented
 
 5a. **qmd-aware duplicate suppression** (v5.0.0+):
 
    <!-- Governing: ADR-0024 (qmd as hard dependency), SPEC-0019 REQ "qmd-Smart Drift Skills" -->
 
-   Step 5 already removes findings that overlap with existing ADRs/specs from step 3 (which read the corpus directly). v5.0.0 adds a second-pass `qmd`-based check to catch near-duplicates that the prose-level overlap check missed. Prefer connected Antigravity `qmd` MCP tools if loaded; otherwise invoke `qmd query --json` via `run_command`. For each remaining suggestion:
+   Step 5 already removes findings that overlap with the lightweight ADR/spec/PRD exclusion index from step 3. v5.0.0 adds a second-pass `qmd`-based check to catch near-duplicates that the header-level overlap check missed. Prefer connected Antigravity `qmd` MCP tools if loaded; otherwise invoke `qmd query --json` via `run_command`. For each remaining suggestion:
 
    1. Construct a `qmd` query per `{plugin-root}/references/qmd-helpers.md` § "Hybrid Retrieval" using the suggestion text:
       - `lex`: the candidate suggestion's title + key technologies/concepts
       - `vec`: the candidate suggestion's one-sentence rationale
       - `intent: "sdd-discover — rule out near-duplicates of existing decisions"`
-      - `collections: ["{repo}-adrs"]` (or per-module variant in workspace mode)
+      - `collections: ["{repo}-adrs"]` (plus `"{repo}-specs"` when indexed, matching Step 3; or per-module variants in workspace mode)
       - `limit: 5`, `minScore: 0.3`
 
    2. If the top result has `score >= 0.7` (semantic near-match threshold; configurable via `--similarity-threshold` flag, defaults to 0.7), suppress the suggestion. The matched ADR likely already covers it — surfacing the suggestion would be noise.
@@ -214,10 +215,10 @@ This may indicate:
 ## Rules
 
 - This skill is READ-ONLY -- it MUST NOT create, modify, or delete any files
-- This skill is always single-agent at the top level, but MUST use `invoke_subagent` (`Workspace: "inherit"`) to spawn parallel research subagents for the four analysis categories when subagents are available; without subagents, MUST run the four analyses sequentially inline, discarding raw file reads between categories
+- This skill is always single-agent at the top level, but MUST use `invoke_subagent` (`TypeName: "research"`, `Model: "flash"`, `Workspace: "inherit"`) to spawn parallel read-only research subagents for the four analysis categories when subagents are available; without subagents, MUST run the four analyses sequentially inline, discarding raw file reads between categories
 - Every suggestion MUST cite specific evidence from the codebase -- file paths, dependency declarations, configuration entries, or code patterns
 - Suggestions MUST NOT be based on speculation or assumptions about code that was not read
-- MUST read existing ADRs and specs before producing suggestions to avoid duplicating already-documented decisions
+- MUST build an exclusion list from existing ADRs, specs, and (when `{prd-dir}` exists) PRDs before producing suggestions — using lightweight header/title reads when Step 5a `qmd` dedup runs, avoiding unnecessary full-corpus reads
 - MUST include a confidence level (High, Medium, Low) for every suggestion
 - MUST include a ready-to-use `sdd-adr` or `sdd-spec` command for every suggestion
 - The Command column MUST contain a complete, copy-paste-ready command with a descriptive argument
@@ -228,7 +229,7 @@ This may indicate:
 - Keep the report concise -- prefer fewer high-quality suggestions over many low-confidence ones
 - Use `##` for the top-level heading and `###` for sections within the report
 - **v5.0.0+**: MUST run Tier 3 staleness check on entry per Step 2a — `qmd update` if older than configured threshold (default 120m) (Governing: ADR-0026, SPEC-0019 REQ "Tier 3 Staleness Threshold for Consumer Skills")
-- **v5.0.0+**: MUST run `qmd`-aware duplicate suppression per Step 5a — for each candidate suggestion, `qmd`-search `{repo}-adrs` for near-matches; if score ≥ 0.7 (configurable via `--similarity-threshold`), suppress and log to "Skipped (already documented)" section. The pre-v5 prose-overlap-only check is now first-pass; `qmd` is the second-pass net (Governing: ADR-0024, SPEC-0019 REQ "qmd-Smart Drift Skills")
+- **v5.0.0+**: MUST run `qmd`-aware duplicate suppression per Step 5a — for each candidate suggestion, `qmd`-search `{repo}-adrs` (and `{repo}-specs` when indexed) for near-matches; if score ≥ 0.7 (configurable via `--similarity-threshold`), suppress and log to "Skipped (already documented)" section. The pre-v5 prose-overlap-only check is now first-pass; `qmd` is the second-pass net (Governing: ADR-0024, SPEC-0019 REQ "qmd-Smart Drift Skills")
 - **v5.0.0+**: On `qmd` unreachable / timeout, MUST surface the error and stop. NEVER fall back to "just use the prose-overlap check" (per ADR-0024 — fallback paths were eliminated in v5)
 - **v5.1.0+ (`--with-graphs`)**: When `--with-graphs` is set, MUST invoke `sdd-search "<keywords>" --output json` for each proposed ADR after Step 7 (Step 7b); MUST embed `call_graphs[0].mermaid` in the ADR's `## Architecture Diagram` when non-null; MUST degrade gracefully when `sdd-search` or `cgg` is unavailable — surface a one-line count notice and continue; MUST NOT fail discovery because of `cgg` unavailability (Governing: ADR-0033, SPEC-0034 REQ "cgg Skill Integration With /sdd:discover")
 - **v5.1.0+ (`--with-graphs`)**: Without `--with-graphs`, Step 7b MUST be skipped entirely — existing `sdd-discover` behavior is unchanged (Governing: SPEC-0034 REQ "Must Not Break Existing Workflows")

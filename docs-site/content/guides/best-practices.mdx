@@ -55,7 +55,7 @@ The `sdd-spec` skill enforces this pairing when you use it. But manual edits —
 
 ## Use `--review` for Consequential Artifacts
 
-The `--review` flag spawns a drafter/auditor and a separate reviewer agent that debate the artifact through up to two revision rounds. This catches vague requirements, missing alternatives, and logical gaps that a single pass misses.
+The `--review` flag adds a clean-context reviewer pass with up to two revision rounds: for `sdd-adr` and `sdd-spec`, the parent agent drafts directly (preserving grill Q&A) and spawns one architect reviewer; for `sdd-audit`, an auditor subagent analyzes and a reviewer subagent validates. This catches vague requirements, missing alternatives, and logical gaps that a single pass misses.
 
 **Use `--review` for:** Important ADRs that will govern large parts of the codebase, complex specs with many requirements or cross-cutting concerns, and sprint plans for large features.
 

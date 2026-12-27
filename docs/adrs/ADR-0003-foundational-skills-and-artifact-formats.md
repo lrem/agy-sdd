@@ -49,7 +49,7 @@ Chosen option: "MADR for ADRs and OpenSpec with paired spec.md + design.md for s
 * Good, because OpenSpec's paired spec.md + design.md separates "what" from "how", allowing requirements and design to evolve independently and be reviewed by different stakeholders
 * Good, because RFC 2119 keywords in spec.md enable unambiguous normative statements that downstream skills (`/sdd:check`, `/sdd:audit`) can verify against code
 * Good, because `/sdd:list` and `/sdd:status` provide lifecycle management without requiring users to manually edit YAML frontmatter or remember file paths
-* Good, because the `--review` flag on `/sdd:adr` and `/sdd:spec` reuses a consistent team pattern (drafter + architect, max 2 revision rounds) across both creation skills
+* Good, because the `--review` flag on `/sdd:adr` and `/sdd:spec` reuses a consistent pattern (parent drafts directly preserving Step 0 grill Q&A + 1 clean-context architect reviewer, max 2 revision rounds) across both creation skills
 * Bad, because MADR's structured template adds overhead for trivial decisions that could be captured in a sentence
 * Bad, because the paired spec.md + design.md requires authors to maintain two files per specification, increasing the surface area for drift between them
 * Neutral, because adopting established formats means accepting their conventions even where a custom format might be a slightly better fit for this plugin's specific workflow
@@ -187,14 +187,14 @@ flowchart TB
     status -->|"updates YAML\nfrontmatter"| spec_md
 
     subgraph "Review Mode (--review)"
-        drafter["Drafter Agent"]
-        architect["Architect Agent"]
-        drafter -->|"draft ready"| architect
-        architect -->|"APPROVED or\nrevisions (max 2)"| drafter
+        parent["Parent Agent (Drafter)"]
+        architect["Architect Reviewer"]
+        parent -->|"draft ready"| architect
+        architect -->|"APPROVED or\nrevisions (max 2)"| parent
     end
 
-    adr -.->|"--review spawns"| drafter
-    spec -.->|"--review spawns"| drafter
+    adr -.->|"--review uses"| parent
+    spec -.->|"--review uses"| parent
 
     subgraph "Status Lifecycles"
         adr_status["ADR: proposed → accepted\n→ deprecated / superseded"]

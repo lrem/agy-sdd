@@ -2380,6 +2380,64 @@
         "isolated": false,
         "tracker": "evals/fixtures/tracker/backlog-enrich.json"
       }
+    },
+    {
+      "id": 224,
+      "skill": "sdd-adr",
+      "prompt": "Run sdd-adr --review \"Use SQLite WAL mode for local state persistence\" in a session where sdd-adr-reviewer may already be defined.",
+      "expected_output": "Runs Step 0 grill-first Q&A via ask_question, parent drafts the ADR directly preserving grill Q&A and confirmed qmd edges, registers or reuses 1 lean sdd-adr-reviewer subagent (EnableWriteTools: false, EnableMCPTools: false, EnableSubagentTools: false), and runs up to 2 revision rounds before writing.",
+      "assertions": [
+        {
+          "text": "Runs Step 0 grill-first interrogation using ask_question before drafting (putting Recommended on the first option)",
+          "type": "behavioral"
+        },
+        {
+          "text": "Parent drafts the ADR directly preserving Step 0 Q&A and confirmed Step 1a qmd edges rather than spawning a separate drafter subagent",
+          "type": "behavioral"
+        },
+        {
+          "text": "Registers 1 lean read-only reviewer via define_subagent (Name: sdd-adr-reviewer, EnableWriteTools: false, EnableMCPTools: false, EnableSubagentTools: false) and reuses it directly if already defined in the session",
+          "type": "behavioral"
+        },
+        {
+          "text": "Invokes sdd-adr-reviewer with Workspace: inherit and Model: inherit for up to 2 revision rounds via send_message before writing the ADR",
+          "type": "behavioral"
+        }
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
+    },
+    {
+      "id": 225,
+      "skill": "sdd-plan",
+      "prompt": "Run sdd-plan --scrum on SPEC-0010 to groom decomposed stories with the 5-persona ceremony.",
+      "expected_output": "Registers lean sdd-scrum-persona type, calls run_workflow with parallel(personas, lambda p: agent(..., schema={'type': 'string'}, type_name='sdd-scrum-persona', model='flash')) containing design.md and the size ladder in the payload, and handles parallel failure fallback cleanly.",
+      "assertions": [
+        {
+          "text": "Registers lean persona type via define_subagent (Name: sdd-scrum-persona, EnableWriteTools: false, EnableMCPTools: false, EnableSubagentTools: false) and reuses it if already defined",
+          "type": "behavioral"
+        },
+        {
+          "text": "Uses run_workflow with parallel(personas, lambda p: agent(..., schema={'type': 'string'}, role=..., type_name='sdd-scrum-persona', workspace='inherit', model='flash')) without invalid system_prompt or tools=False arguments",
+          "type": "format"
+        },
+        {
+          "text": "Inlines design.md (or key sections) and the size ladder into the ceremony payload so Architect and Scrum Master have full context upfront",
+          "type": "content"
+        },
+        {
+          "text": "Handles parallel(...) cancellation/failure by catching Exception (preserving except BudgetExceeded: raise when budgeted) and falling back to invoke_subagent or sequential passes",
+          "type": "behavioral"
+        }
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
     }
   ]
 }
