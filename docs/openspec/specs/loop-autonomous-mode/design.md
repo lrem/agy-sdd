@@ -4,7 +4,7 @@
 
 ADR-0028 chose a skill-side `--loop` flag (Option 2) over status-quo manual wrapping, background-daemon mode, or pure runtime wrapping. This spec realizes that decision: the runtime `/loop` skill remains the re-invocation engine, and `/sdd:work` / `/sdd:review` enforce the autonomous-mode contract — stop conditions, concurrency, user-prompt gates, budget ceilings, and inter-iteration telemetry — on every tick.
 
-The *how* is three on-disk artifacts per skill (`{skill}.lock`, `{skill}.budget.json`, `{skill}.history.jsonl` under `.sdd/loop/`), one PID-based liveness check that is the sole authority on lock staleness, six conservative `AskUserQuestion` gates that fire on every relevant tick (no debouncing), four declared budgets (iterations, distinct PRs, wall-clock minutes, dollar estimate) inclusive across the run, and a resume contract that restores counters from the most recent history line while recomputing fresh stop-condition and gate evaluations. The *why* is that Option 2 is the only option that preserves both ADR-0010's bounded-iteration invariant and the user-in-the-loop preference without redesigning `/loop` itself.
+The *how* is three on-disk artifacts per skill (`{skill}.lock`, `{skill}.budget.json`, `{skill}.history.jsonl` under `.sdd/loop/`), one heartbeat/lease timestamp check that is the sole authority on lock staleness (with owner-checked release), six conservative `ask_question` gates that fire on every relevant tick (no debouncing), four declared budgets (iterations, distinct PRs, wall-clock minutes, dollar estimate when counts and rates are available) inclusive across the run, and a resume contract that restores counters from the most recent history line while recomputing fresh stop-condition and gate evaluations. The *why* is that Option 2 is the only option that preserves both ADR-0010's bounded-iteration invariant and the user-in-the-loop preference without redesigning the runtime scheduler.
 
 This is not a web surface. ADR-0018 security-by-default does not apply. All artifacts live under `.sdd/loop/` (covered by SPEC-0019's `.sdd/` gitignore entry).
 
@@ -20,18 +20,18 @@ flowchart TD
   RuntimeLoop --> Tick{New tick fires}
   Tick --> LockCheck{Lockfile present?}
   LockCheck -->|no| AcquireLock[Acquire .sdd/loop/work.lock]
-  LockCheck -->|yes| PidCheck{kill -0 pid<br/>succeeds?}
-  PidCheck -->|yes, --lock=skip| SkipNote[One-line skip note:<br/>'previous iter alive'] --> RuntimeLoop
-  PidCheck -->|no| ReapLock[Reap stale lock<br/>'pid dead'] --> AcquireLock
+  LockCheck -->|yes| LeaseCheck{"now_utc <= lease_expires_at?"}
+  LeaseCheck -->|yes, --lock=skip| SkipNote["One-line skip note:<br/>'previous iter active'"] --> RuntimeLoop
+  LeaseCheck -->|no| ReapLock["Reap expired lease<br/>'lease expired'"] --> AcquireLock
 
   AcquireLock --> ReadBudget[Read budget.json]
-  ReadBudget --> StopEval{Stop conditions<br/>1-7, 10-12 met?}
-  StopEval -->|yes| FinalReport[Emit final report] --> ReleaseLock[Release lock] --> Done([Loop ends])
+  ReadBudget --> StopEval{"Stop conditions<br/>1-7, 10-12 met?"}
+  StopEval -->|yes| FinalReport[Emit final report] --> ReleaseLock["Owner-checked release_lock"] --> Done([Loop ends])
   StopEval -->|no| GateBlock[See gate-flow diagram below]
 
-  GateBlock --> RunBody[Run skill body:<br/>discover, dispatch workers,<br/>open PRs]
-  RunBody --> Telemetry[Append history.jsonl<br/>incl. gates fired<br/>+ emit status block]
-  Telemetry --> UpdateBudget[Increment budget.json<br/>tokens, dollars, agents,<br/>PRs, comments, merges] --> ReleaseLock2[Release lock] --> RuntimeLoop
+  GateBlock --> RunBody["Run skill body:<br/>renew lease before/after<br/>blocking steps, open PRs"]
+  RunBody --> Telemetry["Append history.jsonl<br/>incl. gates fired<br/>+ emit status block"]
+  Telemetry --> UpdateBudget["Update budget.json<br/>tokens/dollars or null,<br/>agents, PRs, comments, merges"] --> ReleaseLock2["Owner-checked release_lock"] --> RuntimeLoop
 
   classDef gate fill:#fce8b2,stroke:#b58900
   classDef stop fill:#fbb,stroke:#900
@@ -96,46 +96,48 @@ flowchart TD
 
 ```json
 {
-  "pid": 12345,
+  "owner_id": "conv-3b4102e2-iter-3",
   "iteration": 3,
-  "started_at": "2026-05-09T14:50:00Z",
+  "started_at": "2026-12-26T14:50:00Z",
+  "heartbeat_at": "2026-12-26T14:55:00Z",
+  "lease_expires_at": "2026-12-26T15:25:00Z",
   "skill": "work"
 }
 ```
 
-Atomic write: the skill writes to `.sdd/loop/{skill}.lock.tmp` and renames over the target. POSIX rename guarantees atomicity on the same filesystem.
+Atomic write: the skill writes to `.sdd/loop/{skill}.lock.tmp`, calls `fsync`, and renames over the target. POSIX rename guarantees atomicity on the same filesystem.
 
-### PID-liveness check
-
-POSIX path:
+### Lease-expiry check and renewal
 
 ```
-kill -0 <pid>     # exit 0 = alive (or running under a different user, treat as alive)
-                  # exit 1 with ESRCH = dead (reap)
-                  # exit 1 with EPERM = alive (we just lack signal permission)
+now_utc <= lease_expires_at   # ACTIVE (skip tick or wait)
+now_utc > lease_expires_at    # EXPIRED (reap and acquire)
+unparseable lease_expires_at  # AMBIGUOUS (treat as ACTIVE, emit warning)
 ```
 
-Windows path: `OpenProcess(SYNCHRONIZE, FALSE, pid)` followed by `GetExitCodeProcess`; `STILL_ACTIVE` (259) means alive. Failure to open is treated as ambiguous (skip the iteration with a one-line warning) since `OpenProcess` can fail for permission reasons on a live process.
+Because a single blocked agent step cannot heartbeat mid-call, renew `heartbeat_at` and extend `lease_expires_at` atomically **immediately before entering** each blocking step and **immediately after it returns**, using a lease TTL (`--lease-minutes`, default `30`) longer than the longest expected single step. Inside `run_workflow`, renew between stages.
 
-### Why PID liveness is the *sole* staleness signal
+On graceful exit, `release_lock(skill, owner_id)` reads `{skill}.lock` first and unlinks **only** if `lock.owner_id == owner_id` so a run whose lease already expired cannot delete a successor's lock.
 
-ADR-0028 is explicit on the two contradictions this retires:
+### Why lease expiry is the *sole* staleness signal
 
-1. **Worktrees are not lock state.** `skills/work/SKILL.md` Rules require "MUST preserve worktrees for failed issues — never auto-clean failures." Failed-issue worktrees can therefore long outlive the iteration that created them. Using worktree presence as a staleness signal would either (a) leak liveness info from older runs, falsely claiming the lock is held, or (b) require the loop to distinguish "this iteration's worktrees" from "older iterations' worktrees", which is exactly the kind of cleanup-state bookkeeping a lockfile is supposed to eliminate.
+Because Antigravity executes each shell command in a fresh subshell (`$$` exits immediately), ephemeral OS PID checks falsely report live runs as dead. ADR-0028 (as amended by ADR-0038) is explicit on the two contradictions retired alongside PID checks:
 
-2. **Team membership is not lock state.** When `TeamCreate` fails, `/sdd:work` falls back to single-agent sequential mode (per `skills/work/SKILL.md` step 8 fallback path) where there are no team members to enumerate. Using team membership as a staleness signal would falsely claim the lock is stale during a perfectly healthy single-agent fallback iteration.
+1. **Worktrees are not lock state.** `skills/sdd-work/SKILL.md` Rules require preserving worktrees for failed issues. Failed-issue worktrees can therefore long outlive the iteration that created them.
 
-Worktrees and team membership are orthogonal cleanup state, not lock state. The lockfile's authority is the PID it records; PID liveness is the only signal the loop trusts.
+2. **Subagent/team membership is not lock state.** Single-agent fallback iterations leave no subagents to enumerate, so absence of subagents must never mark a lock stale.
 
-### Stale-lock reaping
+Worktrees and subagent membership are orthogonal cleanup state, not lock state. The lockfile's authority is its lease timestamp; lease expiry is the only signal the loop trusts.
+
+### Expired-lease reaping
 
 ```
-read lockfile → check kill -0 <pid>
-  alive   → --lock=skip: emit "previous iter alive" note, return
-            --lock=wait: poll until released or wall-clock budget exhausted
+read lockfile → check now_utc vs lease_expires_at
+  active  → --lock=skip: emit "previous iter active" note, return
+            --lock=wait: poll until released/expired or wall-clock budget exhausted
             --lock=force: fire force-unlock gate, then reap if confirmed
-  dead    → reap (rm -f), then acquire fresh lock
-  ambig.  → treat as alive (skip), emit one-line warning
+  expired → reap (unlink), then acquire fresh lease
+  ambig.  → treat as active (skip), emit one-line warning
 ```
 
 ## Budget Model
@@ -152,7 +154,7 @@ The line schema is enumerated normatively in spec.md ("Telemetry Schema"). Beyon
 
 - `tracked_prs[]` — one entry per PR the iteration interacted with, capturing `number`, `branch`, `head_sha_at_iteration_start`, `head_sha_at_iteration_end`, and `state_at_end`. These fields exist precisely so the resume contract can reconcile open PRs by SHA equality without external probing, and so `/sdd:review --loop`'s "no new commits since prior iteration" check has typed inputs rather than out-of-band signals.
 - `active_worktrees[]` — one entry per worktree left on disk (successful or failed), capturing `path`, `branch`, and `head_sha`. Failed-issue worktrees are preserved per `skills/work/SKILL.md` Rules; recording them in history lets resume report them without scanning the filesystem.
-- `chain_invoked` (bool), `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"errored"`), `autofix_pr_invoked` (bool), and `autofix_pr_invocation_status` (one of `"accepted"`, `"unavailable"`, `"errored"`) — typed inputs for the post-PR chain pattern (per spec.md "Chain Outcome Telemetry"). When `--no-chain` is set, only `chain_invoked: false` is recorded; the other three fields are omitted. These fields let post-mortems correlate cost spikes with chain invocations, distinguish a `/autofix-pr` invocation that the Claude Code build accepted from one that was unavailable or errored, and confirm that ADR-0010's one-round invariant held across the chain.
+- `chain_invoked` (bool), `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"errored"`), `respond_invoked` (bool), and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"`) — typed inputs for the post-PR chain pattern (per spec.md "Chain Outcome Telemetry"). When `--no-chain` is set, only `chain_invoked: false` is recorded; the other three fields are omitted. Deprecated `autofix_pr_*` keys are rejected by `scripts/sdd-telemetry.py`.
 
 `comments_pushed` counts BOTH top-level review comments AND reply-to-comment messages — both consume tracker API rate limits and represent loop-driven activity, so a single counter that conflates the two is the faithful spend proxy in single-PR review mode (where `prs_touched` is informational and `comments_pushed`/`merges_attempted` carry the meaningful signal).
 
@@ -173,8 +175,8 @@ A canonical example line:
   ],
   "chain_invoked": true,
   "review_outcome": "approve",
-  "autofix_pr_invoked": true,
-  "autofix_pr_invocation_status": "accepted",
+  "respond_invoked": true,
+  "respond_invocation_status": "accepted",
   "gates": [],
   "stop_conditions_fired": []
 }
@@ -205,18 +207,9 @@ The 100%-wins rule keeps the failure mode unambiguous: a tick that simultaneousl
 
 ### Rate-table sourcing
 
-Priority order:
+For bounded multi-iteration runs, Antigravity's `run_workflow` enforces `max_tokens`, `max_agents`, and `max_seconds` natively via `with_budget(...)` and exposes exact `tokens_used()` counts. Outside `run_workflow`, when exact token counts are unavailable, `tokens_in`, `tokens_out`, and `dollars_estimate` are recorded as JSON `null` (never fake `0`).
 
-1. CLAUDE.md `### SDD Configuration` `### Loop Cost Rates` — a markdown subsection with rows like `| claude-opus-4-7 | 15.00 | 75.00 |` (USD per million input / output tokens). Per-project authoritative.
-2. Built-in default table compiled into the plugin. The default values below are representative Anthropic per-model rates as of Q2 2026 — treat them as a starting point; sourcing path #1 is authoritative when the project declares per-model rates.
-
-| Model | Input ($/Mtok) | Output ($/Mtok) |
-|-------|----------------|------------------|
-| claude-opus-4-7 | 15.00 | 75.00 |
-| claude-sonnet-4-7 | 3.00 | 15.00 |
-| claude-haiku-4-7 | 0.25 | 1.25 |
-
-The chosen source is recorded in `budget.json.rate_table_source` (`"CLAUDE.md SDD config"` or `"built-in default"`) for auditability. **Note**: values may need refresh as rate cards evolve; the sourcing path is the durable contract.
+When exact token counts are available, dollar estimation uses a project-configured `#### Loop Cost Rates` block in the active memory file (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`) under `### SDD Configuration` (rows like `| your-model-id | 0.00 | 0.00 |` in USD per million input / output tokens). No vendor dollar rate table is compiled into the plugin; when `#### Loop Cost Rates` is absent, `rate_table_source` is recorded as `"none"`, `dollars_estimate` is `null`, and condition #12 is inactive.
 
 ## Resume Contract
 
@@ -227,7 +220,7 @@ The chosen source is recorded in `budget.json.rate_table_source` (`"CLAUDE.md SD
 | `iterations_used`, iteration counter | Stop-condition evaluation for the next iteration |
 | `prs_touched`, `comments_pushed`, `merges_attempted` | Gate evaluation for the next iteration (no replay) |
 | `minutes_elapsed`, `tokens_in`, `tokens_out`, `agents_dispatched`, `dollars_estimate` | Per-iteration timestamp, elapsed-since-last-tick |
-| `qmd_failures_consecutive` | Lockfile state (PID-liveness check + reap) |
+| `qmd_failures_consecutive` | Lockfile state (lease-expiry check + reap) |
 | `tracked_prs[]`, `active_worktrees[]` (typed inputs for reconciliation) | Current remote HEAD per recorded branch (for SHA comparison) |
 | Recorded `gates[]` (audit only) | Drift-gate firing decision per recorded PR |
 
@@ -288,39 +281,39 @@ All six gates are re-evaluated on every tick. There is no debounce.
 
 ## Post-PR Chain Pattern
 
-After `/sdd:work` opens a PR, the loop hands the PR off through a two-stage chain: a *bounded* architectural review pass (`/sdd:review`, exactly one round per ADR-0010), followed by an *open-ended* CI/maintenance monitoring pass (`/autofix-pr`, the Claude Code built-in that watches CI and applies straightforward fixes over time). The chain is unconditional within the iteration unless the user passes `--no-chain`. ADR-0030 is the governing decision; the spec.md requirements "Post-PR Chain Invocation" and "Chain Outcome Telemetry" are its normative form.
+After `sdd-work` opens a PR, the loop hands the PR off through a two-stage chain: a *bounded* architectural review pass (`sdd-review`, exactly one round per ADR-0010), followed by a bounded CI/conflict/review-comment pass (`sdd-respond` or an inline CI-fix loop in the worktree). The chain is unconditional within the iteration unless the user passes `--no-chain`. ADR-0030 is the governing decision; the spec.md requirements "Post-PR Chain Invocation" and "Chain Outcome Telemetry" are its normative form.
 
 ### Sequence
 
 ```mermaid
 sequenceDiagram
-  participant W as /sdd:work
+  participant W as sdd-work
   participant GH as Tracker / GitHub
-  participant R as /sdd:review
-  participant A as /autofix-pr
+  participant R as sdd-review
+  participant A as sdd-respond
 
   W->>GH: Open PR #X
   alt --no-chain
     W-->>W: record chain_invoked=false and exit
   else chain enabled (default)
-    alt /autofix-pr available
-      W->>R: invoke /sdd:review X (one round per ADR-0010)
-      R-->>W: review_outcome ∈ {approve, changes-requested, needs-human}
-      W->>A: invoke /autofix-pr X
-      A-->>W: handed off (continues monitoring CI)
-      W-->>W: record chain_invoked=true, review_outcome=…, autofix_pr_invoked=true and exit
-    else /autofix-pr unavailable
-      W->>GH: open tracker issue tagged claude-code-version-required
-      W-->>W: log warning, record chain_invoked=true, autofix_pr_invoked=false, exit cleanly
+    W->>R: invoke sdd-review X (one round per ADR-0010)
+    R-->>W: review_outcome in {approve, changes-requested, needs-human, errored}
+    alt review_outcome == errored
+      W->>GH: add chain-failed-pre-autofix label
+      W-->>W: record respond_invoked=false (omit status) and exit
+    else healthy outcome
+      W->>A: invoke sdd-respond / inline CI-fix (or skip if clean)
+      A-->>W: accepted / completed / skipped / errored
+      W-->>W: record chain_invoked=true, review_outcome, respond_invoked, respond_invocation_status
     end
   end
 ```
 
-The diagram captures the two failure-mode branches: `--no-chain` (skip both follow-ups) and `/autofix-pr` unavailability (record the version requirement as a tracker issue, keep the PR, exit cleanly). PR creation itself is never blocked by chain failures.
+PR creation itself is never blocked by chain failures.
 
 ### Cost accounting
 
-Each chain invocation is metered by its own tool's cost surface. `/sdd:work` does NOT double-count `/sdd:review`'s tokens or `/autofix-pr`'s tokens against its own budget; those costs accrue under the invoked command's accounting. What `/sdd:work` does record in `history.jsonl` is the *event* of invocation (`chain_invoked`, `review_outcome`, `autofix_pr_invoked`) so users correlating cost spikes after the fact can map them back to the iteration that opened the PR. The chain is therefore visible in telemetry as an event but not as a token line item — consistent with how nested skill invocations are billed elsewhere in the plugin.
+Each chain invocation is metered by its own tool's cost surface. `sdd-work` does NOT double-count `sdd-review`'s or `sdd-respond`'s tokens against its own budget; those costs accrue under the invoked command's accounting. What `sdd-work` does record in `history.jsonl` is the *event* of invocation (`chain_invoked`, `review_outcome`, `respond_invoked`, `respond_invocation_status`) so users correlating cost spikes after the fact can map them back to the iteration that opened the PR. The chain is therefore visible in telemetry as an event but not as a token line item — consistent with how nested skill invocations are billed elsewhere in the plugin.
 
 ### Interaction with --loop
 
@@ -330,7 +323,7 @@ Each loop iteration runs a self-contained chain per PR. ADR-0028's gates (backlo
 
 - **Chattiness vs. autonomy.** Six gates can prompt several times per long run. The deliberate stance: chatty is the conservative default. Users who want quieter autonomy lower budgets so the loop ends sooner, rather than the plugin relaxing gates. Debouncing gates across iterations would be the obvious "less chatty" lever; the explicit choice not to debounce is documented here so a future contributor doesn't quietly add it.
 - **Cost-tracking accuracy vs. complexity.** The dollar estimate is computed from token counts × per-model rates. Real Anthropic billing also includes prompt-caching discounts, vision tokens, and extended-thinking overhead — none of which are modeled. The estimate is conservative-by-construction (no caching discount applied), which is acceptable because the failure mode of an over-estimate is "stop the loop early"; the failure mode of an under-estimate is "overspend." We pick the safer bias.
-- **Lock semantics under crash.** PID liveness handles the common crash path (process gone → reap on next tick). The pathological cases — PID reuse by an unrelated process, Windows ambiguous probe results — are handled by skipping the iteration with a warning. Worst case is a wasted tick; the system never corrupts.
+- **Lock semantics under crash.** Lease expiry handles the common crash path (lease expires → reap on next tick) without relying on ephemeral subshell PIDs. Sizing `--lease-minutes` (default 30) longer than the longest blocking step and checking `owner_id` before unlinking avoid premature reaping and accidental cross-run deletion. Ambiguous/unparseable timestamps are treated as active (skip with a warning) so worst case is a wasted tick rather than corruption.
 - **Explicit choice to NOT debounce gates across iterations.** A user can answer the same gate ten times in a long run. The alternative — caching the answer — would let stale judgments accumulate, which is exactly the silent-novel-action risk that "skew conservative" is meant to avoid. We accept the chattiness.
 - **Single-PR review mode is asymmetric.** `prs_touched` is informational there; `comments_pushed` and `merges_attempted` are the meaningful spend surface. We chose to keep the same `budget.json` schema across modes (rather than two separate schemas) so resume and inspection tooling can be uniform; the inactive dimensions are documented as such.
 
@@ -339,7 +332,7 @@ Each loop iteration runs a self-contained chain per PR. ADR-0028's gates (backlo
 ADR-0028 sub-decision "Confirmation" enumerates 9 integration tests (items 4-9 directly test loop behavior). Each becomes an eval scaffold under SPEC-0017 (skill evaluation and CI testing):
 
 1. **PR-touch budget exhaustion** — `/loop /sdd:work --loop --max-iterations 5 --max-prs 1` against a fixture backlog with two ready stories; assert stop at iteration 2 with `prs_touched_budget` cause.
-2. **Live-PID skip vs. dead-PID reap** — two parallel tests asserting the lockfile contention behavior under a live and dead PID respectively. Confirms PID liveness is the sole staleness signal.
+2. **Active-lease skip vs. expired-lease reap** — two parallel tests asserting the lockfile contention behavior under an active and expired lease respectively, plus owner-checked `release_lock(skill, owner_id)`. Confirms lease expiry is the sole staleness signal.
 3. **Six-gate sandbox** — fixture triggering each `AskUserQuestion` gate; assert the prompt text matches the spec catalog and each invocation appears in the next history line's `gates[]` array.
 4. **qmd-unreachable persistence** — mock the wrapped skill to emit the `qmd-unreachable` sentinel for two consecutive iterations; assert condition #11 fires with the ADR-0024 remediation message. Parallel test with one transient failure followed by recovery; assert the counter resets.
 5. **Cost-budget exhaustion** — `--max-dollars 0.01` against a non-zero workload; assert stop condition #12 fires with `dollars_estimate >= max_dollars` recorded.

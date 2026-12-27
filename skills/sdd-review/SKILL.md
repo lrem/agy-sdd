@@ -61,7 +61,7 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
       - **Gitea**: `tea api --login {login} repos/{owner}/{repo}/pulls/{number}.diff`
       - **GitLab**: `glab mr diff {number} -R {owner}/{repo} --raw`
 
-   2. Scan every line of the diff for conflict markers. The bracketing markers `<<<<<<<` (conflict start) and `>>>>>>>` (conflict end) are distinctive — flag any diff line beginning with either. Treat a `=======` separator line as a conflict marker **only when it appears between a `<<<<<<<` line and a `>>>>>>>` line in the same file** — a standalone run of seven equals signs is legitimate content (a Markdown setext H1 underline beneath a 7-character title like `Summary`, or an ASCII divider) and MUST NOT trigger the gate on its own.
+   2. Scan every line of the diff deterministically with `python3 {plugin-root}/scripts/sdd-check-conflicts.py --diff -` (e.g., `gh pr diff {number} | python3 {plugin-root}/scripts/sdd-check-conflicts.py --diff -`; exit `0` = clean, `1` = conflict markers found, rendering the Markdown file/line table, `2` = error/no diff). Do not improvise inline Python one-liners. The script flags any line beginning with `<<<<<<<` or `>>>>>>>`, and flags `=======` **only when it appears between a `<<<<<<<` line and a `>>>>>>>` line in the same file** — standalone seven-equals lines (e.g., Markdown setext H1 underlines) are never flagged.
 
    3. **If ANY conflict markers are found:**
       - Collect all offending file paths and line numbers.
@@ -92,8 +92,8 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
    Before computing the topological merge order and before reviewers query for missing ADR/issue references (Step 4a), sync the `{repo}-issues` qmd collection from the tracker. Subject to the 5-min dedup window per `{plugin-root}/references/tracker-sync.md` § "Cursor Management".
 
-   1. Read `.sdd/issues/_meta.json` with `read_file`. If `last_sync` is within the last 5 minutes, skip the sync silently.
-   2. Otherwise, invoke per-tracker fetch+normalize per `{plugin-root}/references/tracker-sync.md`. Print: "Syncing N issues from {tracker}…".
+   1. Check freshness with `python3 {plugin-root}/scripts/sdd-tracker-sync.py --check-freshness` (reads `{sdd-root}/.sdd/issues/_meta.json`; exit `0` = fresh within 5 min, skip silently).
+   2. Otherwise, pipe tracker JSON into `python3 {plugin-root}/scripts/sdd-tracker-sync.py --tracker {tracker} --input -` per `{plugin-root}/references/tracker-sync.md`. Print: "Syncing N issues from {tracker}…".
    3. On sync failure, surface a one-line warning per `tracker-sync.md` § "Failure Modes and Degradation" and proceed with live tracker queries (the pre-v5 path) for this run. Do NOT block; PR review is the user's primary intent.
 
 4. **Load architecture context** (Governing: SPEC-0009 REQ "Architecture Context Loading"):

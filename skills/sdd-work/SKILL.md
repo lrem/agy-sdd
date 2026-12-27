@@ -108,8 +108,8 @@ You are picking up tracker issues and implementing them in git worktrees. For `N
    COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
    SDD_ROOT="$(if [ -n "$COMMON_DIR" ]; then cd "$COMMON_DIR/.." && pwd; else git rev-parse --show-toplevel; fi)"
    ```
-   1. Read `{sdd-root}/.sdd/issues/_meta.json`; if `last_sync` is <5 min old, skip silently.
-   2. Otherwise sync per `tracker-sync.md` into `{sdd-root}/.sdd/issues/` and print: "Syncing N issues from {tracker}…".
+   1. Run `python3 {plugin-root}/scripts/sdd-tracker-sync.py --check-freshness` (checks `{sdd-root}/.sdd/issues/_meta.json`; exit `0` = fresh <5 min, skip silently).
+   2. Otherwise fetch tracker issue JSON and normalize via `python3 {plugin-root}/scripts/sdd-tracker-sync.py --tracker {tracker} --input -` per `tracker-sync.md`; print: "Syncing N issues from {tracker}…".
    3. On failure, warn once per `tracker-sync.md` § "Failure Modes and Degradation" and fall back to live tracker queries (never block).
 
 4. **Discover workable issues**: Search the tracker for open issues via `run_command` (or connected MCP tools):
@@ -241,7 +241,7 @@ You are picking up tracker issues and implementing them in git worktrees. For `N
 10. **Worker implementation protocol**: Each worker receives: issue number/title/body, branch name, PR convention, resolved `spec.md`/`design.md`/ADRs (if any), `{constitution}` (if configured), protected paths (step 3b), Sibling PR Manifest (step 8a), worktree absolute path + lead `conversationId`, `--no-tests`, and PR mode (`draft`/`ready`).
 
     1. **Worktree paths only**: Perform all file operations using absolute paths inside the assigned worktree.
-    1a. **Worktree and stash safety**: The stash stack is shared across all worktrees. Never use bare `git stash` or `git stash pop`. Prefer a temporary WIP commit (`git -C {worktree-path} commit -m "WIP #{issue-number}"`) folded into the final commit; if stashing is unavoidable, use `git -C {worktree-path} stash push -u -m "sdd-{issue-number}-{short-tag}"` and restore via `git -C {worktree-path} stash apply <stash-sha>` (never `pop`).
+    1a. **Worktree and stash safety**: The stash stack is shared across all worktrees. Never use bare `git stash` or `git stash pop` (optional `PreToolUse` guardrail: `scripts/sdd-stash-guard.py`). Prefer a temporary WIP commit (`git -C {worktree-path} commit -m "WIP #{issue-number}"`) folded into the final commit; if stashing is unavoidable, use `git -C {worktree-path} stash push -u -m "sdd-{issue-number}-{short-tag}"` and restore via `git -C {worktree-path} stash apply <stash-sha>` (never `pop`).
     2. **Read acceptance criteria** from the issue body.
     2a. **Standing owner rules** (ADR-0037): Before parking or asking on ambiguous criteria, check `{constitution}`: (a) rule covering `work` that answers the exact question → apply it and record the citation line per `references/constitution.md` § "Citing a rule"; (b) question under `## Always ask the owner` → stop and ask; (c) no exact match → proceed normally and cite nothing.
     3. **Explore existing code** inside the worktree.
@@ -368,7 +368,7 @@ Applies to **both** standard single-shot and `--loop` invocations of `sdd-work`.
    - `"needs-human"` → apply `needs-human-follow-up` label to PR #{N}; proceed to step 3.
    - `"errored"` (e.g., qmd unreachable) → apply `chain-failed-pre-autofix` label to PR #{N}; **skip** step 3; record `respond_invoked: false` and omit `respond_invocation_status`.
 3. **Run `sdd-respond` / inline CI-fix loop** on PR #{N}: if CI is green with no conflicts or unresolved comments, record `respond_invoked: false`, `respond_invocation_status: "skipped"`. Otherwise fix failing checks/conflicts/comments inside the existing worktree (bounded, never spin on `sleep`; record `"accepted"`, `"completed"`, or `"errored"`).
-4. **Telemetry**: Record `chain_invoked`, `review_outcome`, `respond_invoked`, and `respond_invocation_status` in `{sdd-root}/.sdd/loop/work.history.jsonl` (single-line in non-loop mode). Full failure-mode table, concurrency, and cost-accounting details live in `{plugin-root}/references/loop-mode-work.md` § "Post-PR Chain".
+4. **Telemetry**: Append via `python3 {plugin-root}/scripts/sdd-telemetry.py append --skill work ...` to `{sdd-root}/.sdd/loop/work.history.jsonl` (records `chain_invoked`, `review_outcome`, `respond_invoked`, `respond_invocation_status`, and `null` for unavailable token/dollar fields outside `run_workflow`). Full failure-mode table, concurrency, and cost-accounting details live in `{plugin-root}/references/loop-mode-work.md` § "Post-PR Chain".
 
 ## Loop Mode (autonomous)
 
