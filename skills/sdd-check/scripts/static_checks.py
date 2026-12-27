@@ -57,11 +57,6 @@ VALID_CONSTITUTION_SKILLS: frozenset[str] = frozenset({
     "sdd-review",
     "sdd-check",
     "sdd-status",
-    "work",
-    "respond",
-    "review",
-    "check",
-    "status",
 })
 
 _ALWAYS_EXCLUDED_DIRS: frozenset[str] = frozenset({
@@ -116,9 +111,10 @@ _LEADING_LABEL_RE = re.compile(r"^(?:\*\*[^*]+\*\*|[A-Z]{1,5}-\d+)\s*[:—–-]\
 _ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _OWNER_RE = re.compile(r"(?:@[a-zA-Z0-9_-]+|\bowner\s*:|\bresolved\s+by\b)", re.IGNORECASE)
 _WAIVED_OR_MET_RE = re.compile(
-    r"(?:\b(?:met|verified|waived|waiver|passed|pass)\b|\bevidence\s*:|https?://|\bPR\s*#\d+|#\d+|\b[0-9a-f]{7,40}\b)",
+    r"(?:\b(?:verified|waived|waiver|passed)\s*:|\b(?:verified|waived)\s+(?:in|by|on|via)\b|\bevidence\s*:|https?://|\bPR\s*#\d+|\bcommit\s+[0-9a-f]{7,40}\b)",
     re.IGNORECASE,
 )
+_PLACEHOLDER_EVIDENCE_RE = re.compile(r"^(?:tbd|todo|n/?a|none|placeholder|\.\.\.)\.?$", re.IGNORECASE)
 
 # EARS patterns (case-insensitive)
 _EARS_UBIQUITOUS_RE = re.compile(r"\b(?:the\s+\S.*|system)\b.*\bshall\b", re.IGNORECASE)
@@ -150,7 +146,7 @@ _JS_USER_REDIRECT_RE = re.compile(
     r"\bres\.redirect\s*\([^)]*\breq\.(?:query|body|params)\b"
 )
 _PY_USER_REDIRECT_RE = re.compile(
-    r"\b(?:redirect|HttpResponseRedirect)\s*\([^)]*\brequest\.(?:GET|POST|args|form)\s*[\[(]"
+    r"\b(?:redirect|HttpResponseRedirect)\s*\([^)]*\brequest\.(?:GET|POST|args|form)\s*[\[(.]"
 )
 _GO_ROUTE_RE = re.compile(
     r"\b(?:http\.HandleFunc|mux\.Handle(?:Func)?|\brouter\.(?:GET|POST|PUT|DELETE|PATCH))\s*\("
@@ -348,7 +344,10 @@ def _resolve_constitution_config(
                     in_sdd = True
                     in_const = False
                     continue
-                if in_sdd and line.startswith("### ") and not line.startswith("#### "):
+                if in_sdd and (
+                    (line.startswith("## ") and not line.startswith("### "))
+                    or (line.startswith("### ") and not line.startswith("#### "))
+                ):
                     in_sdd = False
                     in_const = False
                     continue
@@ -560,7 +559,12 @@ def check_prds(
             evidence_section = summary._extract_section(
                 body, ("evidence", "shipped evidence", "verification")
             ).strip()
-            has_evidence_section = bool(evidence_section)
+            has_evidence_section = any(
+                (cleaned := re.sub(r"^\s*(?:[-*+]|\d+[.)])\s*", "", ln).strip())
+                and not _PLACEHOLDER_EVIDENCE_RE.match(cleaned)
+                and bool(_WAIVED_OR_MET_RE.search(cleaned))
+                for ln in evidence_section.splitlines()
+            )
             for criterion in criteria:
                 if has_evidence_section:
                     continue
@@ -673,14 +677,47 @@ def check_constitution(
                 location=f"{rel}:{rule['line']}",
                 module=module_name,
             ))
-        targets: list[str] = list(rule["targets"])  # type: ignore[arg-type]
-        if targets:
+        existing_targets: list[str] = []
+        governs_entries: list[tuple[int, list[str]]] = list(rule["governs_entries"])  # type: ignore[arg-type]
+        for g_line, ids in governs_entries:
+            for target_id in ids:
+                if target_id not in artifact_statuses:
+                    findings.append(Finding(
+                        severity="WARNING",
+                        category="Constitution vs. Design",
+                        rule="constitution-dangling-governs",
+                        message=(
+                            f"Rule {rule['num']} points at {target_id}, "
+                            "which is not in this repo's design records."
+                        ),
+                        source=target_id,
+                        location=f"{rel}:{g_line}",
+                        module=module_name,
+                    ))
+                else:
+                    status = artifact_statuses[target_id]
+                    if status in ("deprecated", "superseded"):
+                        findings.append(Finding(
+                            severity="WARNING",
+                            category="Constitution vs. Design",
+                            rule="constitution-stale-governs",
+                            message=(
+                                f"Rule {rule['num']} cites {target_id} ({status}); "
+                                "the rule needs a decision."
+                            ),
+                            source=target_id,
+                            location=f"{rel}:{g_line}",
+                            module=module_name,
+                        ))
+                    else:
+                        existing_targets.append(target_id)
+        if existing_targets:
             rules_with_governs.append({
                 "rule": rule["num"],
                 "title": rule["title"],
                 "decision": rule["decision"],
                 "governs": rule["governs"],
-                "targets": targets,
+                "targets": existing_targets,
                 "location": f"{rel}:{rule['line']}",
                 "module": module_name,
             })
@@ -721,7 +758,7 @@ def check_constitution(
                 "line": offset,
                 "decision": "",
                 "governs": "",
-                "targets": [],
+                "governs_entries": [],
                 "retired": False,
             }
             continue
@@ -813,37 +850,7 @@ def check_constitution(
                 ))
             else:
                 ids = _ARTIFACT_ID_RE.findall(value)
-                current["targets"] = ids
-                if not current["retired"]:
-                    for target_id in ids:
-                        if target_id not in artifact_statuses:
-                            findings.append(Finding(
-                                severity="WARNING",
-                                category="Constitution vs. Design",
-                                rule="constitution-dangling-governs",
-                                message=(
-                                    f"Rule {current['num']} points at {target_id}, "
-                                    "which is not in this repo's design records."
-                                ),
-                                source=target_id,
-                                location=f"{rel}:{offset}",
-                                module=module_name,
-                            ))
-                        else:
-                            status = artifact_statuses[target_id]
-                            if status in ("deprecated", "superseded"):
-                                findings.append(Finding(
-                                    severity="WARNING",
-                                    category="Constitution vs. Design",
-                                    rule="constitution-stale-governs",
-                                    message=(
-                                        f"Rule {current['num']} cites {target_id} ({status}); "
-                                        "the rule needs a decision."
-                                    ),
-                                    source=target_id,
-                                    location=f"{rel}:{offset}",
-                                    module=module_name,
-                                ))
+                current["governs_entries"].append((offset, ids))  # type: ignore[union-attr]
 
     _close_rule(current)
     return findings, True, rules_with_governs
@@ -1032,7 +1039,9 @@ def check_security_lint(
             # Pattern 4 — Missing auth middleware
             if not is_comment:
                 if ext in _CODE_GO_EXTS and _GO_ROUTE_RE.search(line):
-                    if not _GO_AUTH_TOKEN_RE.search(line) and not _has_public_comment(lines, idx0):
+                    # Inspect handler argument portion after first comma so paths like "/auth/login" do not self-exempt.
+                    handler_part = line.split(",", 1)[1] if "," in line else ""
+                    if not _GO_AUTH_TOKEN_RE.search(handler_part) and not _has_public_comment(lines, idx0):
                         findings.append(Finding(
                             severity="WARNING",
                             category="Security Lint",
@@ -1252,7 +1261,7 @@ def check_template_quality(
                 module=module_name,
             ))
 
-    if len(nav_files_without_partial) >= 2 and not nav_files_with_partial:
+    if len(nav_files_without_partial) >= 2:
         findings.append(Finding(
             severity="WARNING",
             category="Template Quality",
@@ -1393,6 +1402,25 @@ def run_checks(
             selected = modules
 
         for mod in selected:
+            mod_root_resolved = mod.root.resolve()
+            mod_targets: list[Path] = []
+            if resolved_targets:
+                for t in resolved_targets:
+                    tr = t.resolve()
+                    try:
+                        tr.relative_to(mod_root_resolved)
+                        mod_targets.append(tr)
+                        continue
+                    except ValueError:
+                        pass
+                    try:
+                        mod_root_resolved.relative_to(tr)
+                        mod_targets.append(mod_root_resolved)
+                    except ValueError:
+                        pass
+                if not mod_targets:
+                    continue
+
             m_adr, m_spec, m_prd = graph._read_module_artifact_paths(mod.root)
             f_list, meta = _scan_unit(
                 project_root=project_root,
@@ -1401,7 +1429,7 @@ def run_checks(
                 adr_dir=adr_dir_override or m_adr,
                 spec_dir=spec_dir_override or m_spec,
                 prd_dir=prd_dir_override or m_prd,
-                targets=resolved_targets,
+                targets=mod_targets,
                 constitution_override=constitution_override,
             )
             all_findings.extend(f_list)

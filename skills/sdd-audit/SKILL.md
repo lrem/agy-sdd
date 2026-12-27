@@ -66,15 +66,15 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
    Run the deterministic pre-passes first so explicit `Governing:` headers, Coverage Gaps, and static checks are resolved in milliseconds before querying `qmd`:
 
    ```bash
-   python3 {plugin-root}/skills/sdd-graph/lib/graph.py orphans --json --root . [--module <name>]
    python3 {plugin-root}/skills/sdd-graph/lib/graph.py validate --json --root . [--module <name>]
+   python3 {plugin-root}/skills/sdd-graph/lib/graph.py orphans --json --root . [--module <name>]
    python3 {plugin-root}/skills/sdd-check/scripts/static_checks.py --root . [--module <name>] --format json
    ```
 
-   - **Pre-Pass 1 (`graph.py`)**: Populate explicit `Governing:` / `Implements:` mappings (and `results.code_files_with_unrecognized_governing`), graph validation diagnostics (dangling IDs, cycles, status mismatches), and Category 4 Coverage Gaps directly from `results.code_files_without_governing`, `results.adrs_without_implementing_spec`, `results.specs_without_implementing_code`, and `results.prds_without_governed_artifacts`.
-   - **Pre-Pass 2 (`static_checks.py`)**: Collect spec pairing, PRD compliance, Constitution syntax & dangling/deprecated `Governs` pointers (`ADR-0037`), Security Lint (`ADR-0018`), and Template Quality (`ADR-0019`, allowlisting Antigravity's `https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js`) so `sdd-audit` acts genuinely as a superset of `sdd-check`.
+   - **Pre-Pass 1 (`graph.py`)**: Run `validate --json` first (`nodes`, `authored_edges`, `derived_edges`, `diagnostics`), then `orphans --json` to populate Category 4 Coverage Gaps directly from `results.code_files_without_governing`, `results.code_files_with_unrecognized_governing`, `results.adrs_without_implementing_spec`, and `results.specs_without_implementing_code`. If `orphans --json` exits `1` with `code: "graph-has-errors"`, surface the hard graph errors from `validate` and proceed using `validate` diagnostics + `static_checks.py` + `qmd` retrieval (do not treat omitted orphan lists as zero orphans).
+   - **Pre-Pass 2 (`static_checks.py`)**: Collect spec pairing, PRD compliance (including `prd-committed-no-governs`), Constitution syntax & dangling/deprecated `Governs` pointers (`ADR-0037`), Security Lint (`ADR-0018`), and Template Quality (`ADR-0019`, allowlisting Antigravity's `https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js`) so `sdd-audit` acts genuinely as a superset of `sdd-check`.
    - **Clustered `qmd` hybrid retrieval**: Prefer connected Antigravity `qmd` MCP tools if loaded; otherwise invoke `qmd query --json` via `run_command`, per `{plugin-root}/references/qmd-helpers.md` § "Hybrid Retrieval":
-     - **Files with explicit `Governing:` targets already resolved by `graph.py`**: Do NOT issue a per-file `qmd query` loop over every governed file. Read their declared ADRs/specs directly with `read_file`, and run `qmd` queries at the **subsystem/directory cluster** level to catch undeclared or conflicting artifacts while still validating semantic drift against both declared targets and `qmd` candidates.
+     - **Governed files (not in `results.code_files_without_governing`)**: Do NOT issue a per-file `qmd query` loop over every governed file. Read each file's declared `Governing:` ADR/spec headers directly with `read_file` (since `graph.py` JSON reports orphan/unrecognized lists rather than a per-file edge map), and run `qmd` queries at the **subsystem/directory cluster** level to catch undeclared or conflicting artifacts while still validating semantic drift against both declared targets and `qmd` candidates.
      - **Ungoverned files (`results.code_files_without_governing`)**: Group by subsystem/directory cluster (or per file when the ungoverned set is small) and query `{repo}-adrs` and `{repo}-specs` (`limit: 8`, `minScore: 0.3`) to identify missing governing comments and semantic drift.
      - Query construction: `lex` (basename/cluster terms, exported symbols), `vec` (one-sentence summary of the subsystem/file), `intent: "sdd-audit {scope} — find ADRs and specs governing {cluster_or_file}"`, `collections: ["{repo}-adrs", "{repo}-specs"]` (or per-module variants).
 
@@ -103,7 +103,7 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
    - Check for terminology or approach mismatches -- mismatches are `[WARNING]`
 
    **Coverage Gaps**: What code areas have no governing ADR or spec?
-   - Seed directly from `graph.py orphans --json` (`results.code_files_without_governing`, `results.code_files_with_unrecognized_governing`, `results.adrs_without_implementing_spec`, `results.specs_without_implementing_code`, and `results.prds_without_governed_artifacts`)
+   - Seed directly from `graph.py orphans --json` (`results.code_files_without_governing`, `results.code_files_with_unrecognized_governing`, `results.adrs_without_implementing_spec`, and `results.specs_without_implementing_code`), noting any `graph-has-errors` exit from Step 3b rather than treating missing output as zero gaps
    - Cross-check with clustered `qmd` queries to note likely governing artifacts when a file is ungoverned
    - All coverage gaps are `[INFO]`
 
@@ -194,6 +194,13 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
    |----------|---------|--------|----------|
    | [WARNING] | {pattern}: {description} | ADR-0019 | templates/page.html:NN |
 
+   ### PRD Compliance
+   (Omit this entire section and its summary row when `{prd-dir}` does not exist — ADR-0036.)
+
+   | Severity | Finding | Source | Location |
+   |----------|---------|--------|----------|
+   | [CRITICAL] | {description} | PRD-XXXX | docs/prds/PRD-XXXX-slug.md |
+
    ---
 
    ### Summary
@@ -209,6 +216,7 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
    | Constitution vs. Design *(if present)* | N | N | N | N |
    | Security Lint | N | N | N | N |
    | Template Quality | N | N | N | N |
+   | PRD Compliance *(if `{prd-dir}` present)* | N | N | N | N |
    | **Total** | **N** | **N** | **N** | **N** |
 
    ### Recommended Actions

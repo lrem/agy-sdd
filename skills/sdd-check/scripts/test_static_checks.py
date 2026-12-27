@@ -133,7 +133,10 @@ governs: [ADR-0001]
 ## Success criteria
 - [x] The system shall enforce TLS.
 - The system shall log audit events (verified in PR #42).
-- The system shall support export rollback.
+- The system shall allow users to pass custom headers when thresholds are met.
+
+## Evidence
+- TBD
 """,
             )
             res = static_checks.run_checks(root)
@@ -147,7 +150,7 @@ governs: [ADR-0001]
             unmet = _findings_for(res, "prd-shipped-unmet-criteria")
             self.assertEqual(len(unmet), 1)
             self.assertEqual(unmet[0]["severity"], "CRITICAL")
-            self.assertIn("rollback", unmet[0]["message"])
+            self.assertIn("custom headers", unmet[0]["message"])
 
 
 class ConstitutionTests(unittest.TestCase):
@@ -192,7 +195,7 @@ class ConstitutionTests(unittest.TestCase):
 ### Rule 1 — Valid live rule
 - **Decision**: Follow the default branch on conflicts.
 - **Governs**: ADR-0001
-- **Applies to**: sdd-work, review
+- **Applies to**: sdd-work, sdd-review
 
 ### Rule 1 — Duplicate number
 - **Decision**: Duplicate.
@@ -206,7 +209,12 @@ class ConstitutionTests(unittest.TestCase):
 - **Governs**: ADR-0002
 
 ### Rule 4 — Missing decision
-- **Applies to**: bogus-skill
+- **Applies to**: review
+
+### Rule 5 — Retired with dangling governs before status
+- **Governs**: ADR-8888
+- **Status**: retired
+- **Decision**: Old rule.
 
 ### Rule bad heading
 
@@ -225,8 +233,17 @@ echo not allowed
             self.assertIn("constitution-missing-decision", rules)
             self.assertIn("constitution-invalid-applies-to", rules)
             self.assertIn("constitution-malformed-rule", rules)
+            # Short alias 'review' is rejected as non-canonical.
+            applies_findings = _findings_for(res, "constitution-invalid-applies-to")
+            self.assertEqual(len(applies_findings), 1)
+            self.assertIn("review", applies_findings[0]["message"])
+            # Retired rule with Governs before Status: retired must NOT emit dangling warning.
+            dangling = _findings_for(res, "constitution-dangling-governs")
+            self.assertEqual(len(dangling), 1)
+            self.assertIn("ADR-9999", dangling[0]["message"])
             governs_meta = res["metadata"]["constitution_rules_with_governs"]  # type: ignore[index]
             self.assertTrue(any(item["rule"] == 1 and "ADR-0001" in item["targets"] for item in governs_meta))
+            self.assertFalse(any(item["rule"] in (2, 3, 5) for item in governs_meta))
 
     def test_missing_rules_heading(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -252,6 +269,7 @@ func bad(w http.ResponseWriter, r *http.Request) {
 }
 func routes() {
     http.HandleFunc("/admin", bad)
+    http.HandleFunc("/auth/login", bad)
     // Public: health check endpoint
     http.HandleFunc("/health", bad)
 }
@@ -289,7 +307,7 @@ function render(el, msg) { el.innerHTML = msg; }
                 """from django.shortcuts import redirect
 def go(request):
     _ = request.body
-    return redirect(request.GET['next'])
+    return redirect(request.GET.get('next'))
 # Public: status probe
 def health(request):
     return None
@@ -313,8 +331,8 @@ def health(request):
             self.assertEqual(len(_findings_for(res, "security-unbounded-body")), 3)
             self.assertEqual(len(_findings_for(res, "security-template-bypass")), 2)
             self.assertEqual(len(_findings_for(res, "security-user-redirect")), 3)
-            # Only /admin, /go, and views.go should trigger; /health, /secure, /, and views.health are exempt.
-            self.assertEqual(len(_findings_for(res, "security-missing-auth")), 3)
+            # /admin, /auth/login, /go, and views.go trigger; /health, /secure, /, and views.health are exempt.
+            self.assertEqual(len(_findings_for(res, "security-missing-auth")), 4)
             self.assertEqual(len(_findings_for(res, "security-dom-injection")), 1)
             self.assertEqual(len(_findings_for(res, "security-cdn-no-sri")), 2)
 
@@ -405,6 +423,30 @@ class CliAndRepoSmokeTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc_bad.returncode, 2)
+
+    def test_workspace_target_scopes_to_matching_module_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                "AGENTS.md",
+                """### Workspace Modules
+
+| Module | Path |
+|--------|------|
+| api | services/api |
+| worker | services/worker |
+""",
+            )
+            _write(root, "services/api/docs/adrs/ADR-0001-api.md", "---\nstatus: accepted\n---\n# ADR-0001\n")
+            _write(root, "services/worker/docs/adrs/ADR-0001-worker.md", "---\nstatus: accepted\n---\n# ADR-0001\n")
+            _write(root, "services/api/src/app.js", "function render(el, x) { el.innerHTML = x; }\n")
+            _write(root, "services/worker/src/job.js", "function render(el, x) { el.innerHTML = x; }\n")
+
+            res = static_checks.run_checks(root, targets=[Path("services/api/src/app.js")])
+            dom = _findings_for(res, "security-dom-injection")
+            self.assertEqual(len(dom), 1)
+            self.assertEqual(dom[0]["module"], "api")
 
     def test_repo_self_scan_succeeds_cleanly(self) -> None:
         res = static_checks.run_checks(REPO_ROOT)
