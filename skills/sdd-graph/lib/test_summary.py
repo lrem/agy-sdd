@@ -85,6 +85,42 @@ class TestStatusExtraction(unittest.TestCase):
         self.assertEqual(fmt, "dual-format")
         self.assertTrue(dual)
 
+    def test_superseded_by_yaml_and_inline_are_non_authoritative(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                "docs/adrs/ADR-0001-yaml.md",
+                "---\nstatus: superseded by ADR-0003\ndate: 2026-01-01\n---\n\n"
+                "# ADR-0001: YAML Superseded\n\n## Decision Outcome\n\nOld choice A.\n",
+            )
+            _write(
+                root,
+                "docs/adrs/ADR-0002-inline.md",
+                "# ADR-0002: Inline Superseded\n\n"
+                "- **Status:** Superseded by ADR-0003\n"
+                "- **Date:** 2026-01-02\n\n"
+                "## Decision Outcome\n\nOld choice B.\n",
+            )
+            _write(
+                root,
+                "docs/adrs/ADR-0003-current.md",
+                "---\nstatus: accepted\ndate: 2026-02-01\n---\n\n"
+                "# ADR-0003: Current Choice\n\n## Decision Outcome\n\nNew choice C.\n",
+            )
+            cat = summary.build_catalog(root)
+            self.assertEqual([a["id"] for a in cat.authoritative["adrs"]], ["ADR-0003"])
+            self.assertEqual(
+                [a["id"] for a in cat.non_authoritative["adrs"]],
+                ["ADR-0001", "ADR-0002"],
+            )
+            for item in cat.non_authoritative["adrs"]:
+                self.assertEqual(item["status"], "superseded")
+                self.assertEqual(item["superseded_by"], ["ADR-0003"])
+            md = summary.render_catalog_markdown(cat)
+            self.assertIn("ADR-0001: YAML Superseded → superseded by ADR-0003", md)
+            self.assertIn("ADR-0002: Inline Superseded → superseded by ADR-0003", md)
+
 
 class TestCatalog(unittest.TestCase):
     def test_summaries_counts_and_partitioning(self) -> None:
@@ -225,6 +261,109 @@ class TestCatalog(unittest.TestCase):
             md = summary.render_catalog_markdown(cat)
             self.assertNotIn("| Status |", md)
 
+    def test_workspace_includes_root_artifacts_with_third_party_submodule(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                ".gitmodules",
+                '[submodule "vendor-lib"]\n\tpath = vendor/lib\n\turl = https://example.com/lib.git\n',
+            )
+            (root / "vendor" / "lib").mkdir(parents=True)
+            _write(
+                root,
+                "docs/adrs/ADR-0001-root.md",
+                "---\nstatus: accepted\ndate: 2026-01-01\n---\n\n"
+                "# ADR-0001: Root Choice\n\n## Decision Outcome\n\nUse root architecture.\n",
+            )
+            cat = summary.build_catalog(root)
+            self.assertEqual(cat.mode, "workspace")
+            self.assertEqual(cat.modules, ["root", "vendor-lib"])
+            self.assertEqual(cat.counts["adrs"]["authoritative"], 1)
+            self.assertEqual(cat.authoritative["adrs"][0]["module"], "root")
+            md = summary.render_catalog_markdown(cat)
+            self.assertIn("| [root] | ADR-0001 |", md)
+
+            scoped = summary.build_catalog(root, module_filter="root")
+            self.assertEqual(scoped.mode, "module")
+            self.assertEqual(scoped.counts["adrs"]["authoritative"], 1)
+            self.assertIsNone(scoped.authoritative["adrs"][0]["module"])
+
+    def test_ancestor_root_resolution_and_missing_dirs_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").mkdir()
+            _write(
+                root,
+                "docs/adrs/ADR-0001-top.md",
+                "---\nstatus: accepted\ndate: 2026-01-01\n---\n\n"
+                "# ADR-0001: Top Level\n\n## Decision Outcome\n\nKeep ADR at repo root.\n",
+            )
+            sub = root / "src" / "sub"
+            sub.mkdir(parents=True)
+            cat = summary.build_catalog(sub)
+            self.assertEqual(Path(cat.root), root.resolve())
+            self.assertEqual(cat.counts["adrs"]["authoritative"], 1)
+            self.assertTrue(any("resolved ancestor root" in w for w in cat.warnings))
+
+        with tempfile.TemporaryDirectory() as empty_tmp:
+            empty = Path(empty_tmp)
+            cat_empty = summary.build_catalog(empty)
+            self.assertEqual(cat_empty.counts["adrs"]["authoritative"], 0)
+            self.assertTrue(
+                any("No SDD artifact directories found under" in w for w in cat_empty.warnings)
+            )
+            import io
+            from contextlib import redirect_stderr, redirect_stdout
+
+            stderr_buf = io.StringIO()
+            stdout_buf = io.StringIO()
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                rc = summary.main(["catalog", "--root", str(empty)])
+            self.assertEqual(rc, 0)
+            self.assertIn("No SDD artifact directories found under", stderr_buf.getvalue())
+            self.assertIn("Verify --root points to the project root.", stderr_buf.getvalue())
+
+    def test_decision_outcome_lists_and_empty_sections(self) -> None:
+        bullet_only = (
+            "- Use PostgreSQL for primary storage.\n"
+            "- Use Redis for ephemeral caching.\n"
+            "- Use S3 for blob storage.\n"
+            "- Use Kafka for async events.\n"
+        )
+        s_bullet, _ = summary._summarize(bullet_only)
+        self.assertIn("Use PostgreSQL", s_bullet)
+        self.assertIn("Use Redis", s_bullet)
+        self.assertIn("Use S3", s_bullet)
+        self.assertNotIn("Kafka", s_bullet)
+
+        colon_with_prose = (
+            "Chosen option: **Option A**. It keeps the contract clear. The commitments:\n\n"
+            "1. Optional and client-facing-only.\n"
+            "2. Own directory docs/prds/.\n"
+        )
+        s_colon, _ = summary._summarize(colon_with_prose)
+        self.assertFalse(s_colon.endswith(":"), f"unexpected trailing colon: {s_colon!r}")
+        self.assertNotIn("The commitments:", s_colon)
+        self.assertIn("Option A", s_colon)
+
+        empty_before_h3 = "\n### Consequences\n\n* Good, because fast.\n"
+        s_empty, _ = summary._summarize(empty_before_h3)
+        self.assertEqual(s_empty, "")
+
+    def test_open_questions_top_level_only_and_tbd_counted(self) -> None:
+        body = (
+            "# PRD-0001: Example\n\n"
+            "## Open questions\n\n"
+            "- Which auth provider should we pick?\n"
+            "  - Option A: OIDC\n"
+            "  - Option B: SAML\n"
+            "- TBD\n"
+            "- [x] Already decided\n"
+            "- None\n"
+        )
+        self.assertEqual(summary._count_open_questions(body), 2)
+
 
 class TestSkillsTable(unittest.TestCase):
     def test_generation_and_additive_merge(self) -> None:
@@ -303,6 +442,33 @@ class TestSkillsTable(unittest.TestCase):
             self.assertEqual(res["order_source"], "alphabetical")
             self.assertEqual([s["name"] for s in res["skills"]], ["sdd-a", "sdd-z"])
 
+    def test_three_column_custom_skills_table_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin = Path(tmp)
+            _write(plugin, "skills/sdd-alpha/SKILL.md", "---\nname: sdd-alpha\ndescription: Alpha skill.\n---\n")
+            _write(plugin, "skills/sdd-beta/SKILL.md", "---\nname: sdd-beta\ndescription: Beta skill.\n---\n")
+            mem = _write(
+                plugin,
+                "AGENTS.md",
+                "### SDD Skills\n\n"
+                "| Skill | Purpose | Owner |\n"
+                "|-------|---------|-------|\n"
+                "| `sdd-alpha` | Custom alpha | platform |\n\n"
+                "### Workflow\n\n1. Step\n",
+            )
+            merged = summary.build_skills_table(plugin, memory_file=mem)
+            self.assertEqual(merged["added"], ["sdd-beta"])
+            table = str(merged["table"])
+            self.assertIn("| Skill | Purpose | Owner |", table)
+            self.assertIn("|-------|---------|-------|", table)
+            self.assertIn("| `sdd-alpha` | Custom alpha | platform |", table)
+            self.assertIn("| `sdd-beta` | Beta skill |  |", table)
+
+            mem2 = _write(plugin, "AGENTS2.md", f"### SDD Skills\n\n{table}")
+            merged2 = summary.build_skills_table(plugin, memory_file=mem2)
+            self.assertTrue(merged2["up_to_date"])
+            self.assertEqual(merged2["added"], [])
+
 
 class TestLiveRepoSmoke(unittest.TestCase):
     def test_live_catalog_and_skills_table_under_1s(self) -> None:
@@ -317,7 +483,8 @@ class TestLiveRepoSmoke(unittest.TestCase):
         self.assertGreaterEqual(cat.counts["specs"]["authoritative"], 1)
         self.assertIn("### Architecture Decision Records", cat_md)
         self.assertIn("### Specifications", cat_md)
-        self.assertEqual(st["total"], 22)
+        expected_skills = len(list((REPO_ROOT / "skills").glob("sdd-*/SKILL.md")))
+        self.assertEqual(st["total"], expected_skills)
         self.assertEqual(st["order_source"], "_index.json")
 
 

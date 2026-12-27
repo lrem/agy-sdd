@@ -64,7 +64,7 @@ Before making any changes, read the current state (with `read_file` and `run_com
 | Memory File Size | Measure `wc -c < "{memory-file}"` against Antigravity's 24,000-byte per-rule truncation cap | `ok (< 20,000 B)` / `warning (20,000–24,000 B)` / `over-cap (> 24,000 B)` |
 | Architecture Context | Does `{memory-file}` contain `## Architecture Context`? | `present` / `missing` |
 | Path References | Does `{memory-file}` contain `docs/adrs/`, `docs/openspec/specs/`, and `docs/prds/`? | `all-present` / `partial` / `missing` |
-| Skills Table | Run `summary.py skills-table --plugin-root {plugin-root} --memory-file {memory-file} --format json` (Step 2b) and check `up_to_date` / `added` | `up-to-date` / `outdated` / `missing` |
+| Skills Table | Run `python3 {plugin-root}/skills/sdd-graph/lib/summary.py skills-table --plugin-root {plugin-root} --memory-file {memory-file} --format json` (Step 2b) and check `up_to_date` / `added` | `up-to-date` / `outdated` / `missing` |
 | Workflow Section | Does the Workflow section contain the same steps as the canonical template? | `up-to-date` / `outdated` / `missing` |
 | Session Coordination | Does `{memory-file}` contain `### Session Coordination`? | `present` / `missing` |
 | SDD Configuration | Does `{memory-file}` contain `### SDD Configuration`? | `present` / `missing` |

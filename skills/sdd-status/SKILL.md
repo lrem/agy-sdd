@@ -21,7 +21,7 @@ Update the status of a PRD, ADR, or spec, **preserving the file's existing statu
    - Identifier: `PRD-XXXX`, `ADR-XXXX`, or `SPEC-XXXX` (or a capability name for specs)
    - Status: the new status value
 
-2. **If identifier is missing**: Scan for available PRDs (only when `{prd-dir}` exists — `{prd-dir}/PRD-*.md`), ADRs (`{adr-dir}`), and specs (`{spec-dir}`), present a list with current statuses (using `skills/sdd-graph/lib/summary.py catalog` or the **Format Detection** algorithm in Step 4a so legacy-format files render their actual status, not blank), and use `ask_question` to ask which to update. Skip PRDs silently when `{prd-dir}` does not exist.
+2. **If identifier is missing**: Scan for available PRDs (only when `{prd-dir}` exists — `{prd-dir}/PRD-*.md`), ADRs (`{adr-dir}`), and specs (`{spec-dir}`), present a list with current statuses (using `python3 {plugin-root}/skills/sdd-graph/lib/summary.py catalog --root .` or the **Format Detection** algorithm in Step 4a so legacy-format files render their actual status, not blank), and use `ask_question` to ask which to update. Skip PRDs silently when `{prd-dir}` does not exist.
 
 3. **If status is missing**: Show the current status and use `ask_question` to ask what to change it to. Show valid options:
    - ADR statuses: `proposed`, `accepted`, `deprecated`, `superseded`

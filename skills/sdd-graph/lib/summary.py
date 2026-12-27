@@ -69,6 +69,11 @@ _LIST_ITEM_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+\.)[ \t]+(.+?)[ \t]*$")
 _CHECKED_ITEM_RE = re.compile(r"^\[[xX]\]\s*")
 _ID_NUM_RE = re.compile(r"(\d+)")
 _TITLE_PREFIX_RE = re.compile(r"^(?:ADR|SPEC|PRD)-\d{4}\s*:\s*", re.IGNORECASE)
+_LEADING_STATUS_RE = re.compile(r"([A-Za-z][A-Za-z0-9-]*)")
+_ARTIFACT_REF_RE = re.compile(
+    r"\[[\w.-]+\]/(?:ADR|SPEC|PRD)-\d{4}|(?:ADR|SPEC|PRD)-\d{4}",
+    re.IGNORECASE,
+)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"'`(\[])")
 _NON_BREAKING_ABBREV_RE = re.compile(
     r"(?:\be\.g|\bi\.e|\bvs|\betc|\bfig|\bsec|\bref|\bno|\bv\d+)\.$",
@@ -78,8 +83,8 @@ _NON_BREAKING_ABBREV_RE = re.compile(
 # Skills table parsing.
 _SKILLS_HEADING_RE = re.compile(r"^###\s+SDD Skills\s*$", re.MULTILINE)
 _ANY_HEADING_RE = re.compile(r"^#{1,3}\s+", re.MULTILINE)
-_GFM_ROW_RE = re.compile(r"^\|(.+?)\|(.+?)\|[ \t]*$")
 _GFM_SEP_RE = re.compile(r"^\|[\s:|-]+\|[ \t]*$")
+_UNESCAPED_PIPE_SPLIT_RE = re.compile(r"(?<!\\)\|")
 
 
 # ---------------------------------------------------------------------------
@@ -116,6 +121,14 @@ class SkillRow:
 
 
 @dataclass
+class ExistingSkillsTable:
+    header_row: str
+    separator_row: str
+    col_count: int
+    rows: list[SkillRow]
+
+
+@dataclass
 class CatalogResult:
     root: str
     mode: str  # "single" | "module" | "workspace"
@@ -137,6 +150,30 @@ def _strip_frontmatter(text: str) -> str:
     return _FRONTMATTER_STRIP_RE.sub("", text, count=1)
 
 
+def _leading_status_word(raw: str | None) -> str | None:
+    """Return the normalized leading status keyword from a status string."""
+    if not raw:
+        return None
+    cleaned = raw.strip().strip("*`'\"").strip()
+    m = _LEADING_STATUS_RE.match(cleaned)
+    return m.group(1).lower() if m else None
+
+
+def _extract_artifact_refs(text: str | None) -> list[str]:
+    """Extract artifact IDs (including `[module]/ID`) from free text."""
+    if not text:
+        return []
+    refs: list[str] = []
+    for m in _ARTIFACT_REF_RE.finditer(text):
+        token = m.group(0)
+        if "/" in token:
+            mod, art_id = token.split("/", 1)
+            refs.append(f"{mod}/{art_id.upper()}")
+        else:
+            refs.append(token.upper())
+    return refs
+
+
 def _strip_refinement(raw: str) -> tuple[str, str | None]:
     """Split trailing parenthetical refinement note from an inline value."""
     cleaned = raw.strip()
@@ -152,10 +189,12 @@ def _strip_refinement(raw: str) -> tuple[str, str | None]:
     return lead, note
 
 
-def _scan_inline_metadata(text: str, window: int = 30) -> tuple[str | None, str | None, str | None]:
+def _scan_inline_metadata_raw(
+    text: str, window: int = 30
+) -> tuple[str | None, str | None, str | None, str | None]:
     """Scan up to `window` lines after the first H1 for inline Status/Date bullets.
 
-    Returns `(status, refinement_note, date)`.
+    Returns `(status_lead, refinement_note, date, raw_status)`.
     If no H1 is found, scans the first `window` lines after frontmatter.
     Ignores fenced code blocks.
     """
@@ -174,6 +213,7 @@ def _scan_inline_metadata(text: str, window: int = 30) -> tuple[str | None, str 
             break
 
     status: str | None = None
+    raw_status: str | None = None
     refinement: str | None = None
     date: str | None = None
     in_fence = False
@@ -186,9 +226,11 @@ def _scan_inline_metadata(text: str, window: int = 30) -> tuple[str | None, str 
         if status is None:
             sm = _INLINE_STATUS_RE.match(line)
             if sm:
-                lead, note = _strip_refinement(sm.group(1))
+                raw_val = sm.group(1).strip()
+                lead, note = _strip_refinement(raw_val)
                 if lead:
                     status = lead
+                    raw_status = raw_val
                     refinement = note
         if date is None:
             dm = _INLINE_DATE_RE.match(line)
@@ -198,6 +240,12 @@ def _scan_inline_metadata(text: str, window: int = 30) -> tuple[str | None, str 
                     date = val
         if status is not None and date is not None:
             break
+    return status, refinement, date, raw_status
+
+
+def _scan_inline_metadata(text: str, window: int = 30) -> tuple[str | None, str | None, str | None]:
+    """Scan up to `window` lines after the first H1 for inline Status/Date bullets."""
+    status, refinement, date, _ = _scan_inline_metadata_raw(text, window=window)
     return status, refinement, date
 
 
@@ -208,7 +256,9 @@ def extract_status_metadata(
 
     Supports YAML frontmatter (`status:`) and H1-anchored inline bullets
     (`- **Status:** ...`, `* Status: ...`, `+ Status: ...`). Flags
-    `dual_format=True` when both carry a status value.
+    `dual_format=True` when both carry a status value. Normalizes the status
+    value to its leading status keyword (e.g., `"Superseded by ADR-0002"` ->
+    `"superseded"`).
     """
     yaml_status = graph._str_or_none(fm.get("status"))
     yaml_date = graph._str_or_none(fm.get("date"))
@@ -217,7 +267,7 @@ def extract_status_metadata(
     if yaml_status and inline_status:
         norm_yaml, yaml_note = _strip_refinement(yaml_status)
         return (
-            norm_yaml.lower() if norm_yaml else None,
+            _leading_status_word(norm_yaml),
             "dual-format",
             True,
             yaml_note or refinement,
@@ -226,7 +276,7 @@ def extract_status_metadata(
     if yaml_status:
         norm_yaml, yaml_note = _strip_refinement(yaml_status)
         return (
-            norm_yaml.lower() if norm_yaml else None,
+            _leading_status_word(norm_yaml),
             "yaml-frontmatter",
             False,
             yaml_note,
@@ -234,13 +284,32 @@ def extract_status_metadata(
         )
     if inline_status:
         return (
-            inline_status.lower(),
+            _leading_status_word(inline_status),
             "inline-bullet",
             False,
             refinement,
             yaml_date or inline_date,
         )
     return None, "none", False, None, yaml_date or inline_date
+
+
+def _extract_superseded_by(
+    text: str,
+    fm: dict[str, object],
+    status: str | None,
+    refinement: str | None,
+) -> list[str]:
+    """Combine frontmatter `superseded-by` with IDs referenced in a superseded status."""
+    refs = list(_as_str_list(fm.get("superseded-by")))
+    if _leading_status_word(status) == "superseded":
+        yaml_status = graph._str_or_none(fm.get("status"))
+        if yaml_status:
+            refs.extend(_extract_artifact_refs(yaml_status))
+        else:
+            _, _, _, raw_inline = _scan_inline_metadata_raw(text)
+            refs.extend(_extract_artifact_refs(raw_inline))
+        refs.extend(_extract_artifact_refs(refinement))
+    return sorted(set(refs))
 
 
 def _as_str_list(value: object) -> list[str]:
@@ -305,13 +374,19 @@ def _extract_first_prose(body: str) -> str:
     return "\n".join(out)
 
 
-def _clean_section_prose(section: str) -> str:
-    """Collect leading prose text from a section, skipping comments, fences, and subheadings."""
-    cleaned = _HTML_COMMENT_RE.sub("", section)
-    paras: list[str] = []
-    buf: list[str] = []
+def _line_indent(line: str) -> int:
+    expanded = line.expandtabs(4)
+    return len(expanded) - len(expanded.lstrip(" "))
+
+
+def _collect_top_level_list_items(
+    lines: list[str], start_idx: int, limit: int = 3
+) -> list[str]:
+    """Collect up to `limit` top-level list items starting at `start_idx`."""
+    items: list[str] = []
+    base_indent: int | None = None
     in_fence = False
-    for raw in cleaned.splitlines():
+    for raw in lines[start_idx:]:
         if _FENCE_RE.match(raw):
             in_fence = not in_fence
             continue
@@ -319,9 +394,83 @@ def _clean_section_prose(section: str) -> str:
             continue
         stripped = raw.strip()
         if _H3_RE.match(stripped):
-            if buf or paras:
-                break
+            break
+        if not stripped:
             continue
+        m = _LIST_ITEM_RE.match(raw)
+        if not m:
+            if items:
+                break
+            break
+        indent = _line_indent(raw)
+        if base_indent is None:
+            base_indent = indent
+        if indent > base_indent:
+            continue
+        item_text = re.sub(r"\s+", " ", m.group(1)).strip()
+        if item_text:
+            items.append(item_text)
+            if len(items) >= limit:
+                break
+    return items
+
+
+def _join_list_items(items: list[str]) -> str:
+    """Join list items into clean prose without dangling punctuation."""
+    cleaned: list[str] = []
+    for item in items:
+        s = item.rstrip(" ,;:")
+        if not s:
+            continue
+        cleaned.append(s)
+    if not cleaned:
+        return ""
+    if any(s[-1] in ".!?" for s in cleaned):
+        normalized = [s if s[-1] in ".!?" else f"{s}." for s in cleaned]
+        return " ".join(normalized)
+    return "; ".join(cleaned) + "."
+
+
+def _clean_section_prose(section: str) -> str:
+    """Collect leading prose text from a section, skipping comments, fences, and subheadings.
+
+    Handles bullet-only sections, empty sections before `### `, and colon
+    lead-in sentences followed by list items.
+    """
+    cleaned = _HTML_COMMENT_RE.sub("", section)
+    lines = cleaned.splitlines()
+    paras: list[str] = []
+    buf: list[str] = []
+    in_fence = False
+
+    def _finish_with_list(list_start_idx: int) -> str:
+        if buf:
+            paras.append(" ".join(buf))
+            buf.clear()
+        if not paras:
+            items = _collect_top_level_list_items(lines, list_start_idx, limit=3)
+            return _join_list_items(items)
+        combined = re.sub(r"\s+", " ", " ".join(paras)).strip()
+        if combined.endswith(":"):
+            sents = _split_sentences(combined)
+            if len(sents) >= 2:
+                return " ".join(sents[:-1]).strip()
+            items = _collect_top_level_list_items(lines, list_start_idx, limit=3)
+            joined = _join_list_items(items)
+            if joined:
+                return f"{combined} {joined}"
+            return combined.rstrip(":")
+        return combined
+
+    for idx, raw in enumerate(lines):
+        if _FENCE_RE.match(raw):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        stripped = raw.strip()
+        if _H3_RE.match(stripped):
+            break
         if not stripped:
             if buf:
                 paras.append(" ".join(buf))
@@ -334,15 +483,16 @@ def _clean_section_prose(section: str) -> str:
                 paras.append(" ".join(buf))
                 buf = []
             continue
-        if _LIST_ITEM_RE.match(raw) and not buf:
-            # Skip bullet-only blocks if we already have prose; otherwise take content.
-            if paras:
-                break
-            continue
+        if _LIST_ITEM_RE.match(raw):
+            return _finish_with_list(idx)
         buf.append(stripped)
     if buf:
         paras.append(" ".join(buf))
     text = re.sub(r"\s+", " ", " ".join(paras)).strip()
+    if text.endswith(":"):
+        sents = _split_sentences(text)
+        if len(sents) >= 2:
+            text = " ".join(sents[:-1]).strip()
     return text
 
 
@@ -404,11 +554,12 @@ def _count_spec_structure(body: str) -> tuple[int, int]:
 
 
 def _count_open_questions(body: str) -> int:
-    """Count unresolved list items under `## Open questions` (case-insensitive)."""
+    """Count unresolved top-level list items under `## Open questions` (case-insensitive)."""
     section = _extract_section(body, ("open questions",))
     if not section:
         return 0
     count = 0
+    base_indent: int | None = None
     in_fence = False
     for line in section.splitlines():
         if _FENCE_RE.match(line):
@@ -419,6 +570,11 @@ def _count_open_questions(body: str) -> int:
         m = _LIST_ITEM_RE.match(line)
         if not m:
             continue
+        indent = _line_indent(line)
+        if base_indent is None:
+            base_indent = indent
+        if indent > base_indent:
+            continue
         item = m.group(1).strip()
         if not item:
             continue
@@ -427,7 +583,7 @@ def _count_open_questions(body: str) -> int:
         if item.startswith("~~") and item.endswith("~~"):
             continue
         item_stripped = re.sub(r"^\[ \]\s*", "", item).strip()
-        if item_stripped.lower().rstrip(".") in ("none", "n/a", "tbd", "no open questions"):
+        if item_stripped.lower().rstrip(".") in ("none", "n/a", "no open questions"):
             continue
         count += 1
     return count
@@ -457,11 +613,55 @@ def _clean_title(raw_title: str, artifact_id: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _is_inside(child: Path, parent: Path) -> bool:
+    try:
+        child.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _find_enclosing_git_root(start: Path) -> Path | None:
+    cur = start.resolve()
+    while True:
+        if (cur / ".git").exists():
+            return cur
+        parent = cur.parent
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def _resolve_root_ancestor(root: Path) -> tuple[Path, list[graph.Module], tuple[Path, Path, Path], str | None]:
+    """If `root` has no modules or artifact dirs, walk up to the enclosing git root."""
+    modules = graph.detect_workspace(root)
+    paths = graph._read_module_artifact_paths(root)
+    if modules or any(d.is_dir() for d in paths):
+        return root, modules, paths, None
+
+    git_root = _find_enclosing_git_root(root)
+    if git_root is not None and git_root != root:
+        cur = root.parent
+        while True:
+            cand_modules = graph.detect_workspace(cur)
+            cand_paths = graph._read_module_artifact_paths(cur)
+            if cand_modules or any(d.is_dir() for d in cand_paths):
+                note = (
+                    f"No SDD artifact directories found under {root}; "
+                    f"resolved ancestor root {cur}."
+                )
+                return cur, cand_modules, cand_paths, note
+            if cur == git_root or cur.parent == cur:
+                break
+            cur = cur.parent
+    return root, modules, paths, None
+
+
 def _build_module_artifacts(
     root: Path,
-    adr_dir: Path,
-    spec_dir: Path,
-    prd_dir: Path,
+    adr_dir: Path | None,
+    spec_dir: Path | None,
+    prd_dir: Path | None,
     module_name: str | None,
 ) -> tuple[list[ArtifactSummary], list[str]]:
     artifacts: list[ArtifactSummary] = []
@@ -469,7 +669,8 @@ def _build_module_artifacts(
     superseded_by_map: dict[str, set[str]] = {}
 
     # 1. PRDs
-    for prd_id, path, fm in graph.discover_prds(prd_dir):
+    prd_entries = graph.discover_prds(prd_dir) if prd_dir is not None else []
+    for prd_id, path, fm in prd_entries:
         text = graph._read_text(path)
         body = _strip_frontmatter(text)
         status, status_fmt, dual, refinement, date = extract_status_metadata(text, fm)
@@ -496,7 +697,7 @@ def _build_module_artifacts(
                 dual_format=dual,
                 refinement_note=refinement,
                 date=date,
-                superseded_by=_as_str_list(fm.get("superseded-by")),
+                superseded_by=_extract_superseded_by(text, fm, status, refinement),
                 path=_display_rel_path(path, root),
                 summary=summary,
                 key_decision=key_decision,
@@ -505,7 +706,8 @@ def _build_module_artifacts(
         )
 
     # 2. ADRs
-    for adr_id, path, fm in graph.discover_adrs(adr_dir):
+    adr_entries = graph.discover_adrs(adr_dir) if adr_dir is not None else []
+    for adr_id, path, fm in adr_entries:
         if path.name in _EXCLUDED_ADR_FILES:
             continue
         text = graph._read_text(path)
@@ -537,7 +739,7 @@ def _build_module_artifacts(
                 dual_format=dual,
                 refinement_note=refinement,
                 date=date,
-                superseded_by=_as_str_list(fm.get("superseded-by")),
+                superseded_by=_extract_superseded_by(text, fm, status, refinement),
                 path=_display_rel_path(path, root),
                 summary=summary,
                 key_decision=key_decision,
@@ -545,7 +747,8 @@ def _build_module_artifacts(
         )
 
     # 3. Specs
-    for spec_id, path, fm in graph.discover_specs(spec_dir):
+    spec_entries = graph.discover_specs(spec_dir) if spec_dir is not None else []
+    for spec_id, path, fm in spec_entries:
         text = graph._read_text(path)
         body = _strip_frontmatter(text)
         status, status_fmt, dual, refinement, date = extract_status_metadata(text, fm)
@@ -576,7 +779,7 @@ def _build_module_artifacts(
                 dual_format=dual,
                 refinement_note=refinement,
                 date=date,
-                superseded_by=_as_str_list(fm.get("superseded-by")),
+                superseded_by=_extract_superseded_by(text, fm, status, refinement),
                 path=_display_rel_path(path, root),
                 summary=summary,
                 key_decision=key_decision,
@@ -595,12 +798,27 @@ def _build_module_artifacts(
     return artifacts, warnings
 
 
+def _root_non_overlapping_paths(
+    root_paths: tuple[Path, Path, Path], modules: list[graph.Module]
+) -> tuple[Path | None, Path | None, Path | None]:
+    """Return root artifact dirs that do not resolve inside any discovered module dir."""
+    filtered: list[Path | None] = []
+    for d in root_paths:
+        if any(_is_inside(d, mod.root) for mod in modules):
+            filtered.append(None)
+        else:
+            filtered.append(d)
+    return (filtered[0], filtered[1], filtered[2])
+
+
 def build_catalog(root: Path, module_filter: str | None = None) -> CatalogResult:
     root = root.resolve()
-    modules = graph.detect_workspace(root)
+    root, modules, root_paths, ancestor_note = _resolve_root_ancestor(root)
 
     all_artifacts: list[ArtifactSummary] = []
     warnings: list[str] = []
+    if ancestor_note:
+        warnings.append(ancestor_note)
     module_names: list[str] = []
 
     if module_filter:
@@ -609,19 +827,49 @@ def build_catalog(root: Path, module_filter: str | None = None) -> CatalogResult
                 f"No workspace modules detected under {root}; omit --module or configure workspace modules."
             )
         matched = [m for m in modules if m.name == module_filter]
-        if not matched:
+        if matched:
+            mod = matched[0]
+            mode = "module"
+            module_names = [mod.name]
+            all_artifacts, mod_warns = _build_module_artifacts(
+                mod.root, mod.adr_dir, mod.spec_dir, mod.prd_dir, module_name=None
+            )
+            warnings.extend(mod_warns)
+        elif module_filter == "root":
+            r_adr, r_spec, r_prd = _root_non_overlapping_paths(root_paths, modules)
+            root_arts, root_warns = _build_module_artifacts(
+                root, r_adr, r_spec, r_prd, module_name=None
+            )
+            if not root_arts:
+                available = ", ".join(sorted(m.name for m in modules))
+                raise ValueError(
+                    f"Unknown module {module_filter!r}. Available modules: {available}"
+                )
+            mode = "module"
+            module_names = ["root"]
+            all_artifacts = root_arts
+            warnings.extend(root_warns)
+        else:
             available = ", ".join(sorted(m.name for m in modules))
+            r_adr, r_spec, r_prd = _root_non_overlapping_paths(root_paths, modules)
+            root_arts, _ = _build_module_artifacts(
+                root, r_adr, r_spec, r_prd, module_name="root"
+            )
+            if root_arts:
+                available = f"root, {available}"
             raise ValueError(
                 f"Unknown module {module_filter!r}. Available modules: {available}"
             )
-        mod = matched[0]
-        mode = "module"
-        module_names = [mod.name]
-        all_artifacts, warnings = _build_module_artifacts(
-            mod.root, mod.adr_dir, mod.spec_dir, mod.prd_dir, module_name=None
-        )
     elif modules:
         mode = "workspace"
+        r_adr, r_spec, r_prd = _root_non_overlapping_paths(root_paths, modules)
+        root_arts, root_warns = _build_module_artifacts(
+            root, r_adr, r_spec, r_prd, module_name="root"
+        )
+        if root_arts:
+            module_names.append("root")
+            all_artifacts.extend(root_arts)
+            warnings.extend(root_warns)
         for mod in sorted(modules, key=lambda m: m.name):
             module_names.append(mod.name)
             arts, warns = _build_module_artifacts(
@@ -631,10 +879,17 @@ def build_catalog(root: Path, module_filter: str | None = None) -> CatalogResult
             warnings.extend(warns)
     else:
         mode = "single"
-        adr_dir, spec_dir, prd_dir = graph._read_module_artifact_paths(root)
-        all_artifacts, warnings = _build_module_artifacts(
+        adr_dir, spec_dir, prd_dir = root_paths
+        if not any(d.is_dir() for d in (adr_dir, spec_dir, prd_dir)):
+            warnings.append(
+                f"No SDD artifact directories found under {root} "
+                f"(checked {adr_dir}, {spec_dir}, {prd_dir}). "
+                "Verify --root points to the project root."
+            )
+        all_artifacts, mod_warns = _build_module_artifacts(
             root, adr_dir, spec_dir, prd_dir, module_name=None
         )
+        warnings.extend(mod_warns)
 
     all_artifacts.sort(key=_natural_id_key)
 
@@ -647,7 +902,8 @@ def build_catalog(root: Path, module_filter: str | None = None) -> CatalogResult
         bucket = kind_to_bucket[art.kind]
         if art.status:
             has_status[bucket] = True
-        is_non_auth = art.status in NON_AUTHORITATIVE_STATUSES if art.status else False
+        lead_word = _leading_status_word(art.status)
+        is_non_auth = lead_word in NON_AUTHORITATIVE_STATUSES if lead_word else False
         target = non_auth[bucket] if is_non_auth else auth[bucket]
         target.append(asdict(art))
 
@@ -807,7 +1063,7 @@ def render_catalog_markdown(catalog: CatalogResult) -> str:
         lines.append("")
         for item in all_non_auth:
             prefix_id = _format_prefixed_id(item)
-            status = item.get("status")
+            status = _leading_status_word(str(item.get("status") or ""))
             sup_by = item.get("superseded_by") or []
             if status == "superseded":
                 if sup_by:
@@ -899,32 +1155,67 @@ def discover_skills(plugin_root: Path) -> tuple[list[SkillRow], str]:
     return ordered, source
 
 
-def _parse_existing_skills_table(memory_text: str) -> list[SkillRow]:
-    """Extract existing rows from the `### SDD Skills` GFM table."""
+def _split_gfm_cells(line: str) -> list[str]:
+    """Split a pipe-delimited GFM table row into trimmed cells."""
+    stripped = line.strip()
+    if not (stripped.startswith("|") and stripped.endswith("|")):
+        return []
+    inner = stripped[1:-1]
+    return [c.strip() for c in _UNESCAPED_PIPE_SPLIT_RE.split(inner)]
+
+
+def _parse_existing_skills_table(memory_text: str) -> ExistingSkillsTable | None:
+    """Extract existing header, separator, column count, and rows from `### SDD Skills`."""
     h = _SKILLS_HEADING_RE.search(memory_text)
     if not h:
-        return []
+        return None
     rest = memory_text[h.end() :]
     next_h = _ANY_HEADING_RE.search(rest)
     section = rest[: next_h.start()] if next_h else rest
 
+    header_row: str | None = None
+    separator_row: str | None = None
+    col_count = 2
+    pending_header: tuple[str, int] | None = None
     rows: list[SkillRow] = []
+
     for line in section.splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
             continue
         if _GFM_SEP_RE.match(stripped):
+            if pending_header is not None and separator_row is None:
+                header_row, col_count = pending_header
+                separator_row = stripped
+                pending_header = None
             continue
-        m = _GFM_ROW_RE.match(stripped)
-        if not m:
+        cells = _split_gfm_cells(stripped)
+        if len(cells) < 2:
             continue
-        col1 = m.group(1).strip()
-        col2 = m.group(2).strip()
+        col1 = cells[0]
+        col2 = cells[1]
         clean_name = col1.strip("`").strip()
+        if separator_row is None and pending_header is None:
+            if clean_name.lower() == "skill":
+                pending_header = (stripped, len(cells))
+                continue
         if clean_name.lower() == "skill" or not clean_name:
             continue
         rows.append(SkillRow(name=clean_name, purpose=col2, raw_row=stripped))
-    return rows
+
+    if header_row is None or separator_row is None:
+        if not rows:
+            return None
+        header_row = "| Skill | Purpose |"
+        separator_row = "|-------|---------|"
+        col_count = 2
+
+    return ExistingSkillsTable(
+        header_row=header_row,
+        separator_row=separator_row,
+        col_count=col_count,
+        rows=rows,
+    )
 
 
 def merge_skills_table(
@@ -957,13 +1248,19 @@ def merge_skills_table(
     return merged, added
 
 
-def render_skills_table(rows: list[SkillRow]) -> str:
-    lines = ["| Skill | Purpose |", "|-------|---------|"]
+def render_skills_table(
+    rows: list[SkillRow],
+    header_row: str = "| Skill | Purpose |",
+    separator_row: str = "|-------|---------|",
+    col_count: int = 2,
+) -> str:
+    lines = [header_row, separator_row]
+    extra_cells = "  |" * max(0, col_count - 2)
     for row in rows:
         if row.raw_row is not None:
             lines.append(row.raw_row)
         else:
-            lines.append(f"| `{row.name}` | {_escape_cell(row.purpose)} |")
+            lines.append(f"| `{row.name}` | {_escape_cell(row.purpose)} |{extra_cells}")
     return "\n".join(lines) + "\n"
 
 
@@ -973,10 +1270,23 @@ def build_skills_table(
     plugin_root = plugin_root.resolve()
     generated, order_source = discover_skills(plugin_root)
     existing: list[SkillRow] = []
+    header_row = "| Skill | Purpose |"
+    separator_row = "|-------|---------|"
+    col_count = 2
     if memory_file is not None and memory_file.is_file():
-        existing = _parse_existing_skills_table(graph._read_text(memory_file))
+        parsed = _parse_existing_skills_table(graph._read_text(memory_file))
+        if parsed is not None:
+            existing = parsed.rows
+            header_row = parsed.header_row
+            separator_row = parsed.separator_row
+            col_count = parsed.col_count
     merged, added = merge_skills_table(generated, existing)
-    table = render_skills_table(merged)
+    table = render_skills_table(
+        merged,
+        header_row=header_row,
+        separator_row=separator_row,
+        col_count=col_count,
+    )
     return {
         "plugin_root": str(plugin_root),
         "memory_file": str(memory_file) if memory_file is not None else None,
@@ -1049,6 +1359,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: root directory does not exist: {root}", file=sys.stderr)
                 return 2
             result = build_catalog(root, module_filter=args.module)
+            for w in result.warnings:
+                if w.startswith("No SDD artifact directories found under ") and "Verify --root" in w:
+                    print(f"warning: {w}", file=sys.stderr)
             if args.format == "json":
                 print(json.dumps(asdict(result), indent=2))
             else:
