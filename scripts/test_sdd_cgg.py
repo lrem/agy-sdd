@@ -255,6 +255,56 @@ class TestSddCgg(unittest.TestCase):
     def test_invalid_timeout_returns_2(self) -> None:
         proc = _run_cli(".", "--timeout", "0")
         self.assertEqual(proc.returncode, 2)
+        proc_nan = _run_cli(".", "--timeout", "nan")
+        self.assertEqual(proc_nan.returncode, 2)
+
+    def test_dangling_hash_prefixed_edge_is_dropped(self) -> None:
+        raw = textwrap.dedent(
+            """
+            graph TD
+                foo[foo]
+                bar[bar]
+                abc12345_foo --> bar
+                foo --> bar
+            """
+        )
+        mermaid, kept, omitted = sdd_cgg.normalize_mermaid(raw)
+        assert mermaid is not None
+        self.assertEqual(kept, 2)
+        self.assertEqual(omitted, 0)
+        self.assertEqual(mermaid.count("foo --> bar"), 1)
+        # Ensure undeclared hash-prefixed node does NOT attach when foo is absent.
+        raw_absent = textwrap.dedent(
+            """
+            graph TD
+                foo[foo]
+                bar[bar]
+                abc12345_foo --> bar
+            """
+        )
+        mermaid2, _, _ = sdd_cgg.normalize_mermaid(raw_absent)
+        assert mermaid2 is not None
+        self.assertNotIn("-->", mermaid2)
+
+    def test_inline_node_declarations_on_edge_lines(self) -> None:
+        raw = textwrap.dedent(
+            """
+            graph LR
+                a[alpha] -- call-site --> b[beta]
+                b -. async .-> c([gamma])
+                ghost --> a
+            """
+        )
+        mermaid, kept, omitted = sdd_cgg.normalize_mermaid(raw)
+        assert mermaid is not None
+        self.assertEqual(kept, 3)
+        self.assertEqual(omitted, 0)
+        self.assertIn("    a[alpha]", mermaid)
+        self.assertIn("    b[beta]", mermaid)
+        self.assertIn("    c([gamma])", mermaid)
+        self.assertIn("    a -- call-site --> b", mermaid)
+        self.assertIn("    b -. async .-> c", mermaid)
+        self.assertNotIn("ghost", mermaid)
 
 
 if __name__ == "__main__":

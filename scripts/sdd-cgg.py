@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -48,14 +49,12 @@ _HEADER_RE = re.compile(r"^\s*(?:graph|flowchart)\s+(?:TD|TB|BT|LR|RL)\b", re.IG
 _HASH_PREFIX_RE = re.compile(
     r"^(?:0x[0-9a-fA-F]+|(?=[0-9a-fA-F]*[0-9])[0-9a-fA-F]{6,})_([A-Za-z_][A-Za-z0-9_]*)$"
 )
-_NODE_SHAPE_RE = re.compile(
-    r"^\s*([A-Za-z0-9_]+)\s*"
-    r"(\(\[.*?\]\)|\[\[.*?\]\]|\[\(.*?\)\]|\(\(.*?\)\)|\[.*?\]|\(.*?\)|\{.*?\})\s*;?\s*$"
-)
+_SHAPE_ATOM = r"(?:\(\[.*?\]\)|\[\[.*?\]\]|\[\(.*?\)\]|\(\(.*?\)\)|\{\{.*?\}\}|\[/.*?/\]|\[.*?\]|\(.*?\)|\{.*?\})"
+_NODE_SHAPE_RE = re.compile(rf"^\s*([A-Za-z0-9_]+)\s*({_SHAPE_ATOM})\s*;?\s*$")
 _EDGE_RE = re.compile(
-    r"^\s*([A-Za-z0-9_]+)(?:\s*(?:\[.*?\]|\(.*?\)|\{.*?\}))?\s*"
-    r"(-->\|[^|]*\||--\s+[^-]+?\s+-->|-->|-\.->|==>)\s*"
-    r"([A-Za-z0-9_]+)(?:\s*(?:\[.*?\]|\(.*?\)|\{.*?\}))?\s*;?\s*$"
+    rf"^\s*([A-Za-z0-9_]+)(?:\s*({_SHAPE_ATOM}))?\s*"
+    r"(-->\|[^|]*\||--\s+.+?\s+-->|-\.\s+.+?\s+\.->|==\s+.+?\s+==>|-->|-\.->|==>)\s*"
+    rf"([A-Za-z0-9_]+)(?:\s*({_SHAPE_ATOM}))?\s*;?\s*$"
 )
 
 
@@ -110,7 +109,17 @@ def normalize_mermaid(raw: str, max_nodes: int = 20) -> tuple[str | None, int, i
 
         edge_match = _EDGE_RE.match(line)
         if edge_match:
-            src, arrow, dst = edge_match.group(1), edge_match.group(2).strip(), edge_match.group(3)
+            src, src_shape, arrow, dst, dst_shape = (
+                edge_match.group(1),
+                edge_match.group(2),
+                edge_match.group(3).strip(),
+                edge_match.group(4),
+                edge_match.group(5),
+            )
+            if src_shape:
+                raw_nodes.setdefault(src, src_shape.strip())
+            if dst_shape:
+                raw_nodes.setdefault(dst, dst_shape.strip())
             raw_edges.append((src, arrow, dst))
             continue
 
@@ -124,7 +133,6 @@ def normalize_mermaid(raw: str, max_nodes: int = 20) -> tuple[str | None, int, i
 
     # Strip memory-address / hex-hash prefixes with deterministic collision handling.
     id_map: dict[str, str] = {}
-    used_counts: Counter[str] = Counter()
     used_ids: set[str] = set()
 
     # Reserve unstripped IDs first so non-prefixed symbols keep their exact names.
@@ -133,7 +141,6 @@ def normalize_mermaid(raw: str, max_nodes: int = 20) -> tuple[str | None, int, i
         if clean == nid:
             id_map[nid] = nid
             used_ids.add(nid)
-            used_counts[nid] = 1
 
     for nid in sorted(raw_nodes):
         if nid in id_map:
@@ -153,13 +160,11 @@ def normalize_mermaid(raw: str, max_nodes: int = 20) -> tuple[str | None, int, i
         norm_id = id_map[nid]
         nodes[norm_id] = raw_nodes[nid]
 
-    # Remap edges and drop any referencing undeclared nodes before degree scoring.
+    # Remap edges using declared IDs only so undeclared hash-prefixed endpoints drop as dangling.
     valid_edges: set[tuple[str, str, str]] = set()
     for src, arrow, dst in raw_edges:
-        nsrc = id_map.get(src, _strip_hash_prefix(src))
-        ndst = id_map.get(dst, _strip_hash_prefix(dst))
-        if nsrc in nodes and ndst in nodes:
-            valid_edges.add((nsrc, arrow, ndst))
+        if src in id_map and dst in id_map:
+            valid_edges.add((id_map[src], arrow, id_map[dst]))
 
     degrees: Counter[str] = Counter()
     for src, _arrow, dst in valid_edges:
@@ -323,8 +328,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
-    if args.timeout_secs <= 0:
-        print("error: --timeout must be > 0", file=sys.stderr)
+    if not math.isfinite(args.timeout_secs) or args.timeout_secs <= 0:
+        print("error: --timeout must be finite and > 0", file=sys.stderr)
         return 2
     if args.max_nodes <= 0:
         print("error: --max-nodes must be > 0", file=sys.stderr)

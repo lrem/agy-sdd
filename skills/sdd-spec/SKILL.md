@@ -94,7 +94,7 @@ When creating a new spec from scratch, both files are created together — align
       - `sdd-cgg.py` handles availability checks, subprocess timeout (30s, cross-platform), unsupported-language `warnings`, 20-node cap, and deterministic Mermaid normalization automatically; on any non-`"ok"` `status`, emit `error`/`warnings` and write `spec.md` without an `## Implementation` section
       - In workspace mode, scope `<target-path>` to the module directory per § "Workspace-Mode Scoping"
 
-   5. **Build the `## Implementation` section**: Append to the in-memory `spec.md` draft (not yet on disk):
+   4. **Build the `## Implementation` section**: Append to the in-memory `spec.md` draft (not yet on disk):
 
       ```markdown
       ## Implementation
@@ -117,7 +117,7 @@ When creating a new spec from scratch, both files are created together — align
       ```
       ```
 
-   6. **Before/after for `--update`**: When running `sdd-spec --update SPEC-XXXX` and the existing `spec.md` already contains an `## Implementation` section, produce **side-by-side** Mermaid blocks labeled "Before" and "After":
+   5. **Before/after for `--update`**: When running `sdd-spec --update SPEC-XXXX` and the existing `spec.md` already contains an `## Implementation` section, produce **side-by-side** Mermaid blocks labeled "Before" and "After":
 
       ```markdown
       ### Call Graph
