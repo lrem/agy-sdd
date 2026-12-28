@@ -81,6 +81,29 @@ class BuildPreviewTests(unittest.TestCase):
             self.assertNotIn(":root", html)
             self.assertNotIn("</script><script>alert(1)</script>", html)
             self.assertIn("docs/adrs/ADR-0001-xss.md", html)
+            self.assertIn("<!-- sdd-preview:generated -->", html)
+            self.assertIn('<path d="${d}" fill="none"', html)
+            self.assertNotIn("<line x1=", html)
+
+    def test_third_party_submodule_does_not_empty_preview(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".gitmodules").write_text(
+                '[submodule "third_party/lib"]\n\tpath = third_party/lib\n\turl = https://example.com/lib.git\n',
+                encoding="utf-8",
+            )
+            (root / "third_party/lib").mkdir(parents=True)
+            (root / "third_party/lib/README.md").write_text("# Lib\n", encoding="utf-8")
+            (root / "docs/adrs").mkdir(parents=True)
+            (root / "docs/adrs/ADR-0001-one.md").write_text(
+                "---\nstatus: accepted\n---\n# ADR-0001: One\n", encoding="utf-8"
+            )
+            (root / "docs/adrs/ADR-0002-two.md").write_text(
+                "---\nstatus: accepted\nrelated: [ADR-0001]\n---\n# ADR-0002: Two\n", encoding="utf-8"
+            )
+            data = build_preview.build_preview_data(root)
+            self.assertEqual(data["counts"]["adrs"], 2)  # type: ignore[index]
+            self.assertGreater(data["counts"]["edges"], 0)  # type: ignore[index]
 
     def test_cli_html_json_output_and_bad_root(self) -> None:
         script = SCRIPT_DIR / "build_preview.py"

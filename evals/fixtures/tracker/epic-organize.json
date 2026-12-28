@@ -1,0 +1,58 @@
+{
+  "repo": "example/agy-sdd",
+  "description": "Spec-less epic #22 with child stories #23/#24 and distractors #220/#99 for sdd-organize --epic eval (#227).",
+  "labels": [
+    { "name": "epic", "color": "3E4B9E", "description": "Grouping epic" },
+    { "name": "story", "color": "0075CA", "description": "Implementation story" },
+    { "name": "size/M", "color": "FEF2C0", "description": "Medium story" }
+  ],
+  "projects": [],
+  "issues": [
+    {
+      "number": 22,
+      "title": "Antigravity MCP, ceremony, and skill upgrades",
+      "state": "OPEN",
+      "labels": [{ "name": "epic" }],
+      "assignees": [],
+      "body": "## Stories\n\n- [ ] #23 Bundle MCP config\n- [ ] #24 Add fast summary helper\n",
+      "comments": []
+    },
+    {
+      "number": 23,
+      "title": "Bundle MCP config",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Summary\n\nBundle plugin MCP server config.\n\nPart of #22\n",
+      "comments": []
+    },
+    {
+      "number": 24,
+      "title": "Add fast summary helper",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Summary\n\nAdd summary helper for fast cataloging.\n\nPart of #22\n",
+      "comments": []
+    },
+    {
+      "number": 220,
+      "title": "Unrelated issue under epic 220",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Summary\n\nBelongs to a different epic.\n\nPart of #220\n",
+      "comments": []
+    },
+    {
+      "number": 99,
+      "title": "Loose text mention of 22",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "size/M" }],
+      "assignees": [],
+      "body": "## Summary\n\nThis is part of an unrelated 22-item cleanup batch.\n",
+      "comments": []
+    }
+  ],
+  "pull_requests": []
+}

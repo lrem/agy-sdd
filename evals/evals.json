@@ -2490,7 +2490,7 @@
       "fixture": {
         "repo": "populated",
         "isolated": false,
-        "tracker": "evals/fixtures/tracker/spec-organize-enrich.json"
+        "tracker": "evals/fixtures/tracker/epic-organize.json"
       }
     },
     {

@@ -129,17 +129,17 @@ Read and follow `{plugin-root}/skills/sdd-docs/references/upgrade-mode.md` with 
 
 Zero-install, read-only visual explorer rendered as a standalone Antigravity HTML Artifact using `generative_ui` conventions (no `docs-site/`, no `npm install`, no `.sdd-docs.json`, no Node.js required).
 
-1. **Generate the self-contained HTML explorer** using the bundled stdlib helper `build_preview.py` (which imports `skills/sdd-graph/lib/graph.py` and `summary.py` directly, exporting all real design nodes, authored + derived edges, validation diagnostics, and orphans without copying JSON through the model context):
+1. **Generate the self-contained HTML explorer** directly to the Artifact Directory using the bundled stdlib helper `build_preview.py` (which imports `skills/sdd-graph/lib/graph.py` and `summary.py` directly, exporting all real design nodes, authored + derived edges, validation diagnostics, and orphans without passing the HTML through the model context):
    ```bash
    python3 {plugin-root}/skills/sdd-docs/scripts/build_preview.py \
      --root . [--module <name>] [--compact] \
-     --output <Artifact Directory Path>/scratch/sdd-architecture-preview.html
+     --output <Artifact Directory Path>/sdd-architecture-preview.html
    ```
    (Add `--compact` on very large repos to omit prose summaries. For JSON inspection only, pass `--format json`.)
 
-2. **Publish as a standalone Artifact (Antigravity App only)**: Interactive HTML Artifacts render only in the **Antigravity App**, not headless CLI sessions.
-   - When running in the Antigravity App with an active `<Artifact Directory Path>`, read the generated HTML file and write it to `<Artifact Directory Path>/sdd-architecture-preview.html` via `write_file` with `ArtifactMetadata: { UserFacing: true, RequestFeedback: false, Summary: "Interactive SDD architecture catalog and DAG explorer" }`. Do NOT emit `<agent-embed>` (multi-tab explorers need full-pane space).
-   - **CSP & theming**: `build_preview.py` loads ONLY Antigravity's allowlisted Tailwind script (`https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js`), renders the interactive DAG with inline SVG + vanilla JS, uses Antigravity semantic theme tokens (no `:root` color fallbacks), and shows **repo-relative paths as visible copyable text** (because sandboxed iframes may not open `file://` URLs directly).
+2. **Register as a standalone Artifact (Antigravity App only)**: Interactive HTML Artifacts render only in the **Antigravity App**, not headless CLI sessions.
+   - Do **not** read and rewrite the full HTML file through context. Instead, register the script-written file with a 1-line `edit_file` replacing `<!-- sdd-preview:generated -->` with `<!-- sdd-preview:ready -->` and passing `ArtifactMetadata: { UserFacing: true, RequestFeedback: false, Summary: "Interactive SDD architecture catalog and DAG explorer" }`. Do NOT emit `<agent-embed>` (multi-tab explorers need full-pane space).
+   - **CSP & theming**: `build_preview.py` loads ONLY Antigravity's allowlisted Tailwind script (`https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js`), renders the interactive DAG with curved inline SVG Bezier paths + vanilla JS, uses Antigravity semantic theme tokens (no `:root` color fallbacks), and shows **repo-relative paths as visible copyable text** (because sandboxed iframes may not open `file://` URLs directly).
 
 3. **CLI / non-artifact fallback & report**: When running in the Antigravity CLI or without an active Artifact Directory, fall back cleanly to Markdown output via `summary.py catalog --root . --format markdown` and `graph.py validate --root .` / `orphans --root .` (or offer Scaffold mode). Otherwise link to the generated Artifact and share a concise count summary (PRDs/ADRs/specs, edges, diagnostics, orphans). Do NOT run Step 4 (manifest creation).
 

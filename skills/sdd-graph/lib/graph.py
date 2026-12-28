@@ -446,8 +446,18 @@ def discover_unrecognized_governing(
     return unrecognized
 
 
+def _is_inside(child: Path, parent: Path) -> bool:
+    try:
+        child.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def _walk_code_files(
-    root: Path, excludes: frozenset[str]
+    root: Path,
+    excludes: frozenset[str],
+    excluded_subtrees: tuple[Path, ...] = (),
 ) -> tuple[list[tuple[Path, list[str]]], list[Path], list[tuple[Path, str]]]:
     """Single tree walk that classifies every code file in `root`.
 
@@ -462,9 +472,14 @@ def _walk_code_files(
     edges: list[tuple[Path, list[str]]] = []
     orphans: list[Path] = []
     unrecognized: list[tuple[Path, str]] = []
+    resolved_excludes = tuple(p.resolve() for p in excluded_subtrees)
     for dirpath, dirnames, filenames in os.walk(root):
+        dp = Path(dirpath)
         dirnames[:] = sorted(
-            d for d in dirnames if d not in excludes and not d.startswith(".")
+            d for d in dirnames
+            if d not in excludes
+            and not d.startswith(".")
+            and not any(_is_inside(dp / d, ex) for ex in resolved_excludes)
         )
         for name in sorted(filenames):
             if name.endswith((".md", ".markdown")):
@@ -679,10 +694,11 @@ def _read_module_artifact_paths(module_root: Path) -> tuple[Path, Path, Path]:
 
 def build_graph(
     root: Path,
-    adr_dir: Path,
-    spec_dir: Path,
+    adr_dir: Path | None,
+    spec_dir: Path | None,
     prd_dir: Path | None = None,
     module_name: str | None = None,
+    excluded_subtrees: tuple[Path, ...] = (),
 ) -> Graph:
     """Build the graph for a single module rooted at `root`.
 
@@ -708,7 +724,7 @@ def build_graph(
     # 0. PRD nodes + forward edges. PRDs sit upstream of ADRs (ADR-0036), so
     # they are ingested first; the directory is usually absent, in which case
     # discover_prds returns nothing and the graph is unchanged.
-    for prd_id, path, fm in discover_prds(prd_dir):
+    for prd_id, path, fm in (discover_prds(prd_dir) if prd_dir is not None else []):
         _emit_yaml_errors(g, full_id=prefix + prd_id, fm=fm)
         full_id = prefix + prd_id
         if full_id in g.nodes:
@@ -731,7 +747,7 @@ def build_graph(
         _ingest_edges(g, full_id, fm, PRD_EDGE_FIELDS, prefix)
 
     # 1. ADR nodes + forward edges.
-    for adr_id, path, fm in discover_adrs(adr_dir):
+    for adr_id, path, fm in (discover_adrs(adr_dir) if adr_dir is not None else []):
         _emit_yaml_errors(g, full_id=prefix + adr_id, fm=fm)
         full_id = prefix + adr_id
         if full_id in g.nodes:
@@ -754,7 +770,7 @@ def build_graph(
         _ingest_edges(g, full_id, fm, ADR_EDGE_FIELDS, prefix)
 
     # 2. Spec nodes + forward edges.
-    for spec_id, path, fm in discover_specs(spec_dir):
+    for spec_id, path, fm in (discover_specs(spec_dir) if spec_dir is not None else []):
         _emit_yaml_errors(g, full_id=prefix + spec_id, fm=fm)
         full_id = prefix + spec_id
         if full_id in g.nodes:
@@ -782,7 +798,9 @@ def build_graph(
     # authored in code (per ADR-0020). Downstream verbs that distinguish
     # provenance can read the source-node `kind` (code vs adr/spec) along
     # with the `derived` flag.
-    code_edges, _, unrecognized_governing = _walk_code_files(root, _DEFAULT_CODE_EXCLUDES)
+    code_edges, _, unrecognized_governing = _walk_code_files(
+        root, _DEFAULT_CODE_EXCLUDES, excluded_subtrees=excluded_subtrees
+    )
     for path, ids in code_edges:
         rel = str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
         full_node = prefix + rel
@@ -866,8 +884,42 @@ def build_aggregate_graph(project_root: Path, modules: list[Module]) -> Graph:
     redo_codes = frozenset(
         {"unresolved-id", "cycle", "status-inconsistent"}
     )
-    for mod in modules:
-        sub = build_graph(mod.root, mod.adr_dir, mod.spec_dir, mod.prd_dir, module_name=mod.name)
+    mod_subs = [
+        build_graph(mod.root, mod.adr_dir, mod.spec_dir, mod.prd_dir, module_name=mod.name)
+        for mod in modules
+    ]
+    all_subs: list[Graph] = []
+
+    # Include root artifacts when they live outside every discovered module (so a
+    # third-party submodule never hides the main repository's own ADRs/specs/PRDs).
+    r_adr, r_spec, r_prd = _read_module_artifact_paths(project_root)
+    root_adr = r_adr if not any(_is_inside(r_adr, m.root) for m in modules) else None
+    root_spec = r_spec if not any(_is_inside(r_spec, m.root) for m in modules) else None
+    root_prd = r_prd if not any(_is_inside(r_prd, m.root) for m in modules) else None
+    root_has_artifacts = bool(
+        (discover_adrs(root_adr) if root_adr is not None else [])
+        or (discover_specs(root_spec) if root_spec is not None else [])
+        or (discover_prds(root_prd) if root_prd is not None else [])
+    )
+    if root_has_artifacts:
+        modules_have_design = any(
+            n.kind in ("prd", "adr", "spec") for s in mod_subs for n in s.nodes.values()
+        )
+        root_mod_name = "root" if modules_have_design else None
+        mod_roots = tuple(m.root.resolve() for m in modules)
+        all_subs.append(
+            build_graph(
+                project_root,
+                root_adr,
+                root_spec,
+                root_prd,
+                module_name=root_mod_name,
+                excluded_subtrees=mod_roots,
+            )
+        )
+    all_subs.extend(mod_subs)
+
+    for sub in all_subs:
         sub_authored_edges = [e for e in sub.edges if not e.derived]
         for nid, node in sub.nodes.items():
             agg.nodes[nid] = node

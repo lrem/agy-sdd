@@ -608,6 +608,24 @@ class TraversalDirectionTests(unittest.TestCase):
         self.assertIn("ADR-0001", out)
         self.assertIn("SPEC-0001", out)
 
+    def test_aggregate_graph_includes_root_with_third_party_submodule(self) -> None:
+        """A third-party .gitmodules submodule must not hide root ADRs/specs."""
+        _write(
+            self.root,
+            ".gitmodules",
+            '[submodule "third_party/lib"]\n\tpath = third_party/lib\n\turl = https://example.com/lib.git\n',
+        )
+        _write(self.root, "third_party/lib/README.md", "# Lib\n")
+        self._adr("ADR-0001", "governs: [SPEC-0001]")
+        self._adr("ADR-0002", "related: [ADR-0001]")
+        self._spec("SPEC-0001", "one")
+        modules = graph.detect_workspace(self.root)
+        self.assertEqual(len(modules), 1)
+        agg = graph.build_aggregate_graph(self.root, modules)
+        self.assertIn("ADR-0001", agg.nodes)
+        self.assertIn("ADR-0002", agg.nodes)
+        self.assertIn("SPEC-0001", agg.nodes)
+
 
 if __name__ == "__main__":
     unittest.main()

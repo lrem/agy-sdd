@@ -40,7 +40,7 @@ def _repo_rel(project_root: Path, raw_path: str) -> str:
 
 
 def _safe_json_for_script(data: object) -> str:
-    raw = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    raw = json.dumps(data, ensure_ascii=False, sort_keys=True, indent=1)
     return (
         raw.replace("<", "\\u003c")
         .replace(">", "\\u003e")
@@ -60,13 +60,28 @@ def build_preview_data(
 
     orphan_root = project_root
     if modules and module_filter:
-        matched = [m for m in modules if m.name == module_filter]
-        if not matched:
-            available = ", ".join(sorted(m.name for m in modules))
-            raise ValueError(f"Unknown module {module_filter!r} (available: {available})")
-        mod = matched[0]
-        orphan_root = mod.root.resolve()
-        g = graph.build_graph(mod.root, mod.adr_dir, mod.spec_dir, mod.prd_dir, module_name=None)
+        if module_filter == "root":
+            root_paths = graph._read_module_artifact_paths(project_root)
+            r_adr, r_spec, r_prd = summary._root_non_overlapping_paths(root_paths, modules)
+            g = graph.build_graph(
+                project_root,
+                r_adr,
+                r_spec,
+                r_prd,
+                module_name=None,
+                excluded_subtrees=tuple(m.root.resolve() for m in modules),
+            )
+            if not any(n.kind in ("prd", "adr", "spec") for n in g.nodes.values()):
+                available = ", ".join(sorted(m.name for m in modules))
+                raise ValueError(f"Unknown module {module_filter!r} (available: {available})")
+        else:
+            matched = [m for m in modules if m.name == module_filter]
+            if not matched:
+                available = ", ".join(sorted(m.name for m in modules))
+                raise ValueError(f"Unknown module {module_filter!r} (available: {available})")
+            mod = matched[0]
+            orphan_root = mod.root.resolve()
+            g = graph.build_graph(mod.root, mod.adr_dir, mod.spec_dir, mod.prd_dir, module_name=None)
     elif modules:
         g = graph.build_aggregate_graph(project_root, modules)
     else:
@@ -193,6 +208,7 @@ def render_html(data: dict[str, object]) -> str:
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- sdd-preview:generated -->
   <title>SDD Architecture Preview — {title}</title>
   <script src="{ALLOWLISTED_TAILWIND_URL}"></script>
 </head>
@@ -375,9 +391,9 @@ def render_html(data: dict[str, object]) -> str:
         const cols = {{ prd: [], adr: [], spec: [] }};
         data.nodes.forEach((n) => {{ if (cols[n.kind]) cols[n.kind].push(n); }});
         const colOrder = ["prd", "adr", "spec"].filter((k) => cols[k].length);
-        const colW = 240, nodeW = 190, nodeH = 34, gapY = 12, padX = 24, padY = 36;
+        const colW = 340, nodeW = 190, nodeH = 34, gapY = 12, padX = 36, padY = 36;
         const maxRows = Math.max(1, ...colOrder.map((k) => cols[k].length));
-        const W = Math.max(520, colOrder.length * colW + padX * 2);
+        const W = Math.max(580, colOrder.length * colW + padX * 2 + 110);
         const H = maxRows * (nodeH + gapY) + padY + 24;
         const pos = new Map();
         const parts = [];
@@ -396,6 +412,7 @@ def render_html(data: dict[str, object]) -> str:
           (outEdges.get(selectedId) || []).forEach((e) => {{ activeEdges.add(e.source + "->" + e.target); activeNodes.add(e.target); }});
           (inEdges.get(selectedId) || []).forEach((e) => {{ activeEdges.add(e.source + "->" + e.target); activeNodes.add(e.source); }});
         }}
+        let sameColIdx = 0;
         data.edges.forEach((e) => {{
           const a = pos.get(e.source), b = pos.get(e.target);
           if (!a || !b) return;
@@ -403,7 +420,24 @@ def render_html(data: dict[str, object]) -> str:
           const opacity = !selectedId ? "0.28" : (isHot ? "0.95" : "0.06");
           const stroke = isHot ? "var(--primary)" : "var(--border)";
           const dash = e.derived ? ' stroke-dasharray="4 3"' : "";
-          parts.push(`<line x1="${{a.cx}}" y1="${{a.cy}}" x2="${{b.cx}}" y2="${{b.cy}}" stroke="${{stroke}}" stroke-opacity="${{opacity}}" stroke-width="${{isHot ? 1.8 : 1}}"${{dash}} />`);
+          let d;
+          if (a.x === b.x) {{
+            // Same-column curved arc to the right so vertical edges never stack on each other.
+            const dist = Math.abs(b.cy - a.cy);
+            const bulge = Math.min(130, 26 + dist * 0.12 + (sameColIdx % 6) * 8);
+            sameColIdx += 1;
+            const x1 = a.x + nodeW, y1 = a.cy;
+            const x2 = b.x + nodeW, y2 = b.cy;
+            const cx = x1 + bulge, cy = (y1 + y2) / 2;
+            d = `M ${{x1}} ${{y1}} Q ${{cx}} ${{cy}} ${{x2}} ${{y2}}`;
+          }} else {{
+            const ltr = a.x < b.x;
+            const x1 = ltr ? a.x + nodeW : a.x;
+            const x2 = ltr ? b.x : b.x + nodeW;
+            const mx = (x1 + x2) / 2;
+            d = `M ${{x1}} ${{a.cy}} C ${{mx}} ${{a.cy}} ${{mx}} ${{b.cy}} ${{x2}} ${{b.cy}}`;
+          }}
+          parts.push(`<path d="${{d}}" fill="none" stroke="${{stroke}}" stroke-opacity="${{opacity}}" stroke-width="${{isHot ? 1.8 : 1}}"${{dash}} />`);
         }});
         data.nodes.forEach((n) => {{
           const p = pos.get(n.id);
