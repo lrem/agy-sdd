@@ -1,4 +1,4 @@
-<!-- Governing: ADR-0028 (/loop Autonomous Mode), ADR-0030 (Post-PR Chain Pattern), ADR-0039 (Two-Stage PR Review Ritual and Bug Catcher), SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Resume Contract", SPEC-0020 REQ "Resume Contract Reconciliation", SPEC-0020 REQ "Chain Outcome Telemetry" -->
+<!-- Governing: ADR-0010 (Parallel PR Review and Response Skill), ADR-0015 (SDD Configuration), ADR-0028 (/loop Autonomous Mode), ADR-0030 (Post-PR Chain Pattern), ADR-0038 (Antigravity-Native Port), ADR-0039 (Two-Stage PR Review Ritual and Bug Catcher), SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Resume Contract", SPEC-0020 REQ "Resume Contract Reconciliation", SPEC-0020 REQ "Chain Outcome Telemetry" -->
 
 # Loop Telemetry and Resume Contract
 
@@ -60,7 +60,7 @@ Each line is a complete JSON object representing one iteration. Required fields 
 | `agents_dispatched_this_iter` | int | Worker / reviewer / responder `invoke_subagent` spawns this iteration |
 | `tokens_in_this_iter` | int \| null | Exact input tokens from `run_workflow` `tokens_used()`, or `null` when unavailable (never fake `0`) |
 | `tokens_out_this_iter` | int \| null | Exact output tokens from `run_workflow` `tokens_used()`, or `null` when unavailable (never fake `0`) |
-| `dollars_this_iter` | number \| null | Cost when `#### Loop Cost Rates` is configured and tokens are known, else `null` |
+| `dollars_this_iter` | number \| null | Cost accumulated from `#### Loop Cost Rates` × known tokens and/or headless `claude -p --output-format json` (`claude-cli-json`) `total_cost_usd` spend (even when `#### Loop Cost Rates` is absent and `tokens_in_this_iter` / `tokens_out_this_iter` remain `null`), else `null` |
 | `budget_snapshot` | object | Mirror of `budget.json` after this iteration's writes |
 | `tracked_prs` | object[] | Typed PR-state input for resume (see below) |
 | `active_worktrees` | object[] | Typed worktree-state input for resume (see below) |

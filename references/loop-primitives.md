@@ -1,4 +1,4 @@
-<!-- Governing: ADR-0028 (/loop Autonomous Mode), ADR-0038 (Antigravity-Native Port), ADR-0039 (Two-Stage PR Review Ritual and Bug Catcher), SPEC-0020 REQ "Lockfile Schema and Acquisition", SPEC-0020 REQ "Lockfile Contention Skip", SPEC-0020 REQ "Wall-Clock Budget Stop (Condition #5)", SPEC-0020 REQ "Budget Schema and Persistence", SPEC-0020 REQ "Cost Budget Stop (Condition #12)", SPEC-0020 REQ "Budget Schema — comments_pushed Definition" -->
+<!-- Governing: ADR-0010 (Parallel PR Review and Response Skill), ADR-0015 (SDD Configuration), ADR-0028 (/loop Autonomous Mode), ADR-0030 (Post-PR Chain Pattern), ADR-0038 (Antigravity-Native Port), ADR-0039 (Two-Stage PR Review Ritual and Bug Catcher), SPEC-0020 REQ "Lockfile Schema and Acquisition", SPEC-0020 REQ "Lockfile Contention Skip", SPEC-0020 REQ "Wall-Clock Budget Stop (Condition #5)", SPEC-0020 REQ "Budget Schema and Persistence", SPEC-0020 REQ "Cost Budget Stop (Condition #12)", SPEC-0020 REQ "Budget Schema — comments_pushed Definition" -->
 
 # Loop Primitives (Antigravity-Native)
 
@@ -148,6 +148,7 @@ Under any active `--loop` budget (standalone `sdd-review --loop` and `sdd-work -
   - MUST NOT fall back to `Gemini Carbon (High)` (even under `Bug Catcher Fallback: always`).
   - MUST NOT prompt to retry.
   - Nested `sdd-review` MUST NOT write `work.budget.json` or release `work.lock`.
+- **Mid-pipeline wall-clock breach (`minutes_elapsed >= max_minutes`)**: Halt before launching the next Stage 1 or Stage 2 round and return `review_outcome: "interrupted"` with cost/counter deltas (without writing `work.budget.json` or releasing `work.lock` when nested).
 - **Global breach or solo (`k == 1`) cap**: When global `dollars_estimate >= max_dollars`, `minutes_elapsed >= max_minutes`, or a solo (`k == 1`) run hit `error_max_budget_usd` / `remaining_share_usd <= 0`, the top-level lead stops new dispatches, drains all in-flight siblings, records `stop_conditions_fired` (`["cost_budget"]` or `["wall_clock_budget"]`), emits the final report, and releases its lockfile.
 - **Concurrent partial-slice breach (`k > 1`)**: If a concurrent run hit only its partial `1/k` slice and unspent budget remains after siblings settle (`dollars_estimate < max_dollars` and `minutes_elapsed < max_minutes`), the top-level lead MAY run one solo retry with `--max-budget-usd (max_dollars - dollars_estimate)` or leave the PR `"interrupted"` for next-tick drain.
 

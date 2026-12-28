@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Governing: ADR-0028 (/loop Autonomous Mode), ADR-0030 (Post-PR Chain Pattern), ADR-0038 (Antigravity-Native Port), ADR-0039 (Two-Stage PR Review Ritual and Bug Catcher), SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Chain Outcome Telemetry"
+# Governing: ADR-0010 (Parallel PR Review and Response Skill), ADR-0028 (/loop Autonomous Mode), ADR-0030 (Post-PR Chain Pattern), ADR-0038 (Antigravity-Native Port), ADR-0039 (Two-Stage PR Review Ritual and Bug Catcher), SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Chain Outcome Telemetry"
 """Validate and append canonical .sdd/loop/{skill}.history.jsonl records.
 
 Enforces:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Governing: ADR-0017, ADR-0025, ADR-0026, ADR-0028, ADR-0030, ADR-0038, ADR-0039, SPEC-0015, SPEC-0019, SPEC-0020
+# Governing: ADR-0010, ADR-0017, ADR-0025, ADR-0026, ADR-0028, ADR-0030, ADR-0038, ADR-0039, SPEC-0015, SPEC-0019, SPEC-0020
 """Unit tests for bundled stdlib helper scripts under scripts/."""
 
 from __future__ import annotations
