@@ -43,11 +43,29 @@ You are performing a fast, focused drift check on a specific target. This skill 
 
    <!-- Governing: ADR-0024 (qmd as hard dependency), ADR-0026 (Tiered Index Freshness), SPEC-0019 REQ "qmd Assumption in Consumer Skills", SPEC-0019 REQ "Tier 3 Staleness Threshold for Consumer Skills" -->
 
-   On entry, check the `qmd` index's last-modified timestamp for this repo's collections (use the exact-prefix match algorithm from `{plugin-root}/references/qmd-helpers.md` § "This-Repo Collection Identification" to identify them, then take the maximum `lastUpdated` across them). If no collections exist for this repo **or `qmd` is unreachable/errors** (per `{plugin-root}/references/qmd-helpers.md` § "Error Handling"), **halt the entire check immediately** and instruct the user to run `sdd-index` first (or fix `qmd` and retry). Do **not** proceed to local-only scans (spec pairing in Step 5, PRD validation in Step 5a, Constitution vs. Design in Step 5b, Security Lint in Step 6, or Template Quality in Step 7) — per ADR-0024, there is no degraded or partial local-only mode when `qmd` is unindexed or unreachable. If that timestamp is older than the configured staleness threshold, run a silent `qmd update` via `run_command` first.
+   On entry, check the `qmd` index's last-modified timestamp for this repo's collections (use the exact-prefix match algorithm from `{plugin-root}/references/qmd-helpers.md` § "This-Repo Collection Identification" to identify them, then take the maximum `lastUpdated` across them). If no collections exist for this repo **or `qmd` is unreachable/errors** (per `{plugin-root}/references/qmd-helpers.md` § "Error Handling"), **halt the entire check immediately** and instruct the user to run `sdd-index` first (or fix `qmd` and retry). Do **not** proceed to `graph.py`, `static_checks.py`, or any local-only scans (spec pairing in Step 5, PRD validation in Step 5a, Constitution vs. Design in Step 5b, Security Lint in Step 6, or Template Quality in Step 7) — per ADR-0024, there is no degraded or partial local-only mode when `qmd` is unindexed or unreachable. If that timestamp is older than the configured staleness threshold, run a silent `qmd update` via `run_command` first.
 
    The threshold default is **120 minutes** and is configurable in the project memory file (`AGENTS.md`, `GEMINI.md`, or `CLAUDE.md`) under `### SDD Configuration` → `#### Index Freshness` → `**Staleness Threshold**` (e.g., `30m`, `4h`). Read it via the **Config Resolution** pattern in `{plugin-root}/references/shared-patterns.md` § "Config Resolution".
 
    On stale → update path, emit a one-line note in the report header: `Index was {age} stale — refreshed before running.` On fresh, proceed silently. On `qmd update` failure, surface the error per `{plugin-root}/references/qmd-helpers.md` § "Error Handling" and continue (best-effort; the check still runs against the existing index).
+
+3b. **Deterministic graph & static pre-pass** (runs only after Step 3a succeeds):
+
+   <!-- Governing: ADR-0018, ADR-0019, ADR-0023, ADR-0036, ADR-0037, SPEC-0016, SPEC-0018 -->
+
+   Resolve explicit governing edges and run all deterministic checks in one pass before spending LLM turns on `qmd` semantic retrieval:
+
+   ```bash
+   python3 {plugin-root}/skills/sdd-graph/lib/graph.py validate --json --root . [--module <name>]
+   python3 {plugin-root}/skills/sdd-graph/lib/graph.py orphans --json --root . [--scope <target>] [--module <name>]
+   python3 {plugin-root}/skills/sdd-check/scripts/static_checks.py --root . [--target <path>] [--module <name>] --format json
+   ```
+
+   - Use `graph.py validate --json` first to surface graph diagnostics (`nodes`, `authored_edges`, `derived_edges`, `diagnostics`). Then run `graph.py orphans --json` to retrieve `code_files_without_governing`, `code_files_with_unrecognized_governing`, `specs_without_implementing_code`, and `adrs_without_implementing_spec`. If `graph.py orphans --json` exits `1` with `code: "graph-has-errors"`, surface the hard graph errors from `validate` and proceed using `validate` diagnostics + `static_checks.py` + `qmd` retrieval (do not treat the omitted orphan lists as zero orphans).
+   - Read any explicit `Governing:` comment block directly from the target file header with `read_file` when checking a file/directory target (Step 4) — `graph.py`'s JSON summarizes graph counts/diagnostics and orphan/unrecognized lists rather than emitting a per-file edge map.
+   - Use `static_checks.py` JSON output to populate Steps 5 (spec pairing), 5a (PRD status gates, EARS, open questions, shipped evidence), 5b (constitution syntax & dangling/deprecated `Governs` pointers), 6 (6 Security Lint patterns), and 7 (5 Template Quality patterns) in a single deterministic pass.
+   - Keep `metadata.constitution_rules_with_governs` from `static_checks.py` for Step 5b's semantic contradiction check.
+   - Never invoke `graph.py` or `static_checks.py` if Step 3a halted on an unindexed or unreachable `qmd` store (ADR-0024).
 
 4. **Determine relevant artifacts**:
 
@@ -55,12 +73,12 @@ You are performing a fast, focused drift check on a specific target. This skill 
 
    Use `qmd` hybrid retrieval (prefer connected Antigravity `qmd` MCP tools if loaded; otherwise invoke `qmd query --json` via `run_command`) to identify the top-K candidate ADRs and specs governing the target before reading any artifact in full. The pre-v5 "read all ADRs and specs to find which ones govern the target" path is removed in v5.0.0 — `qmd` retrieval is the canonical mechanism.
 
-   - **If the target is a file or directory**: construct a hybrid query per `{plugin-root}/references/qmd-helpers.md` § "Hybrid Retrieval" derived from the target's content. The query SHOULD include:
+   - **If the target is a file or directory**: read any explicit `Governing:` header directly from the target file(s) (and note any `code_files_with_unrecognized_governing` entries from Step 3b), then construct a hybrid query per `{plugin-root}/references/qmd-helpers.md` § "Hybrid Retrieval" to catch undeclared, newer, or conflicting ADRs and specs. The query SHOULD include:
      - `lex`: the file path basename, exported symbol names from a quick scan, and any `Governing:` comment block content (if present)
      - `vec`: a one-sentence summary of what the target file/dir does (e.g., for `src/auth/login.go` → "user authentication via JWT-based session login flow")
      - `intent: "sdd-check {target} — find ADRs and specs governing this code"`
 
-     Filter to `collections: ["{repo}-adrs", "{repo}-specs"]` (or per-module variants in workspace mode). Set `limit: 8` and `minScore: 0.3`. Read the top-K candidates in full with `read_file` before evaluating drift.
+     Filter to `collections: ["{repo}-adrs", "{repo}-specs"]` (or per-module variants in workspace mode). Set `limit: 8` and `minScore: 0.3`. Read the declared targets and top-K candidates in full with `read_file` before evaluating semantic drift.
 
    - **If the target is an ADR (`ADR-XXXX`)**: read the ADR directly with `read_file`. Then `qmd`-search `{repo}-specs` for related specs (those that implement or reference the ADR) and `{repo}-code` for code that should implement the decision. Same query structure as the file/dir case, with the ADR's title and decision as the `vec` query.
 
@@ -68,95 +86,35 @@ You are performing a fast, focused drift check on a specific target. This skill 
 
    On `qmd` unreachable / timeout per `qmd-helpers.md` § "Error Handling", surface the error and halt the **entire** `sdd-check` run (instruct the user to fix `qmd` or run `sdd-index` if collections are missing). Per ADR-0024 and SPEC-0019 REQ "qmd Assumption in Consumer Skills", fallback paths were eliminated in v5; the failure mode is "fix `qmd`, retry" — never fall back to scanning the entire corpus and never emit a partial local-only report (Security Lint, Template Quality, Constitution vs. Design, PRD validation, or spec pairing).
 
-5. **Validate spec artifact pairing**: For each spec directory found under `{spec-dir}`, check that both `spec.md` and `design.md` exist. If a `spec.md` exists without a corresponding `design.md` (or vice versa), report as `[WARNING]` under "Code vs. Spec" with finding: "Unpaired spec artifact: {path} exists but {missing-file} is missing. Per ADR-0003, spec.md and design.md are a paired unit." (Governing: ADR-0003, SPEC-0003)
+5. **Spec artifact pairing** (from `static_checks.py`): Include `spec-missing-design` and `spec-missing-spec` findings from Step 3b under **Code vs. Spec** as `[WARNING]`: "Unpaired spec artifact: {path} exists but {missing-file} is missing. Per ADR-0003, spec.md and design.md are a paired unit." (Governing: ADR-0003, SPEC-0003)
 
-5a. **Validate PRD status gates and success criteria** (per SPEC-0037; skip entirely when `{prd-dir}` does not exist). PRDs are optional and client-facing-only — **the absence of a PRD is never a finding**, so never report an ADR or spec for lacking one (ADR-0036 commitment 1).
+5a. **PRD status gates and success criteria** (from `static_checks.py`, per ADR-0036 and SPEC-0037; skip entirely only when `metadata.prd_dir_present` is `false` **and** `metadata.has_prd_findings` is `false` — **the absence of a PRD is never a finding**, so never report an ADR or spec for lacking one). Include all `PRD Compliance` findings emitted by `static_checks.py`:
+   - `prd-invalid-status` (`[WARNING]`): `status:` outside `draft | client-review | approved | shipped`
+   - `prd-invalid-filename` (`[WARNING]`) and `prd-misplaced-in-specs` (`[WARNING]`): naming/location violations (ADR-0036; still reported when `{prd-dir}` does not exist)
+   - `prd-non-ears-criterion` (`[WARNING]`): bullets under `## Success criteria` not matching an EARS pattern (`The/When/While/If-then/Where … shall …`)
+   - `prd-committed-no-governs` (`[WARNING]`): `approved` or `shipped` PRD governing no existing ADR or spec
+   - `prd-unresolved-open-questions` (`[WARNING]`): `approved` or `shipped` PRD with unresolved entries under `## Open questions` (resolved = struck through, checked, or owner + ISO date)
+   - `prd-shipped-no-spec` (`[CRITICAL]`): `shipped` PRD governing no existing spec (SPEC-0037)
+   - `prd-shipped-unmet-criteria` (`[CRITICAL]`): `shipped` PRD with no success criteria or with a criterion carrying no met evidence or waiver (a bare `[x]` checkbox without a reference is not evidence)
 
-   For each `PRD-*.md` under `{prd-dir}`:
+5b. **Constitution vs. Design** (skip entirely when `metadata.constitution_present` is `false`). Findings use category **Constitution vs. Design** (Governing: ADR-0037).
+   - **Deterministic syntax & pointer findings** (from `static_checks.py`, all `[WARNING]`): include `constitution-fenced-code`, `constitution-missing-rules-heading`, `constitution-malformed-rule`, `constitution-duplicate-rule`, `constitution-missing-decision`, `constitution-invalid-status`, `constitution-invalid-applies-to` (canonical skills: `sdd-work, sdd-respond, sdd-review, sdd-check, sdd-status`), `constitution-invalid-governs`, `constitution-dangling-governs`, and `constitution-stale-governs` (`deprecated`/`superseded` target).
+   - **Semantic contradiction check** (LLM): for each entry in `metadata.constitution_rules_with_governs` whose target exists, read the governed ADR decision or spec requirement via `read_file` and compare it against the rule's `decision`. A contradiction is `[CRITICAL]`: "Rule {N} ({title}) contradicts {ADR-XXXX / SPEC-XXXX Req N}: {one line on the conflict}. The rule and its source cannot both be followed." If `metadata.constitution_rules_with_governs` is empty, report nothing rather than guessing.
 
-   - **Status enum**: `status:` MUST be exactly one of `draft`, `client-review`, `approved`, `shipped`. Anything else is `[WARNING]`: "PRD {id} declares unknown status `{value}`. Per SPEC-0037 the gates are draft → client-review → approved → shipped."
-   - **EARS-shaped success criteria**: every bullet under `## Success criteria` MUST match an EARS pattern — ubiquitous (`The <system> shall …`), event-driven (`When <trigger>, the <system> shall …`), state-driven (`While <state>, the <system> shall …`), unwanted behaviour (`If <condition>, then the <system> shall …`), optional-feature (`Where <feature is included>, the <system> shall …`), or the complex form combining precondition and trigger. A criterion with no `shall` and no leading EARS keyword is an aspiration, not a gate — report `[WARNING]`: "PRD {id} success criterion is not EARS-shaped: \"{criterion}\". Per SPEC-0037 criteria must be checks an execution agent can run."
-   - **Committed PRDs govern something**: a PRD with status `approved` or `shipped` MUST declare at least one `governs:` target that resolves to an existing ADR or spec. Otherwise `[WARNING]`: "PRD {id} is {status} but governs no existing artifact." A `draft` or `client-review` PRD with an empty `governs:` list is correct — do not report it.
-   - **Open questions block approval**: a PRD with status `approved` or `shipped` MUST NOT have unresolved entries under `## Open questions` (an entry is resolved when it records an owner and a date, or is struck through). Otherwise `[WARNING]`: "PRD {id} is {status} with unresolved open questions."
-   - **Shipped criteria carry evidence**: a PRD with status `shipped` MUST show met evidence (a test, run, or verification reference) or an explicit waiver for every success criterion. Otherwise `[CRITICAL]`: "PRD {id} is shipped but criterion \"{criterion}\" has no met evidence and no waiver."
+6. **Security lint scan** (from `static_checks.py`, Governing: ADR-0018, SPEC-0016 REQ "Security Lint Patterns"): Include all `Security Lint` findings emitted in Step 3b as `[WARNING]` (false positives are acceptable — flag patterns for human review). Covers all 6 regex patterns without manual grep loops:
+   - `security-unbounded-body` — Go `ReadAll(r.Body)` without `MaxBytesReader`, JS `req.on('data'` / `express.json()` without `limit`, Python `request.body`/`request.data` without upload limit
+   - `security-template-bypass` — Go `template.HTML(`, React `dangerouslySetInnerHTML`, Jinja `|safe` / `autoescape false`
+   - `security-user-redirect` — Go/JS/Python redirects from request query/body/params/form
+   - `security-missing-auth` — Go/JS/Python route handlers without auth middleware/decorator (exempt when `// Public:` or `# Public:` appears on the same or preceding 2 lines)
+   - `security-dom-injection` — `.innerHTML =` / `.innerHTML +=` assignments
+   - `security-cdn-no-sri` — external `<script src="http(s)://...">` or stylesheet `<link href="http(s)://...">` missing `integrity=`
 
-5b. **Constitution vs. Design** (skip entirely when `{constitution-path}` does not exist). A constitution states decisions that are supposed to follow from design records; when the record moves and the rule does not, an unattended run will keep applying an answer nobody owns anymore. Findings use category **Constitution vs. Design** (Governing: ADR-0037).
-
-   For each non-retired rule in `{constitution}`:
-
-   - **Contradiction with its own source**: where the rule declares `Governs`, read that ADR decision or spec requirement and compare it with the rule's `Decision`. A rule whose decision the source rules out is `[CRITICAL]`: "Rule {N} ({title}) contradicts {ADR-XXXX / SPEC-XXXX Req N}: {one line on the conflict}. The rule and its source cannot both be followed."
-   - **Dangling pointer**: `Governs` names an `ADR-XXXX` or `SPEC-XXXX` that does not exist under `{adr-dir}` / `{spec-dir}` — `[WARNING]`: "Rule {N} points at {target}, which is not in this repo's design records."
-   - **Deprecated source**: `Governs` targets an artifact whose status is `deprecated` or `superseded`, while the rule is still live — `[WARNING]`: "Rule {N} cites {target} ({status}); the rule needs a decision."
-   - **Malformed rule**: a rule missing `Decision` (and not marked `retired`), a duplicated rule number, or an `Applies to` value naming a skill outside `work, respond, review, check, status` — `[WARNING]`, one finding per problem, quoting the rule heading.
-   - **Rules section missing**: the file exists but has no `## Rules` heading — `[WARNING]`: "{constitution-path} has no `## Rules` section, so no skill can apply it."
-
-   A constitution whose rules carry no `Governs` pointer cannot contradict a design record: report nothing rather than guessing that a rule should cite one.
-
-6. **Security lint scan**: Scan source code files in the target for dangerous patterns that indicate security risks. Use text-based regex pattern matching (`rg` or `grep -rnE` via `run_command`), NOT AST analysis. False positives are acceptable — flag patterns for human review.
-
-   <!-- Governing: ADR-0018 (Security-by-Default), ADR-0019 (Frontend Quality Standards), SPEC-0016 REQ "Security Lint Patterns" -->
-
-   For each pattern below, search applicable source files and report any matches as findings in the output table. All security lint findings use category **Security Lint** and severity **[WARNING]**.
-
-   **Pattern 1 — Unbounded body read**: Reading an HTTP request body without enforcing a size limit allows a single request to allocate arbitrary memory.
-   - Go: `io.ReadAll(r.Body)` or `ioutil.ReadAll(r.Body)` without `http.MaxBytesReader` wrapping the body in the same function or file.
-   - JS/Node: `req.on('data'` accumulating chunks without a size check, or body-parser / express.json without a `limit` option.
-   - Python: Reading `request.body` or `request.data` without `DATA_UPLOAD_MAX_MEMORY_SIZE` or equivalent framework-level limit.
-   - Remediation: "Wrap the body with a size-limiting reader (e.g., `http.MaxBytesReader` in Go, `{ limit: '1mb' }` in Express, `DATA_UPLOAD_MAX_MEMORY_SIZE` in Django) before reading."
-
-   **Pattern 2 — Template safety bypass**: Disabling template auto-escaping injects raw HTML into rendered output, enabling XSS.
-   - Go: `template.HTML(` casting user-supplied or unsanitized content.
-   - JS/React: `dangerouslySetInnerHTML` usage.
-   - Python/Jinja: `|safe` filter or `{% autoescape false %}` in Jinja/Django templates.
-   - Remediation: "Avoid bypassing template auto-escaping. If raw HTML is required, sanitize the content with a trusted library before marking it safe."
-
-   **Pattern 3 — User-controlled redirect**: HTTP redirects where the target URL comes from request parameters allow open redirect attacks.
-   - Go: `http.Redirect(` where the URL argument references `r.URL.Query()`, `r.FormValue`, or `r.PostFormValue`.
-   - JS/Express: `res.redirect(req.query` or `res.redirect(req.body` or `res.redirect(req.params`.
-   - Python/Django: `redirect(request.GET[` or `redirect(request.POST[` or `HttpResponseRedirect(request.GET[`.
-   - Remediation: "Validate redirect targets against an allowlist of trusted URLs or paths. Never redirect to a raw user-supplied URL."
-
-   **Pattern 4 — Missing auth middleware**: Route or endpoint registration without authentication middleware in the handler chain leaves the endpoint publicly accessible.
-   - Go: `http.HandleFunc(` or `router.GET(` / `router.POST(` / `mux.Handle(` where the handler chain does not reference an auth middleware function in the same registration block.
-   - JS/Express: `app.get(` / `app.post(` / `router.get(` / `router.post(` without an `auth` or `authenticate` or `requireAuth` middleware in the argument list.
-   - Python/Django: View functions or class-based views without `@login_required`, `@permission_required`, or equivalent auth decorator.
-   - Remediation: "Add authentication middleware to the handler chain. If this endpoint is intentionally public, add a comment: `// Public: [justification]`."
-
-   **Pattern 5 — DOM injection**: Assigning to `innerHTML` bypasses DOM sanitization and is a common XSS vector.
-   - JS/HTML: `.innerHTML =` or `.innerHTML +=` assignments in JavaScript files or inline `<script>` blocks.
-   - Remediation: "Prefer `textContent` for text content or use a DOM sanitization library (e.g., DOMPurify) before assigning to `innerHTML`."
-
-   **Pattern 6 — CDN without SRI**: Loading external scripts or stylesheets without Subresource Integrity attributes allows compromised CDNs to inject malicious code.
-   - HTML: `<script src="https://` or `<script src="http://` without an `integrity` attribute on the same tag. Also `<link href="https://` or `<link href="http://` with `rel="stylesheet"` without an `integrity` attribute.
-   - Remediation: "Add `integrity` and `crossorigin` attributes to all CDN-loaded `<script>` and `<link>` tags. Generate SRI hashes with `shasum` or an online SRI hash generator."
-
-   Each finding MUST include: the file path with line number in the Location column, the matched pattern in the Finding column, and the remediation suggestion. Report findings even if they may be false positives — the goal is to flag patterns for human review.
-
-7. **Template quality scan**: Scan HTML templates, JavaScript files, and frontend assets in the target for template quality patterns. Use text-based pattern matching (`rg` or `grep -rnE` via `run_command`) to detect the following 5 patterns. All template quality findings use category **Template Quality**.
-
-   <!-- Governing: ADR-0019 (Frontend Quality Standards), SPEC-0016 REQ "Template Quality Detection" -->
-
-   **Pattern 1 — Duplicate inline `<script>` blocks** (Severity: **[WARNING]**): Identical or near-identical `<script>` blocks appearing in the same file or across multiple template files indicate code duplication.
-   - Detection: Search for inline `<script>` blocks (not `<script src=`). Compare content of inline script blocks within the same file and across template files. Flag when the same block (or substantially similar content) appears more than once.
-   - Remediation: "Duplicate inline script detected in [files]. Extract to a shared JavaScript file or template partial."
-
-   **Pattern 2 — Duplicate form structure** (Severity: **[INFO]**): The same form structure (same `action`, same field names) appearing in multiple template files signals a refactoring opportunity.
-   - Detection: Search for `<form` tags across template files. Compare form `action` attributes and field `name` attributes. Flag when two or more templates contain forms with the same structure.
-   - Remediation: "Similar form structure found in [files]. Consider extracting to a shared form partial or component."
-
-   **Pattern 3 — Duplicate navigation/sidebar** (Severity: **[WARNING]**): Navigation or sidebar markup rendered in multiple templates without using a shared partial creates layout inconsistency risk.
-   - Detection: Search for `<nav` elements or elements with `role="navigation"` across template files. Flag when navigation markup appears in more than one template file without evidence of a shared partial/include (e.g., Go `{{ template "nav" }}`, Jinja `{% include "nav.html" %}`, EJS `<%- include('nav') %>`).
-   - Remediation: "Navigation markup appears in multiple templates: [files]. Extract to a shared partial/include to prevent layout drift."
-
-   **Pattern 4 — Dev-only CDN URLs** (Severity: **[WARNING]**): CDN URLs intended only for development (such as `cdn.tailwindcss.com`) should not appear in production templates.
-   - Detection: Search for `<script` or `<link` tags referencing known dev-only CDN URLs: `cdn.tailwindcss.com`, `unpkg.com` (when used for production), or any CDN URL containing `/dev/` or `/debug/` in the path.
-   - Remediation: "Dev-only CDN detected: `[url]`. Replace with a production build (bundler, CLI tool, or self-hosted asset)."
-
-   **Pattern 5 — Multiple JS interaction frameworks** (Severity: **[INFO]**): Loading more than one JS interaction framework (e.g., HTMX + Alpine.js + Hyperscript, or React + jQuery) signals framework sprawl and a missing architectural decision.
-   - Detection: Search across all project files for references to JS interaction frameworks: HTMX (`htmx.org`, `hx-get`, `hx-post`, `hx-swap`), Alpine.js (`alpinejs`, `x-data`, `x-bind`), Hyperscript (`hyperscript.org`, `_="on`), React (`react.`, `ReactDOM`, `jsx`), jQuery (`jquery`, `$(document)`, `$(function`), Vue (`vue.js`, `v-bind`, `v-model`), Stimulus (`stimulus`, `data-controller`). Flag when more than one distinct framework is detected.
-   - Remediation: "Multiple JS interaction frameworks detected: [list]. Consider an ADR to document the rationale for each framework or consolidate to one."
-
-   Each finding MUST include the affected file paths in the Location column and the remediation suggestion.
+7. **Template quality scan** (from `static_checks.py`, Governing: ADR-0019, SPEC-0016 REQ "Template Quality Detection"): Include all `Template Quality` findings emitted in Step 3b:
+   - `template-duplicate-script` (`[WARNING]`) — duplicate normalized inline `<script>` blocks
+   - `template-duplicate-form` (`[INFO]`) — duplicate `<form>` field structures across templates
+   - `template-duplicate-nav` (`[WARNING]`) — `<nav>` / `role="navigation"` across multiple templates without shared partial/include
+   - `template-dev-cdn` (`[WARNING]`) — dev-only CDN URLs (`cdn.tailwindcss.com`, `unpkg.com`, `/dev/`, `/debug/`); **exempts** Antigravity's official `generative_ui` allowlisted URL (`https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js`)
+   - `template-multiple-js-frameworks` (`[INFO]`) — multiple JS interaction frameworks detected across templates
 
 8. **Analyze for drift** across three categories (plus Constitution vs. Design when applicable):
 
@@ -270,4 +228,5 @@ You are performing a fast, focused drift check on a specific target. This skill 
 - When `--module` is provided, check only that module — do not scan other modules
 - **v5.0.0+**: MUST run Tier 3 staleness check on entry per Step 3a — if the index is older than the configured threshold (default 120m, set in the project memory file `AGENTS.md`, `GEMINI.md`, or `CLAUDE.md` under `### SDD Configuration` → `#### Index Freshness` → `**Staleness Threshold**`), trigger silent `qmd update` and emit a one-line note. On fresh, proceed silently (Governing: ADR-0026, SPEC-0019 REQ "Tier 3 Staleness Threshold for Consumer Skills")
 - **v5.0.0+**: MUST use `qmd` hybrid retrieval per `{plugin-root}/references/qmd-helpers.md` to identify top-K candidate ADRs/specs; deep-read only those candidates. The pre-v5 read-everything-then-filter path is removed — `qmd` retrieval is the canonical mechanism (Governing: ADR-0024, SPEC-0019 REQ "qmd-Smart Drift Skills")
-- **v5.0.0+**: Strict `qmd` gate — when `qmd` has no collections for this repo or is unreachable / errors in Step 3a or Step 4, MUST surface the error, route to `sdd-index` (or fixing `qmd`), and halt the entire check. NEVER fall back to a corpus scan and NEVER run partial local-only scans (Security Lint, Template Quality, Constitution vs. Design, PRD validation, or spec pairing) without a working, indexed `qmd` store (Governing: ADR-0024, SPEC-0019 REQ "qmd Assumption in Consumer Skills")
+- **v5.0.0+**: Strict `qmd` gate — when `qmd` has no collections for this repo or is unreachable / errors in Step 3a or Step 4, MUST surface the error, route to `sdd-index` (or fixing `qmd`), and halt the entire check. NEVER fall back to a corpus scan and NEVER run `graph.py`, `static_checks.py`, or partial local-only scans (Security Lint, Template Quality, Constitution vs. Design, PRD validation, or spec pairing) without a working, indexed `qmd` store (Governing: ADR-0024, SPEC-0019 REQ "qmd Assumption in Consumer Skills")
+- After Step 3a succeeds, run `graph.py` and `skills/sdd-check/scripts/static_checks.py` (Step 3b) to resolve explicit governing edges and deterministic checks in one pass rather than improvising manual grep loops.

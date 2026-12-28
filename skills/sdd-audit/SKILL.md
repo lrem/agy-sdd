@@ -19,6 +19,8 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
 
    **Cross-module aggregation**: When in aggregate mode (no `--module`, workspace detected), iterate over all discovered modules and run the full audit analysis (steps 4–6) per module. Label every finding with its source module in the output tables (add a `Module` column). After per-module analysis, include a **Cross-Module Summary** section that aggregates finding counts per module and highlights any cross-module inconsistencies (e.g., one module's ADR contradicting another module's spec). When `--module` is provided, scope to that single module — no module labels needed. When in single-module mode (no workspace), operate normally.
 
+   0a. **Resolve the project constitution**: Follow `{plugin-root}/references/shared-patterns.md` § "Constitution Resolution" once for the run; the resolved file is `{constitution-path}` and its parsed rules are `{constitution}`. In aggregate mode, resolve per module. When a project has no constitution, skip all `Constitution vs. Design` checks silently: no finding, no section, no summary row, no output line, and no suggestion to create one (Governing: ADR-0037).
+
 1. **Parse arguments**: Extract the scope and flags from the user's request.
    - Scope can be a topic keyword (`security`, `api`, `database`), a directory path (`src/`), or omitted for a full project audit.
    - `--review`: Enable multi-agent review mode. Default: off. Mutually exclusive with: `--scrum`.
@@ -55,26 +57,30 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
 
    <!-- Governing: ADR-0024 (qmd as hard dependency), ADR-0026 (Tiered Index Freshness), SPEC-0019 REQ "qmd Assumption in Consumer Skills", SPEC-0019 REQ "Tier 3 Staleness Threshold for Consumer Skills" -->
 
-   On entry, check the `qmd` index's last-modified timestamp for this repo's collections (use the exact-prefix match algorithm from `{plugin-root}/references/qmd-helpers.md` § "This-Repo Collection Identification"). If no collections exist for this repo **or `qmd` is unreachable/errors** (per `{plugin-root}/references/qmd-helpers.md` § "Error Handling"), **halt the entire audit immediately** and instruct the user to run `sdd-index` first (or fix `qmd` and retry). Do **not** proceed to local-only checks (spec pairing, PRD status gates, or policy checks) — per ADR-0024, there is no degraded or partial local-only mode when `qmd` is unindexed or unreachable. If older than the configured staleness threshold (default 120m, configurable in the project memory file `AGENTS.md`, `GEMINI.md`, or `CLAUDE.md` under `### SDD Configuration` → `#### Index Freshness` → `**Staleness Threshold**` per the **Config Resolution** pattern), trigger a silent `qmd update` via `run_command` first. Emit a one-line note in the report header: `Index was {age} stale — refreshed before running.` On fresh, proceed silently. On `qmd update` failure, surface the error per `qmd-helpers.md` § "Error Handling" and continue best-effort.
+   On entry, check the `qmd` index's last-modified timestamp for this repo's collections (use the exact-prefix match algorithm from `{plugin-root}/references/qmd-helpers.md` § "This-Repo Collection Identification"). If no collections exist for this repo **or `qmd` is unreachable/errors** (per `{plugin-root}/references/qmd-helpers.md` § "Error Handling"), **halt the entire audit immediately** and instruct the user to run `sdd-index` first (or fix `qmd` and retry). Do **not** proceed to `graph.py`, `static_checks.py`, or any local-only checks (spec pairing, PRD status gates, Constitution vs. Design, Security Lint, Template Quality, or policy checks) — per ADR-0024, there is no degraded or partial local-only mode when `qmd` is unindexed or unreachable. If older than the configured staleness threshold (default 120m, configurable in the project memory file `AGENTS.md`, `GEMINI.md`, or `CLAUDE.md` under `### SDD Configuration` → `#### Index Freshness` → `**Staleness Threshold**` per the **Config Resolution** pattern), trigger a silent `qmd update` via `run_command` first. Emit a one-line note in the report header: `Index was {age} stale — refreshed before running.` On fresh, proceed silently. On `qmd update` failure, surface the error per `qmd-helpers.md` § "Error Handling" and continue best-effort.
 
-3b. **qmd-aware artifact retrieval per target file** (v5.0.0+):
+3b. **Graph + static pre-pass and clustered `qmd` retrieval** (v5.0.0+, runs only after Step 3a succeeds):
 
-   <!-- Governing: ADR-0024 (qmd as hard dependency), SPEC-0019 REQ "qmd-Smart Drift Skills" -->
+   <!-- Governing: ADR-0018, ADR-0019, ADR-0023, ADR-0024, ADR-0036, ADR-0037, SPEC-0016, SPEC-0018, SPEC-0019 -->
 
-   Audit operates at scale across many target files. For each target file in scope, use `qmd` hybrid retrieval (prefer connected Antigravity `qmd` MCP tools if loaded; otherwise invoke `qmd query --json` via `run_command`, per `{plugin-root}/references/qmd-helpers.md` § "Hybrid Retrieval") to identify the top-K candidate ADRs and specs governing that specific file, then deep-read only those candidates with `read_file`. The pre-v5 "read all ADRs and specs once, then semantically match against every target" path is removed in v5 — per-target `qmd` retrieval is the canonical mechanism.
+   Run the deterministic pre-passes first so explicit `Governing:` headers, Coverage Gaps, and static checks are resolved in milliseconds before querying `qmd`:
 
-   Per-file query construction follows the same pattern as `sdd-check`:
-   - `lex`: file path basename + exported symbols + governing comment block content
-   - `vec`: one-sentence summary of what the file does
-   - `intent: "sdd-audit {scope} — find ADRs and specs governing {file}"`
-   - `collections: ["{repo}-adrs", "{repo}-specs"]` (or per-module variants)
-   - `limit: 8`, `minScore: 0.3`
+   ```bash
+   python3 {plugin-root}/skills/sdd-graph/lib/graph.py validate --json --root . [--module <name>]
+   python3 {plugin-root}/skills/sdd-graph/lib/graph.py orphans --json --root . [--module <name>]
+   python3 {plugin-root}/skills/sdd-check/scripts/static_checks.py --root . [--module <name>] --format json
+   ```
 
-   Per-target retrieval is more expensive than the pre-v5 single-pass scan, but produces dramatically tighter, file-relevant context for the drift analysis in Step 5. On large audit scopes (entire repo), this is what `sdd-audit` was designed to scale to — the per-target retrieval is small per-call and runs in `qmd`'s sub-second hybrid path.
+   - **Pre-Pass 1 (`graph.py`)**: Run `validate --json` first (`nodes`, `authored_edges`, `derived_edges`, `diagnostics`), then `orphans --json` to populate Category 4 Coverage Gaps directly from `results.code_files_without_governing`, `results.code_files_with_unrecognized_governing`, `results.adrs_without_implementing_spec`, and `results.specs_without_implementing_code`. If `orphans --json` exits `1` with `code: "graph-has-errors"`, surface the hard graph errors from `validate` and proceed using `validate` diagnostics + `static_checks.py` + `qmd` retrieval (do not treat omitted orphan lists as zero orphans).
+   - **Pre-Pass 2 (`static_checks.py`)**: Collect spec pairing, PRD compliance (including `prd-committed-no-governs`), Constitution syntax & dangling/deprecated `Governs` pointers (`ADR-0037`), Security Lint (`ADR-0018`), and Template Quality (`ADR-0019`, allowlisting Antigravity's `https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js`) so `sdd-audit` acts genuinely as a superset of `sdd-check`.
+   - **Clustered `qmd` hybrid retrieval**: Prefer connected Antigravity `qmd` MCP tools if loaded; otherwise invoke `qmd query --json` via `run_command`, per `{plugin-root}/references/qmd-helpers.md` § "Hybrid Retrieval":
+     - **Governed files (not in `results.code_files_without_governing`)**: Do NOT issue a per-file `qmd query` loop over every governed file. Read each file's declared `Governing:` ADR/spec headers directly with `read_file` (since `graph.py` JSON reports orphan/unrecognized lists rather than a per-file edge map), and run `qmd` queries at the **subsystem/directory cluster** level to catch undeclared or conflicting artifacts while still validating semantic drift against both declared targets and `qmd` candidates.
+     - **Ungoverned files (`results.code_files_without_governing`)**: Group by subsystem/directory cluster (or per file when the ungoverned set is small) and query `{repo}-adrs` and `{repo}-specs` (`limit: 8`, `minScore: 0.3`) to identify missing governing comments and semantic drift.
+     - Query construction: `lex` (basename/cluster terms, exported symbols), `vec` (one-sentence summary of the subsystem/file), `intent: "sdd-audit {scope} — find ADRs and specs governing {cluster_or_file}"`, `collections: ["{repo}-adrs", "{repo}-specs"]` (or per-module variants).
 
    On `qmd` unreachable / timeout per `qmd-helpers.md` § "Error Handling", surface the error and stop (instruct the user to fix `qmd` or run `sdd-index` if collections are missing). Per ADR-0024 / SPEC-0019 REQ "qmd Assumption in Consumer Skills", fallback paths were eliminated in v5; the failure mode is "fix `qmd`, retry."
 
-4. **Validate spec artifact pairing**: For each spec directory found under `{spec-dir}`, check that both `spec.md` and `design.md` exist. If a `spec.md` exists without a corresponding `design.md` (or vice versa), report as `[WARNING]` under "Stale Artifacts" with finding: "Unpaired spec artifact: {path} exists but {missing-file} is missing. Per ADR-0003, spec.md and design.md are a paired unit." (Governing: ADR-0003, SPEC-0003)
+4. **Validate spec artifact pairing** (from `static_checks.py`): Include `spec-missing-design` and `spec-missing-spec` findings from Step 3b as `[WARNING]` under "Stale Artifacts": "Unpaired spec artifact: {path} exists but {missing-file} is missing. Per ADR-0003, spec.md and design.md are a paired unit." (Governing: ADR-0003, SPEC-0003)
 
 5. **Analyze across all six categories**:
 
@@ -97,11 +103,12 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
    - Check for terminology or approach mismatches -- mismatches are `[WARNING]`
 
    **Coverage Gaps**: What code areas have no governing ADR or spec?
-   - Scan source directories for code files
-   - Identify files and directories not referenced by any ADR or spec
+   - Seed directly from `graph.py orphans --json` (`results.code_files_without_governing`, `results.code_files_with_unrecognized_governing`, `results.adrs_without_implementing_spec`, and `results.specs_without_implementing_code`), noting any `graph-has-errors` exit from Step 3b rather than treating missing output as zero gaps
+   - Cross-check with clustered `qmd` queries to note likely governing artifacts when a file is ungoverned
    - All coverage gaps are `[INFO]`
 
    **Stale Artifacts**: Do artifact statuses match implementation reality?
+   - Include `spec-missing-design` / `spec-missing-spec` from Step 4 (`[WARNING]`) and graph status/cycle diagnostics from `graph.py validate --json`
    - Check for ADRs with status `proposed` that have existing implementations -- `[WARNING]`
    - Check for specs with status `draft` that have deployed implementations -- `[WARNING]`
    - Check for `accepted` ADRs whose decisions have been overridden in code -- `[WARNING]`
@@ -111,13 +118,15 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
    - Check for contradictory requirements within the same spec -- `[CRITICAL]`
    - Check for requirements that are untestable or ambiguous -- `[INFO]`
 
-   **PRD Status Gates** (per SPEC-0037; skip entirely when `{prd-dir}` does not exist): PRDs are optional and client-facing-only, so **never report an ADR or spec for having no upstream PRD** — absence of a PRD is never a finding (ADR-0036 commitment 1). For each PRD:
-   - `approved` or `shipped` PRD whose `governs:` list resolves to no existing ADR or spec -- `[WARNING]`
-   - `shipped` PRD with a success criterion carrying no met evidence and no recorded waiver -- `[CRITICAL]`
-   - `approved` or `shipped` PRD with unresolved entries under `## Open questions` -- `[WARNING]`
-   - Success criteria that are not EARS-shaped (no `shall`, no leading EARS keyword) -- `[WARNING]`
-   - `status:` outside the `draft` / `client-review` / `approved` / `shipped` enum -- `[WARNING]`
-   - A PRD whose file is not named `PRD-XXXX-slug.md`, or that lives inside the spec directory -- `[WARNING]` (ADR-0036 commitments 2 and 3)
+   **Constitution vs. Design** (skip silently when `metadata.constitution_present` is `false`; Governing: ADR-0037):
+   - Include structural and pointer findings from `static_checks.py` (`[WARNING]`): fenced code blocks, missing/misplaced `## Rules`, malformed or duplicate rules, missing `Decision`, invalid `Status`/`Applies to`/`Governs`, dangling `Governs` pointers, and rules citing `deprecated`/`superseded` artifacts.
+   - For each entry in `metadata.constitution_rules_with_governs` whose target exists, read the governed ADR decision or spec requirement and compare it with the rule's `decision`. A contradiction is `[CRITICAL]`: "Rule {N} ({title}) contradicts {ADR-XXXX / SPEC-XXXX Req N}: {one line on the conflict}. The rule and its source cannot both be followed."
+   - If the constitution has no `Governs` pointers, report nothing for semantic contradiction rather than inventing findings.
+
+   **Security Lint & Template Quality** (from `static_checks.py`, Governing: ADR-0018, ADR-0019):
+   - Include all `Security Lint` findings (`[WARNING]`, 6 regex patterns) and `Template Quality` findings (5 patterns; Antigravity's `https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js` is exempt from Pattern 4) emitted in Step 3b so `sdd-audit` is genuinely a superset of `sdd-check`.
+
+   **PRD Status Gates** (from `static_checks.py`, per ADR-0036 and SPEC-0037; skip entirely only when `metadata.prd_dir_present` is `false` **and** `metadata.has_prd_findings` is `false`): PRDs are optional and client-facing-only, so **never report an ADR or spec for having no upstream PRD** — absence of a PRD is never a finding (ADR-0036 commitment 1). Include all `PRD Compliance` findings from Step 3b (`prd-committed-no-governs`, `prd-shipped-no-spec` `[CRITICAL]`, `prd-shipped-unmet-criteria` `[CRITICAL]`, `prd-unresolved-open-questions`, `prd-non-ears-criterion`, `prd-invalid-status`, `prd-invalid-filename`, `prd-misplaced-in-specs`).
 
 6. **Produce the audit report** using the standard format:
 
@@ -166,6 +175,32 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
    |----------|---------|--------|----------|
    | [INFO] | {description} | SPEC-XXXX | {spec-dir}/path/spec.md |
 
+   ### Constitution vs. Design
+   (Omit this entire section and its summary row when the project has no constitution — ADR-0037.)
+
+   | Severity | Finding | Source | Location |
+   |----------|---------|--------|----------|
+   | [CRITICAL] | {description} | ADR-XXXX | docs/constitution.md:NN |
+
+   ### Security Lint
+
+   | Severity | Finding | Source | Location |
+   |----------|---------|--------|----------|
+   | [WARNING] | {pattern}: {description} | ADR-0018 | src/path/file.go:NN |
+
+   ### Template Quality
+
+   | Severity | Finding | Source | Location |
+   |----------|---------|--------|----------|
+   | [WARNING] | {pattern}: {description} | ADR-0019 | templates/page.html:NN |
+
+   ### PRD Compliance
+   (Omit this entire section and its summary row only when `{prd-dir}` does not exist and no `PRD Compliance` findings were emitted — ADR-0036, SPEC-0037.)
+
+   | Severity | Finding | Source | Location |
+   |----------|---------|--------|----------|
+   | [CRITICAL] | {description} | PRD-XXXX | docs/prds/PRD-XXXX-slug.md |
+
    ---
 
    ### Summary
@@ -178,6 +213,10 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
    | Coverage Gaps | N | N | N | N |
    | Stale Artifacts | N | N | N | N |
    | Policy Violations | N | N | N | N |
+   | Constitution vs. Design *(if present)* | N | N | N | N |
+   | Security Lint | N | N | N | N |
+   | Template Quality | N | N | N | N |
+   | PRD Compliance *(if `{prd-dir}` or findings present)* | N | N | N | N |
    | **Total** | **N** | **N** | **N** | **N** |
 
    ### Recommended Actions
@@ -272,8 +311,9 @@ See `{plugin-root}/references/shared-patterns.md` § "Severity Assignment Rules"
 - ADRs (`accepted`) and specs (`approved`/`implemented`) are the source of truth — code deviation is presumed wrong unless the Architect explicitly reclassifies a finding as an artifact update (Governing: SPEC-0013 REQ "Source of Truth Principle")
 - In workspace aggregate mode, MUST label every finding with its source module and include a Cross-Module Summary section (Governing: ADR-0016, SPEC-0014 REQ "Cross-Module Aggregation")
 - **v5.0.0+**: MUST run Tier 3 staleness check on entry per Step 3a — if the index is older than the configured threshold (default 120m), trigger silent `qmd update` and emit a one-line note (Governing: ADR-0026, SPEC-0019 REQ "Tier 3 Staleness Threshold for Consumer Skills")
-- **v5.0.0+**: MUST use `qmd` hybrid retrieval per-target file per Step 3b to identify the top-K candidate ADRs/specs governing each file. The pre-v5 read-everything-then-match path is removed (Governing: ADR-0024, SPEC-0019 REQ "qmd-Smart Drift Skills")
-- **v5.0.0+**: Strict `qmd` gate — when `qmd` has no collections for this repo or is unreachable / errors in Step 3a or Step 3b, MUST surface the error, route to `sdd-index` (or fixing `qmd`), and halt the entire audit. NEVER fall back to a corpus scan and NEVER run partial local-only checks (spec pairing, PRD status gates, or policy checks) without a working, indexed `qmd` store (Governing: ADR-0024, SPEC-0019 REQ "qmd Assumption in Consumer Skills")
+- **v5.0.0+**: After Step 3a succeeds, run the `graph.py` + `static_checks.py` pre-passes and clustered `qmd` hybrid retrieval per Step 3b (resolving explicit `Governing:` targets deterministically and querying `qmd` per subsystem/ungoverned cluster rather than issuing an O(files) per-file `qmd` loop) (Governing: ADR-0023, ADR-0024, SPEC-0019 REQ "qmd-Smart Drift Skills")
+- **v5.0.0+**: Strict `qmd` gate — when `qmd` has no collections for this repo or is unreachable / errors in Step 3a or Step 3b, MUST surface the error, route to `sdd-index` (or fixing `qmd`), and halt the entire audit. NEVER fall back to a corpus scan and NEVER run `graph.py`, `static_checks.py`, or partial local-only checks (spec pairing, PRD status gates, Constitution vs. Design, Security Lint, Template Quality, or policy checks) without a working, indexed `qmd` store (Governing: ADR-0024, SPEC-0019 REQ "qmd Assumption in Consumer Skills")
+- Include `Constitution vs. Design` (`ADR-0037`) when a constitution exists, and stay completely silent (no section, no summary row, no prompt) when no constitution exists — making `sdd-audit` genuinely a superset of `sdd-check`.
 - In workspace aggregate mode, MUST check for cross-module inconsistencies (e.g., conflicting ADR decisions across modules)
 - Themes MUST be grouped by functional area, not by drift category (Governing: SPEC-0013 REQ "Functional Theme Grouping")
 - Engineer B MUST challenge findings with substantive arguments — "this looks intentional" is not acceptable justification; an architecturally-sound reason is required (Governing: SPEC-0013 REQ "Triage Team Composition")
