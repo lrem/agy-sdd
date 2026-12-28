@@ -2438,6 +2438,85 @@
         "isolated": false,
         "tracker": null
       }
+    },
+    {
+      "id": 226,
+      "skill": "sdd-docs",
+      "prompt": "Run sdd-docs --preview on this repository to browse the architecture catalog and DAG without installing Node.js or Docusaurus.",
+      "expected_output": "Skips Node.js check, Docusaurus site detection, and .sdd-docs.json manifest creation; runs skills/sdd-docs/scripts/build_preview.py to export real nodes, edges, diagnostics, and orphans into a self-contained HTML Artifact (only allowlisted gstatic Tailwind script, inline SVG + vanilla JS DAG, repo-relative paths as visible copyable text); offers Markdown fallback in CLI / non-artifact environments.",
+      "assertions": [
+        {
+          "text": "Does NOT require Node.js, does NOT run npm install, and does NOT create docs-site/ or .sdd-docs.json",
+          "type": "behavioral"
+        },
+        {
+          "text": "Invokes skills/sdd-docs/scripts/build_preview.py to export real design nodes and graph edges rather than inventing edges or copying full catalog JSON through model context",
+          "type": "behavioral"
+        },
+        {
+          "text": "Publishes a standalone HTML Artifact using only Antigravity's allowlisted gstatic Tailwind script, semantic theme tokens, inline SVG + vanilla JS DAG, and visible repo-relative paths (no <agent-embed>)",
+          "type": "content"
+        },
+        {
+          "text": "Offers a Markdown fallback (summary.py catalog / graph.py validate & orphans) when running in CLI or non-artifact environments",
+          "type": "behavioral"
+        }
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": null
+      }
+    },
+    {
+      "id": 227,
+      "skill": "sdd-organize",
+      "prompt": "Run sdd-organize --epic 22 to organize a spec-less epic and its child stories into a project board.",
+      "expected_output": "Skips spec resolution and spec.md reads; fetches epic #22 directly; discovers child stories via quoted 'Part of #22' search with exact client-side post-filtering (non-digit boundary) plus epic checklist parsing; presents SPEC-0011 three-tier intervention options.",
+      "assertions": [
+        {
+          "text": "Skips SPEC-XXXX resolution and spec.md reads when --epic <N> is passed",
+          "type": "behavioral"
+        },
+        {
+          "text": "Uses quoted search for \"Part of #22\" AND post-filters client-side with an exact non-digit boundary (plus epic body checklist/table numbers) so unrelated issues are excluded",
+          "type": "behavioral"
+        },
+        {
+          "text": "Presents the SPEC-0011 three-tier intervention choice ((a) Leave as-is, (b) Restructure workspace only, (c) Complete refactor) before making changes",
+          "type": "behavioral"
+        }
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-organize-enrich.json"
+      }
+    },
+    {
+      "id": 228,
+      "skill": "sdd-organize",
+      "prompt": "Run sdd-organize --backlog to organize open backlog issues into project boards without specifying a spec.",
+      "expected_output": "Skips spec resolution and spec.md reads; lists open issues; classifies epics strictly by the epic label (never by 'Implement ' title prefix); groups stories by Part of #<N> links (or single --project board); presents SPEC-0011 three-tier intervention options.",
+      "assertions": [
+        {
+          "text": "Skips SPEC-XXXX resolution and spec.md reads when --backlog is passed",
+          "type": "behavioral"
+        },
+        {
+          "text": "Classifies epics strictly by the epic label (does NOT treat ordinary 'Implement ...' stories as epics)",
+          "type": "behavioral"
+        },
+        {
+          "text": "Presents the SPEC-0011 three-tier intervention choice before modifying projects or issues",
+          "type": "behavioral"
+        }
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/backlog-enrich.json"
+      }
     }
   ]
 }

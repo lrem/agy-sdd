@@ -6,7 +6,7 @@ implements: [ADR-0004, ADR-0006]
 
 ## Overview
 
-A `/sdd:docs` skill that generates Docusaurus documentation from ADRs and OpenSpec specifications, with custom React components for RFC 2119 keyword highlighting, status badges, requirement boxes, cross-reference linking, and dark mode support. Supports two modes: scaffold (standalone site) and integration (plugin into existing Docusaurus site), with manifest-based upgrades and separate spec/design pages. See ADR-0004 and ADR-0006.
+A `/sdd:docs` skill that generates Docusaurus documentation from ADRs and OpenSpec specifications, with custom React components for RFC 2119 keyword highlighting, status badges, requirement boxes, cross-reference linking, and dark mode support. Supports scaffold (standalone site), integration (plugin into existing Docusaurus site), upgrade (manifest-based updates), and zero-install `--preview` (standalone HTML architecture & DAG explorer Artifact, requiring no Node.js). See ADR-0004 and ADR-0006.
 
 ## Requirements
 
@@ -26,8 +26,17 @@ The `/sdd:docs` skill SHALL scaffold a Docusaurus site by copying production-rea
 
 #### Scenario: No Node.js installed
 
-- **WHEN** a user runs `/sdd:docs` and Node.js is not available
-- **THEN** the skill SHALL report that Node.js is required and stop without creating any files
+- **WHEN** a user runs `/sdd:docs` for a Docusaurus site mode (scaffold, integration, or upgrade) and Node.js is not available
+- **THEN** the skill SHALL report that Node.js is required, suggest `--preview` as a zero-install alternative, and stop without creating any files
+
+### Requirement: Zero-Install Artifact Preview
+
+When invoked with `--preview`, the `/sdd:docs` skill SHALL generate a self-contained HTML architecture catalog and interactive DAG explorer from the project's PRDs, ADRs, specs, and artifact graph without requiring Node.js, `npm install`, `docs-site/`, or `.sdd-docs.json`. In environments that cannot render interactive HTML Artifacts (such as CLI sessions), it SHALL fall back to Markdown catalog and graph output.
+
+#### Scenario: Preview without Node.js
+
+- **WHEN** a user runs `/sdd:docs --preview` and Node.js is not installed
+- **THEN** the skill SHALL run the bundled stdlib preview builder to export nodes, edges, diagnostics, and orphans and deliver the explorer Artifact (or Markdown fallback in CLI environments) without creating any workspace files
 
 ### Requirement: Pre-flight Validation
 

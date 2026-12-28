@@ -36,6 +36,7 @@ This skill is for **significant** friction with the SDD plugin specifically — 
 
 Extract optional flags from the user's request:
 - `--from-file <path>`: Read a user-edited issue/comment body from `<path>` via `read_file` (if missing, report the error and stop). Skip Steps 2–3 (threshold & drafting), still run Step 5 sanitization scan on the loaded body, run Step 6 duplicate search unless `--comment-on` is already set, and require Step 7 approval before Step 8 submission.
+- `--title "<title>"`: Override the issue title (new issues only; ignored with `--comment-on`). When `--from-file` is used without `--title`, derive the title from: (1) the first `# ` H1 heading, else (2) the first non-empty line under `## Friction summary`, else (3) the first non-empty non-heading line — capped at ~80 chars.
 - `--comment-on <N>`: Post the approved body as a comment on existing issue `#{N}` on `lrem/agy-sdd` (`gh issue comment {N}`) instead of opening a new issue (skip Step 4 label selection; still show the complete sanitized body in Step 7 for explicit approval).
 - `--label <name>`: Override the auto-classified secondary label (`bug` / `documentation` / `enhancement` / `usability`).
 
@@ -142,6 +143,7 @@ Show the prompt with this layout:
 ## Proposed issue submission
 
 **Repository**: lrem/agy-sdd
+**Title**: {derived or --title issue title; omit for --comment-on}
 **Labels**: skill-friction, {second-label}
 
 ### Sanitization
@@ -173,7 +175,7 @@ Always write the **final approved, sanitized body** to `<Artifact Directory Path
 ```bash
 gh issue create \
   --repo lrem/agy-sdd \
-  --title "{first line of the friction summary, capped at ~80 chars}" \
+  --title "{--title, derived title for --from-file, or first line of friction summary, capped at ~80 chars}" \
   --body-file "{draft-file}" \
   --label skill-friction \
   --label {second-label}

@@ -157,7 +157,7 @@ Existing artifacts: {A} ADRs, {B} specs (excluded from suggestions).
 
 **1. {Decision title}**
 {2-3 sentences explaining what was found, what the implicit decision is, and what alternatives likely existed.}
-Evidence: [`file1`](file:///abs/path/file1), [`file2`](file:///abs/path/file2), `{config entry}`
+Evidence: [file1](file:///abs/path/file1), [file2](file:///abs/path/file2), `{config entry}`
 
 ### Suggested Specs
 
@@ -170,7 +170,7 @@ Evidence: [`file1`](file:///abs/path/file1), [`file2`](file:///abs/path/file2), 
 
 **1. {Subsystem name}**
 {2-3 sentences explaining the subsystem's responsibility, its boundaries, and why it warrants a formal spec.}
-Boundary: `{dir1}/`, `{dir2}/`, [`key-file`](file:///abs/path/key-file)
+Boundary: `{dir1}/`, `{dir2}/`, [key-file](file:///abs/path/key-file)
 
 ### Already Documented
 

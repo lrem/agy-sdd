@@ -125,24 +125,23 @@ Read and follow `{plugin-root}/skills/sdd-docs/references/upgrade-mode.md` with 
 
 ### Step 3D: Preview Mode (`--preview`)
 
-<!-- Governing: ADR-0004 (Docusaurus docs), ADR-0023 (Artifact Graph), ADR-0038 (Antigravity-Native Port) -->
+<!-- Governing: ADR-0004 (Docusaurus docs), ADR-0023 (Artifact Graph), ADR-0038 (Antigravity-Native Port), SPEC-0004 -->
 
 Zero-install, read-only visual explorer rendered as a standalone Antigravity HTML Artifact using `generative_ui` conventions (no `docs-site/`, no `npm install`, no `.sdd-docs.json`, no Node.js required).
 
-1. **Gather catalog & graph JSON** using the bundled stdlib Python helpers (respecting `--module <name>` when set):
+1. **Generate the self-contained HTML explorer** using the bundled stdlib helper `build_preview.py` (which imports `skills/sdd-graph/lib/graph.py` and `summary.py` directly, exporting all real design nodes, authored + derived edges, validation diagnostics, and orphans without copying JSON through the model context):
    ```bash
-   python3 {plugin-root}/skills/sdd-graph/lib/summary.py catalog --root . [--module <name>] --format json
-   python3 {plugin-root}/skills/sdd-graph/lib/graph.py validate --root . [--module <name>] --json
-   python3 {plugin-root}/skills/sdd-graph/lib/graph.py orphans --root . [--module <name>] --json
+   python3 {plugin-root}/skills/sdd-docs/scripts/build_preview.py \
+     --root . [--module <name>] [--compact] \
+     --output <Artifact Directory Path>/scratch/sdd-architecture-preview.html
    ```
-   Optionally run `graph.py impact <ID> --json` or `graph.py chain <ID> --json` for focused drill-downs. If `orphans --json` exits `1` with `code: "graph-has-errors"`, surface the validation errors in the explorer's Health panel rather than aborting.
+   (Add `--compact` on very large repos to omit prose summaries. For JSON inspection only, pass `--format json`.)
 
-2. **Build the standalone HTML Artifact**: Write `<Artifact Directory Path>/sdd-architecture-preview.html` via `write_file` with `ArtifactMetadata: { UserFacing: true, RequestFeedback: false, Summary: "Interactive SDD architecture catalog and DAG explorer" }`:
-   - **Standalone side-pane delivery**: Do NOT emit `<agent-embed>` (multi-tab catalog + DAG explorers need full-pane space).
-   - **CSP & theming (`generative_ui` conventions)**: Load ONLY Antigravity's allowlisted Tailwind asset (`<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>`). Use zero other external CDNs — render the interactive DAG with inline SVG/Canvas + vanilla JS (no external Mermaid/D3 scripts). Use Antigravity semantic theme tokens (`--background`, `--card`, `--card-border`, `--foreground`, `--muted-foreground`, `--primary`, `--success`, `--warning`, `--error`, `--chart-1`..`--chart-6`), no hardcoded dark/light utility colors, no `:root` color fallbacks, and redraw canvas views on `themechange`.
-   - **Explorer features**: Filterable PRD/ADR/Spec catalog (search, status filter, module filter in workspace mode), interactive DAG node selection showing upstream/downstream relationships and clickable `file://` source links, and a Graph Health panel displaying validation diagnostics and orphan lists.
+2. **Publish as a standalone Artifact (Antigravity App only)**: Interactive HTML Artifacts render only in the **Antigravity App**, not headless CLI sessions.
+   - When running in the Antigravity App with an active `<Artifact Directory Path>`, read the generated HTML file and write it to `<Artifact Directory Path>/sdd-architecture-preview.html` via `write_file` with `ArtifactMetadata: { UserFacing: true, RequestFeedback: false, Summary: "Interactive SDD architecture catalog and DAG explorer" }`. Do NOT emit `<agent-embed>` (multi-tab explorers need full-pane space).
+   - **CSP & theming**: `build_preview.py` loads ONLY Antigravity's allowlisted Tailwind script (`https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js`), renders the interactive DAG with inline SVG + vanilla JS, uses Antigravity semantic theme tokens (no `:root` color fallbacks), and shows **repo-relative paths as visible copyable text** (because sandboxed iframes may not open `file://` URLs directly).
 
-3. **Fallback & report**: If no Artifact Directory is active, inform the user and offer markdown output via `sdd-list` / `sdd-graph` (or full Scaffold mode). Otherwise link to the generated Artifact and share a concise count summary (PRDs/ADRs/specs, edges, warnings, orphans). Do NOT run Step 4 (manifest creation).
+3. **CLI / non-artifact fallback & report**: When running in the Antigravity CLI or without an active Artifact Directory, fall back cleanly to Markdown output via `summary.py catalog --root . --format markdown` and `graph.py validate --root .` / `orphans --root .` (or offer Scaffold mode). Otherwise link to the generated Artifact and share a concise count summary (PRDs/ADRs/specs, edges, diagnostics, orphans). Do NOT run Step 4 (manifest creation).
 
 ---
 
@@ -240,5 +239,5 @@ Used by both modes. In scaffold mode, they live at `docs-site/src/components/`. 
 - In workspace aggregate mode, MUST organize docs navigation by module with per-module subdirectories (Governing: ADR-0016, SPEC-0014 REQ "Cross-Module Aggregation")
 - In workspace aggregate mode, MUST generate a cross-module index page listing all modules with artifact counts
 - In workspace aggregate mode, transform scripts run per-module with output directed to module-named subdirectories
-- When `--preview` is passed, MUST NOT require Node.js, MUST NOT run `npm install`, MUST NOT create `docs-site/` or `.sdd-docs.json`, and MUST follow Antigravity `generative_ui` CSP/theming rules (allowlisted gstatic Tailwind script only; inline SVG/Canvas + vanilla JS for the DAG)
+- When `--preview` is passed, MUST invoke `skills/sdd-docs/scripts/build_preview.py`, MUST NOT require Node.js, MUST NOT run `npm install`, MUST NOT create `docs-site/` or `.sdd-docs.json`, MUST offer Markdown fallback in CLI / non-artifact sessions, and MUST follow Antigravity `generative_ui` CSP/theming rules (allowlisted gstatic Tailwind script only; inline SVG + vanilla JS DAG; visible repo-relative paths)
 - When `--module` is provided, generate docs for that single module only using flat structure
