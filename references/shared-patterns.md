@@ -1,4 +1,4 @@
-<!-- Governing: ADR-0015 (Markdown-Native Configuration), SPEC-0014 REQ "Config Resolution Pattern in shared-patterns.md" -->
+<!-- Governing: ADR-0015 (Markdown-Native Configuration), ADR-0039 (Two-Stage PR Review), SPEC-0009, SPEC-0014 REQ "Config Resolution Pattern in shared-patterns.md" -->
 
 # Shared Patterns Reference
 

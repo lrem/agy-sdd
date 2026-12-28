@@ -76,7 +76,7 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
       - Body: `## Conflict Markers Detected`, table `| File | Line(s) |` listing `{file-path}` and `{line-numbers}`, and `"Please resolve all conflicts and push again."`
       - Skip Stage 1, Stage 2, and Responder; record `review_outcome: "changes-requested"` (`ritual_rounds: 0`, `bug_catcher_rounds: 0`, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`) and report `"Rejected: conflict markers"`.
 
-   4. **Exit `2` (empty/malformed diff stream):** Report a diff-fetch/input error — **never** treat exit `2` as clean. Under `--dry-run`, note `"Error (diff)"` for Step 6. Otherwise apply `chain-failed-pre-autofix` (when reachable; try-then-create per `shared-patterns.md` § "Try-Then-Create Label Pattern"), skip Stage 1/2/Responder, and halt with `review_outcome: "errored"` (zeroed counters, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`).
+   4. **Exit `2` (empty/malformed diff stream):** Report a diff-fetch/input error — **never** treat exit `2` as clean. Under `--dry-run`, note `"Error (diff)"` for Step 6. Otherwise apply `chain-failed-pre-autofix` (ADR-0030, amended by ADR-0039; when reachable; try-then-create per `shared-patterns.md` § "Try-Then-Create Label Pattern"), skip Stage 1/2/Responder, and halt with `review_outcome: "errored"` (zeroed counters, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`).
 
    5. **Post-Responder-push rescan:** Re-run `sdd-check-conflicts.py --diff -` after **every Responder push** before the next Stage 1/2/ripple round or merge (within the 2-attempt post-push fix cap; markers block approval/merge).
 
