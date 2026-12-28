@@ -4,7 +4,7 @@
 
 ADR-0028 chose a skill-side `--loop` flag (Option 2) over status-quo manual wrapping, background-daemon mode, or pure runtime wrapping. This spec realizes that decision: the runtime `/loop` skill remains the re-invocation engine, and `/sdd:work` / `/sdd:review` enforce the autonomous-mode contract — stop conditions, concurrency, user-prompt gates, budget ceilings, and inter-iteration telemetry — on every tick.
 
-The *how* is three on-disk artifacts per skill (`{skill}.lock`, `{skill}.budget.json`, `{skill}.history.jsonl` under `.sdd/loop/`), one heartbeat/lease timestamp check that is the sole authority on lock staleness (with owner-checked release), six conservative `ask_question` gates that fire on every relevant tick (no debouncing), four declared budgets (iterations, distinct PRs, wall-clock minutes, dollar estimate when counts and rates are available) inclusive across the run, and a resume contract that restores counters from the most recent history line while recomputing fresh stop-condition and gate evaluations. The *why* is that Option 2 is the only option that preserves both ADR-0010's bounded-iteration invariant and the user-in-the-loop preference without redesigning the runtime scheduler.
+The *how* is three on-disk artifacts per skill (`{skill}.lock`, `{skill}.budget.json`, `{skill}.history.jsonl` under `.sdd/loop/`), one heartbeat/lease timestamp check that is the sole authority on lock staleness (with owner-checked release), six conservative `ask_question` gates that fire on every relevant tick (no debouncing), four declared budgets (iterations, distinct PRs, wall-clock minutes, dollar estimate when counts and rates are available) inclusive across the run, and a resume contract that restores counters from the most recent history line while recomputing fresh stop-condition and gate evaluations. The *why* is that Option 2 is the only option that preserves bounded per-PR review pipelines (ADR-0010 as extended by ADR-0039's two-stage cold-context review capped at `Max Rounds = 10`) and the user-in-the-loop preference without redesigning the runtime scheduler.
 
 This is not a web surface. ADR-0018 security-by-default does not apply. All artifacts live under `.sdd/loop/` (covered by SPEC-0019's `.sdd/` gitignore entry).
 
@@ -152,9 +152,9 @@ Append-only JSON Lines. Each line corresponds to exactly one iteration (includin
 
 The line schema is enumerated normatively in spec.md ("Telemetry Schema"). Beyond the per-iteration counters and `gates[]`, the schema also records two arrays of typed inputs that the resume contract relies on:
 
-- `tracked_prs[]` — one entry per PR the iteration interacted with, capturing `number`, `branch`, `head_sha_at_iteration_start`, `head_sha_at_iteration_end`, and `state_at_end`. These fields exist precisely so the resume contract can reconcile open PRs by SHA equality without external probing, and so `/sdd:review --loop`'s "no new commits since prior iteration" check has typed inputs rather than out-of-band signals.
+- `tracked_prs[]` — one entry per PR the iteration interacted with, capturing `number`, `branch`, `head_sha_at_iteration_start`, `head_sha_at_iteration_end`, and `state_at_end`, plus (for PRs reviewed by `sdd-review`, omitted when `--no-chain` skipped review) the six ADR-0039 fields `review_outcome`, `ritual_rounds`, `bug_catcher_rounds`, `bug_catcher_backend`, `fallback_reason`, and `post_stage2_ripple_checked`. These fields exist so the resume contract can reconcile open PRs by SHA equality without external probing, so `sdd-review --loop` knows when to re-admit `"blocked-ci"` PRs or label-cleared holds on the same HEAD SHA, and so operators can audit Stage 1/Stage 2 convergence and backend fallbacks per PR.
 - `active_worktrees[]` — one entry per worktree left on disk (successful or failed), capturing `path`, `branch`, and `head_sha`. Failed-issue worktrees are preserved per `skills/work/SKILL.md` Rules; recording them in history lets resume report them without scanning the filesystem.
-- `chain_invoked` (bool), `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"errored"`), `respond_invoked` (bool), and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"`) — typed inputs for the post-PR chain pattern (per spec.md "Chain Outcome Telemetry"). When `--no-chain` is set, only `chain_invoked: false` is recorded; the other three fields are omitted. Deprecated `autofix_pr_*` keys are rejected by `scripts/sdd-telemetry.py`.
+- `chain_invoked` (bool), `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"`), `respond_invoked` (bool), and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"`) — typed inputs for the post-PR chain pattern (per spec.md "Chain Outcome Telemetry"). When `--no-chain` is set, only `chain_invoked: false` is recorded; the other three fields are omitted. Deprecated `autofix_pr_*` keys are rejected by `scripts/sdd-telemetry.py`.
 
 `comments_pushed` counts BOTH top-level review comments AND reply-to-comment messages — both consume tracker API rate limits and represent loop-driven activity, so a single counter that conflates the two is the faithful spend proxy in single-PR review mode (where `prs_touched` is informational and `comments_pushed`/`merges_attempted` carry the meaningful signal).
 
@@ -168,10 +168,10 @@ A canonical example line:
   "ended_at": "2026-05-09T14:58:00Z",
   "outcome": "ok",
   "tracked_prs": [
-    {"number": 142, "branch": "feature/123-foo", "head_sha_at_iteration_start": "abc1234", "head_sha_at_iteration_end": "def5678", "state_at_end": "open"}
+    {"number": 142, "branch": "feature/123-foo", "head_sha_at_iteration_start": "abc1234", "head_sha_at_iteration_end": "def5678", "state_at_end": "open", "review_outcome": "approve", "ritual_rounds": 1, "bug_catcher_rounds": 1, "bug_catcher_backend": "claude-code-opus-high", "fallback_reason": null, "post_stage2_ripple_checked": false}
   ],
   "active_worktrees": [
-    {"path": ".sdd/worktrees/feature-123-foo", "branch": "feature/123-foo", "head_sha": "def5678"}
+    {"path": ".sdd/worktrees/feature/123-foo", "branch": "feature/123-foo", "head_sha": "def5678"}
   ],
   "chain_invoked": true,
   "review_outcome": "approve",
@@ -207,9 +207,9 @@ The 100%-wins rule keeps the failure mode unambiguous: a tick that simultaneousl
 
 ### Rate-table sourcing
 
-For bounded multi-iteration runs, Antigravity's `run_workflow` enforces `max_tokens`, `max_agents`, and `max_seconds` natively via `with_budget(...)` and exposes exact `tokens_used()` counts. Outside `run_workflow`, when exact token counts are unavailable, `tokens_in`, `tokens_out`, and `dollars_estimate` are recorded as JSON `null` (never fake `0`).
+For bounded multi-iteration runs, Antigravity's `run_workflow` enforces `max_tokens`, `max_agents`, and `max_seconds` natively via `with_budget(...)` and exposes exact `tokens_used()` counts. Outside `run_workflow`, when exact token counts are unavailable, `tokens_in` and `tokens_out` are recorded as JSON `null` (never fake `0`).
 
-When exact token counts are available, dollar estimation uses a project-configured `#### Loop Cost Rates` block in the active memory file (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`) under `### SDD Configuration` (rows like `| your-model-id | 0.00 | 0.00 |` in USD per million input / output tokens). No vendor dollar rate table is compiled into the plugin; when `#### Loop Cost Rates` is absent, `rate_table_source` is recorded as `"none"`, `dollars_estimate` is `null`, and condition #12 is inactive.
+When exact token counts are available, dollar estimation uses a project-configured `#### Loop Cost Rates` block in the active memory file (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`) under `### SDD Configuration` (rows like `| your-model-id | 0.00 | 0.00 |` in USD per million input / output tokens). For headless Stage 2 Claude Code calls (`claude -p --output-format json`), `sdd-review` parses `total_cost_usd` (or `usage.input_tokens` / `usage.output_tokens` × `#### Loop Cost Rates` when absent) and returns it to the **top-level loop lead**, which is the sole writer of `budget.json` and records `rate_table_source` (`"claude-cli-json"`, `"{memory-file} SDD config"`, `"{memory-file} SDD config + claude-cli-json"`, or `"none"`). Both `minutes_elapsed` and `dollars_estimate` are re-checked before **every** Stage 1 and Stage 2 round under `--loop`. For `k` concurrent runs (overlapping Stage 2 pairs or parallel Post-PR Chains), the top-level lead reserves disjoint dollar shares `reserved_share_usd = available_dollars / k` (`available_dollars = max_dollars - spent_dollars - in_flight_reserved_dollars`), tracks cumulative `chain_spent_usd` per chain/pipeline, passes `--max-budget-usd <reserved_share_usd - chain_spent_usd>` to `claude -p` on each Stage 2 round (halting and returning `review_outcome: "interrupted"` when `reserved_share_usd - chain_spent_usd <= 0`), and reclaims unspent reservations as runs return.
 
 ## Resume Contract
 
@@ -251,7 +251,7 @@ for wt in last_history_line.active_worktrees:
         emit_one_line_note(f"Worktree {wt.path} diverged or missing — leaving in place per worktree-preservation rule")
 ```
 
-The same SHA-equality rule covers the `/sdd:review --loop` "no new commits since prior iteration" check: comparing `pr.head_sha_at_iteration_end` against the live remote HEAD is sufficient to know whether the prior iteration's responder pushed anything new. There is no separate "fix incoming" signal — drift is drift, regardless of who or what produced it.
+The same SHA-equality check (refined by the most recent `history.jsonl` record for PR `#N` and hold-label removal) covers `/sdd:review --loop` and `sdd-work --loop` PR draining: skipped/deferred open PRs carry forward their last `review_outcome`; if `remote_head_sha == head_sha_at_iteration_end`, `"blocked-ci"` and `"interrupted"` PRs are re-admitted, `"needs-human"` / `"errored"` PRs remain held only while their hold label (`needs-human-follow-up` / `chain-failed-pre-autofix`, applied directly by `sdd-review`) is present, and `"changes-requested"` / `"approve"` PRs defer until new commits arrive.
 
 Worktrees with no associated open PR are reported (one-line note per worktree) but never auto-cleaned, consistent with `skills/work/SKILL.md` Rules.
 
@@ -277,11 +277,11 @@ State machine: `qmd_failures_consecutive` is incremented when a tick exits with 
 | Force-Unlock | `--lock=force` and lockfile present | "Force-unlock previous iteration's lock? This may corrupt in-flight work." | `yes`, `no`, `stop` | `yes`: reap lock and continue. `no`: skip this tick. `stop`: halt. |
 | Repeated Failure | Same issue/PR failed in two consecutive iterations with the same root cause | "Issue/PR #N failed twice with: {root-cause}. Skip, retry once more, or stop the loop?" | `skip`, `retry`, `stop` | `skip`: defer #N for the rest of the run. `retry`: dispatch one more attempt. `stop`: halt. |
 
-All six gates are re-evaluated on every tick. There is no debounce.
+All six ADR-0028 iteration-entry gates are re-evaluated on every tick (no debounce). In addition, `--resume` uses the `resume-divergence` drift gate, and unattended `sdd-review` runs record per-PR holds with `name: "max-rounds-reached"` or `"bug-catcher-runtime-error"` and `answer: "hold"` (non-halting — only `"stop"` triggers Condition #10).
 
 ## Post-PR Chain Pattern
 
-After `sdd-work` opens a PR, the loop hands the PR off through a two-stage chain: a *bounded* architectural review pass (`sdd-review`, exactly one round per ADR-0010), followed by a bounded CI/conflict/review-comment pass (`sdd-respond` or an inline CI-fix loop in the worktree). The chain is unconditional within the iteration unless the user passes `--no-chain`. ADR-0030 is the governing decision; the spec.md requirements "Post-PR Chain Invocation" and "Chain Outcome Telemetry" are its normative form.
+After `sdd-work` opens a PR (including single-issue `N == 1` runs — never inline self-review), the loop hands the PR off through a two-stage chain: a bounded cold-context two-stage review pipeline (`sdd-review`, per SPEC-0009 and ADR-0039 — Stage 1 cheap ritual gate + Stage 2 adversarial bug catcher, each capped at `Max Rounds`, default `10`, plus conditional post-Stage-2 ripple check), followed by a bounded CI/conflict/review-comment pass (`sdd-respond` or an inline CI-fix loop in the worktree). The chain is unconditional within the iteration unless the user passes `--no-chain`. ADR-0030 and ADR-0039 are the governing decisions; the spec.md requirements "Post-PR Chain Invocation" and "Chain Outcome Telemetry" are their normative form.
 
 ### Sequence
 
@@ -289,22 +289,33 @@ After `sdd-work` opens a PR, the loop hands the PR off through a two-stage chain
 sequenceDiagram
   participant W as sdd-work
   participant GH as Tracker / GitHub
-  participant R as sdd-review
+  participant R as sdd-review (cold 2-stage)
   participant A as sdd-respond
 
   W->>GH: Open PR #X
   alt --no-chain
     W-->>W: record chain_invoked=false and exit
   else chain enabled (default)
-    W->>R: invoke sdd-review X (one round per ADR-0010)
-    R-->>W: review_outcome in {approve, changes-requested, needs-human, errored}
+    W->>R: invoke sdd-review X (wait &lt;= CI Wait Min; Stage 1 + Stage 2 per ADR-0039)
+    R-->>W: review_outcome in {approve, changes-requested, needs-human, blocked-ci, interrupted, errored}
     alt review_outcome == errored
-      W->>GH: add chain-failed-pre-autofix label
+      W->>GH: ensure chain-failed-pre-autofix label
       W-->>W: record respond_invoked=false (omit status) and exit
-    else healthy outcome
-      W->>A: invoke sdd-respond / inline CI-fix (or skip if clean)
+    else review_outcome == needs-human
+      W->>GH: ensure needs-human-follow-up label
+      W-->>W: record respond_invoked=false, status=skipped and exit (no unreviewed push)
+    else review_outcome == interrupted
+      W-->>W: nested review returns deltas (no lock/budget touch); lead drains siblings, skips respond
+    else review_outcome == blocked-ci (pending timeout)
+      W-->>W: record respond_invoked=false, status=skipped (drain on next tick)
+    else review_outcome == blocked-ci (initial CI failed)
+      W->>A: bounded CI-fix pass (max 1)
+      opt CI green within CI Wait Min
+        W->>R: invoke sdd-review X once on fixed SHA
+      end
+    else approve or changes-requested
+      W->>A: skip if clean; if rebase/conflict commit pushed, never merge unreviewed
       A-->>W: accepted / completed / skipped / errored
-      W-->>W: record chain_invoked=true, review_outcome, respond_invoked, respond_invocation_status
     end
   end
 ```
@@ -313,11 +324,11 @@ PR creation itself is never blocked by chain failures.
 
 ### Cost accounting
 
-Each chain invocation is metered by its own tool's cost surface. `sdd-work` does NOT double-count `sdd-review`'s or `sdd-respond`'s tokens against its own budget; those costs accrue under the invoked command's accounting. What `sdd-work` does record in `history.jsonl` is the *event* of invocation (`chain_invoked`, `review_outcome`, `respond_invoked`, `respond_invocation_status`) so users correlating cost spikes after the fact can map them back to the iteration that opened the PR. The chain is therefore visible in telemetry as an event but not as a token line item — consistent with how nested skill invocations are billed elsewhere in the plugin.
+Under `sdd-work --loop`, **only the `sdd-work` lead** owns `work.lock` and writes `work.budget.json` / `work.history.jsonl` (no separate `review.budget.json` is written, avoiding double-counting and concurrent-write races). Before dispatching `M` parallel Post-PR Chains, the `sdd-work` lead reserves `reserved_share_usd = available_dollars / M` per chain; nested `sdd-review` and `sdd-respond` runs enforce their remaining share (tracking cumulative `chain_spent_usd`, passing `--max-budget-usd <reserved_share_usd - chain_spent_usd>` to `claude -p` on each round, and halting returning `review_outcome: "interrupted"` when `<= 0`) and return structured `total_cost_usd` / token / counter deltas to the lead rather than writing `work.budget.json` or releasing `work.lock`. When a nested `sdd-review` hits a wall-clock or budget cap, it returns `review_outcome: "interrupted"` so the `sdd-work` lead can drain all in-flight siblings (or retry a partial-slice miss when budget remains), persist `work.budget.json` and `work.history.jsonl` (including `chain_invoked`, `review_outcome`, `respond_invoked`, `respond_invocation_status`), emit the final report if a ceiling fired, and release `work.lock`.
 
 ### Interaction with --loop
 
-Each loop iteration runs a self-contained chain per PR. ADR-0028's gates (backlog drift, ambiguous criteria, budget escalation, post-feedback merge, force-unlock, repeated failure) fire BEFORE the chain — they decide whether to start a new iteration at all. Once an iteration begins and opens a PR, the chain is unconditional within that iteration unless `--no-chain` is set. There is no per-PR gate that interposes between PR creation and `/sdd:review`; the architectural review is the bounded round (ADR-0010), and the post-feedback-merge gate is the only human-mediated checkpoint that can pause the chain's eventual merge path. This preserves ADR-0028's iteration mechanics (gates as iteration-entry decisions) while keeping ADR-0010's one-round invariant intact across the chain.
+Each loop iteration runs a self-contained chain per PR. ADR-0028's gates (backlog drift, ambiguous criteria, budget escalation, post-feedback merge, force-unlock, repeated failure) fire BEFORE the chain — they decide whether to start a new iteration at all. Once an iteration begins and opens a PR, the chain is unconditional within that iteration unless `--no-chain` is set. There is no per-PR gate that interposes between PR creation and `sdd-review`; `sdd-review` runs one bounded two-stage convergence pipeline (ADR-0039, defaulting to `needs-human-follow-up` on Round-10 deadlocks or installed-`claude` runtime errors under `ask-on-error`), and the post-feedback-merge gate is the human-mediated checkpoint that can pause merging after human feedback. This preserves ADR-0028's iteration mechanics (gates as iteration-entry decisions) while bounding review execution inside each tick.
 
 ## Tradeoffs
 
@@ -359,7 +370,8 @@ These do not block this spec but should be tracked:
 
 - ADR-0028 — the governing decision record this spec realizes.
 - ADR-0030 — the post-PR chain pattern (`/sdd:work` → `/sdd:review` → `/autofix-pr`) realized by this spec's "Post-PR Chain Invocation" and "Chain Outcome Telemetry" requirements.
-- ADR-0010 / SPEC-0009 — the bounded-iteration invariant per PR that this spec preserves under loop wrapping.
+- ADR-0010 / ADR-0039 / SPEC-0009 — the bounded two-stage PR review pipeline (replacing ADR-0010's single round with `Max Rounds`-capped Stage 1 + Stage 2 plus conditional ripple check) wrapped by `--loop` and the Post-PR Chain.
+- ADR-0038 — the Antigravity-native runtime conventions (`schedule`, `run_workflow`, heartbeat/lease locking, and `invoke_subagent` model constraints).
 - ADR-0017 / SPEC-0015 — the parallel-agent coordination semantics whose worktree and lockfile interactions this spec respects (in particular, the worktree-preservation rule that is the reason PID liveness is the sole staleness signal).
 - ADR-0024 / SPEC-0019 — the qmd hard-dependency contract that condition #11 cites for the remediation message.
 - ADR-0026 / SPEC-0019 — the tiered freshness model whose Tier 4 issues sync runs at the start of each iteration.

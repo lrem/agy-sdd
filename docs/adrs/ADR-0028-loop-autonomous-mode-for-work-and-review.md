@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-05-09
 decision-makers: joestump
 extends: [ADR-0010, ADR-0017]
