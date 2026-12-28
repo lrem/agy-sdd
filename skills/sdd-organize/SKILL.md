@@ -1,6 +1,6 @@
 ---
 name: sdd-organize
-description: Retroactively group existing tracker issues into tracker-native projects or milestones and enrich project workspaces using a three-tier intervention model. Use when organizing issues, grouping issues into projects, or creating project boards for existing sprint issues.
+description: Retroactively group existing tracker issues into tracker-native projects or milestones and enrich project workspaces using a three-tier intervention model — supporting spec-scoped (SPEC-XXXX), spec-less --epic <N>, and --backlog modes. Use when organizing issues, grouping issues into projects, or creating project boards for existing sprint or epic issues.
 ---
 
 <!-- Governing: ADR-0015 (Markdown-Native Configuration), SPEC-0014 REQ "Config Resolution Pattern" -->
@@ -27,31 +27,40 @@ Before discovering existing issues (Step 5), sync the `{repo}-issues` qmd collec
 2. Otherwise, invoke the per-tracker fetch+normalize per `{plugin-root}/references/tracker-sync.md` via `run_command` with the cursor for incremental fetch. Print: "Syncing N issues from {tracker}…".
 3. On sync failure, surface a one-line warning per `{plugin-root}/references/tracker-sync.md` § "Failure Modes and Degradation" and proceed with live tracker queries (the pre-v5 path) for this run. Do NOT block; organize is the user's primary intent.
 
-1. **Parse arguments**: Extract from the user's request:
-   - Spec identifier: a SPEC number (e.g., `SPEC-0007`) or capability directory name
-   - `--project <name>`: Use a single combined project with this name for all issues. Default: per-epic.
+1. **Parse arguments**: Extract target mode and flags from the user's request:
+   - **Spec-scoped**: a SPEC number (e.g., `SPEC-0007`) or capability directory name.
+   - **Epic-scoped**: `--epic <N>` or `#<epic-number>` (e.g., `sdd-organize --epic 22` or `sdd-organize #22`). Groups a spec-less (or spec-linked) Epic and its child stories into a project board or milestone without requiring a `spec.md`.
+   - **Backlog mode (`--backlog`)**: Organizes open backlog issues (grouped by `Part of #<N>` epic links, or into one combined board via `--project <name>`) without requiring a spec.
+   - `--project <name>`: Use a single combined project with this name for all issues. Default: per-epic (or the epic's title in `--epic <N>` mode).
    - `--dry-run`: Preview what would be created without making changes. Default: off.
    - `--module <name>`: Resolve artifact paths relative to the named module. Default: none.
 
-   If no spec identifier is provided, list available specs via `run_command` (`find {spec-dir} -maxdepth 2 -name spec.md`), read the title from each with `read_file`, and use `ask_question` to ask which spec to organize.
+   If no target mode is provided, list available specs via `run_command` (`find {spec-dir} -maxdepth 2 -name spec.md`, reading each title with `read_file`) and open epics (`gh issue list --label epic --state open --json number,title --limit 50`), and use `ask_question` to offer those specs, open epics (`--epic <N>`), and `--backlog`. If no specs exist in `{spec-dir}`, offer open epics and `--backlog` directly instead of stopping.
 
-2. **Resolve spec**: Follow `{plugin-root}/references/shared-patterns.md` § "Spec Resolution" (which uses `{spec-dir}` from the Artifact Path Resolution pattern).
+2. **Resolve spec** (spec-scoped mode only): Skip Steps 2–3 when `--epic <N>` or `--backlog` is used (opportunistically extract `SPEC-XXXX` references from individual issue bodies when present). Otherwise follow `{plugin-root}/references/shared-patterns.md` § "Spec Resolution" (which uses `{spec-dir}` from the Artifact Path Resolution pattern).
 
-3. **Read spec**: Use `read_file` to read `{spec-dir}/{capability-name}/spec.md` and `design.md` to understand the spec number, requirement names, and architecture. Validate spec pairing per `{plugin-root}/references/shared-patterns.md` § "Spec Pairing Validation".
+3. **Read spec** (spec-scoped mode only): Use `read_file` to read `{spec-dir}/{capability-name}/spec.md` and `design.md` to understand the spec number, requirement names, and architecture. Validate spec pairing per `{plugin-root}/references/shared-patterns.md` § "Spec Pairing Validation".
 
 4. **Detect tracker**: Follow the "Config Resolution" and "Tracker Detection" flows in `{plugin-root}/references/shared-patterns.md` § "Config Resolution" and § "Tracker Detection". Also read `Projects` settings from the `### SDD Configuration` section in the active project memory file (`AGENTS.md`, `GEMINI.md`, or `CLAUDE.md`) for cached project IDs and enrichment config (`Views`, `Columns`, `Iteration Weeks`). If no tracker is found, error — projects require a tracker.
 
-5. **Find existing issues**: Search the tracker for issues whose body references the spec number (via `run_command` for CLI trackers or connected Antigravity MCP tools if available):
-   - **GitHub**: `gh issue list --search "SPEC-XXXX" --json number,title,body,labels --limit 100`
-   - **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=issues&state=all&limit=50'` (see `{plugin-root}/references/tracker-gitea.md`)
-   - **GitLab**: `glab issue list -R {owner}/{repo} --search "SPEC-XXXX" --all --output json --per-page 100` (see `{plugin-root}/references/tracker-gitlab.md`)
-   - **Jira**: Use connected Jira MCP tools to search issues with JQL containing the spec number
-   - **Linear**: Use connected Linear MCP tools to search issues containing the spec number
-   - **Beads**: No-op — Beads epics ARE the grouping, so inform the user and exit
+5. **Find existing issues** (via `run_command` for CLI trackers or connected Antigravity MCP tools if available):
+   - **Spec-scoped mode**: Search for issues whose body references the spec number:
+     - **GitHub**: `gh issue list --search "SPEC-XXXX" --json number,title,body,labels --limit 100`
+     - **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=issues&state=all&limit=50'` (see `{plugin-root}/references/tracker-gitea.md`)
+     - **GitLab**: `glab issue list -R {owner}/{repo} --search "SPEC-XXXX" --all --output json --per-page 100` (see `{plugin-root}/references/tracker-gitlab.md`)
+     - **Jira**: Use connected Jira MCP tools to search issues with JQL containing the spec number
+     - **Linear**: Use connected Linear MCP tools to search issues containing the spec number
+     - **Beads**: No-op — Beads epics ARE the grouping, so inform the user and exit
+   - **Epic-scoped mode (`--epic <N>`)**:
+     - Fetch epic `#{N}` directly (GitHub: `gh issue view {N} --json number,title,body,labels,state`; Gitea/GitLab: `references/tracker-gitea.md` / `references/tracker-gitlab.md`).
+     - Discover child stories via **both**: (1) tracker search for `Part of #{N}` (GitHub: `gh issue list --state all --search "Part of #{N}" --json number,title,body,labels,state --limit 100`), and (2) parsing child issue numbers (`#NN`) from checklists/tables in the epic body and fetching any not already returned. Deduplicate by issue number.
+   - **Backlog mode (`--backlog`)**:
+     - List open issues (GitHub: `gh issue list --state open --json number,title,body,labels --limit 100`; warn if the 100-item cap is reached).
 
 6. **Identify epics vs stories**: Classify each found issue:
-   - **Epics**: Issues with titles starting with "Implement " or that have an `epic` label
-   - **Stories**: All other issues referencing the spec
+   - **Spec-scoped mode**: Epics are issues with titles starting with `"Implement "` or carrying the `epic` label; all other issues referencing the spec are stories.
+   - **Epic-scoped mode (`--epic <N>`)**: Issue `#{N}` is the epic; all discovered child issues are its stories. Default project name is the epic's title (overridable via `--project <name>`).
+   - **Backlog mode (`--backlog`)**: Classify epics strictly by the `epic` label (do **not** treat ordinary `"Implement ..."` backlog stories as epics). Group stories by their `Part of #<N>` epic link, or place all into one combined project when `--project <name>` is given.
 
 7. **Assess project state** (Governing: SPEC-0011 REQ "Organize Three-Tier Intervention"):
 
@@ -89,8 +98,8 @@ Before discovering existing issues (Step 5), sync the `{repo}-issues` qmd collec
 8. **Execute chosen tier**: Carry out the selected intervention using `run_command` (or connected Antigravity MCP tools). All enrichment steps use **graceful degradation**: if a feature is unavailable for the tracker, skip and log "Skipped {step}: {tracker} does not support {feature}".
 
    **GitHub workspace enrichment (tier b/c):**
-   - Set project description referencing the spec
-   - Write project README via GraphQL (`gh api graphql`) — agent-navigable context with spec refs, ADR links, story index, dependencies
+   - Set project description referencing the spec (or Epic `#{N}` / "Backlog" plus any cited ADRs/specs in spec-less modes)
+   - Write project README via GraphQL (`gh api graphql`) — agent-navigable context with spec/epic refs, ADR links, story index, dependencies
    - Create "Sprint" iteration field via GraphQL with cycle length from `Projects > Iteration Weeks` (default: 2 weeks)
    - Create named views via GraphQL using `Projects > Views` (default: "All Work" table, "Board" board, "Roadmap" roadmap)
 
@@ -106,7 +115,7 @@ Before discovering existing issues (Step 5), sync the `{repo}-issues` qmd collec
    - Re-label issues using the try-then-create pattern (see `{plugin-root}/references/shared-patterns.md` § "Try-Then-Create Label Pattern")
    - Create Gitea native dependency links (`tea api -X POST repos/{owner}/{repo}/issues/{index}/dependencies`)
    - Create GitLab issue links (`glab api -X POST projects/{encoded-path}/issues/{n}/links` with `link_type=is_blocked_by`, or `relates_to` plus a `Blocked by: #N` body line on Free tier — see `sdd-plan` 5.7)
-   - Add `### Branch` / `### PR Convention` to issue bodies that lack them (same logic as `sdd-enrich`)
+   - Add `### Branch` / `### PR Convention` to issue bodies that lack them (same logic as `sdd-enrich`, omitting `Spec reference` when no spec applies)
 
 9. **`--dry-run` mode**: If `--dry-run` is set, report the assessment and what WOULD be done at each tier, but don't modify anything.
 

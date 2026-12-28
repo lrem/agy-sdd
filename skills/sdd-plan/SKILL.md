@@ -129,7 +129,7 @@ After organize, automatically run the enrich step (equivalent to the branch + PR
 
 ### Phase 8: Sprint Report
 
-Output the sprint report to the conversation:
+Format local spec/design paths as clickable `[basename](file:///abs/path)` links. In Antigravity with an active `<Artifact Directory Path>`, write extensive Sprint Reports to `<Artifact Directory Path>/sdd-sprint-report.md` (`UserFacing: true`, `RequestFeedback: false`) and link it from a concise chat summary; otherwise output inline:
 
 ```markdown
 ## Sprint Report — {Capability Title or "Full Backlog"} — {date}

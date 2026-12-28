@@ -128,7 +128,7 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
 
    **PRD Status Gates** (from `static_checks.py`, per ADR-0036 and SPEC-0037; skip entirely only when `metadata.prd_dir_present` is `false` **and** `metadata.has_prd_findings` is `false`): PRDs are optional and client-facing-only, so **never report an ADR or spec for having no upstream PRD** — absence of a PRD is never a finding (ADR-0036 commitment 1). Include all `PRD Compliance` findings from Step 3b (`prd-committed-no-governs`, `prd-shipped-no-spec` `[CRITICAL]`, `prd-shipped-unmet-criteria` `[CRITICAL]`, `prd-unresolved-open-questions`, `prd-non-ears-criterion`, `prd-invalid-status`, `prd-invalid-filename`, `prd-misplaced-in-specs`).
 
-6. **Produce the audit report** using the standard format:
+6. **Produce the audit report** using the standard format below. Format local file paths in findings tables as clickable GitHub-style `file://` links (`[basename](file:///abs/path#LNN)` or `[basename](file:///abs/path)` without a line number) instead of bare `src/path/file.ts:45` strings. When running interactively in Antigravity with an active conversation `<Artifact Directory Path>`, write extensive multi-section audit reports to `<Artifact Directory Path>/sdd-audit-report.md` via `write_file` with `ArtifactMetadata: { UserFacing: true, RequestFeedback: false, Summary: "..." }`, and output a concise chat summary (Summary counts table, top critical findings, recommended next action, and a clickable link to the Artifact). When no Artifact Directory is active (e.g., eval harness or non-artifact runs) or on clean zero-finding runs, output the full markdown report inline.
 
    ```
    ## Design Audit Report
@@ -301,7 +301,7 @@ See `{plugin-root}/references/shared-patterns.md` § "Severity Assignment Rules"
 - Never invoke `swarm` from this skill unless the user explicitly invoked `/swarm`.
 - Omit any category section from the report if it has zero findings (but always include it in the summary matrix with zeros).
 - Always use full artifact identifiers in output: `ADR-0001`, `SPEC-0002`, `Req 3`. Do not abbreviate.
-- Include file paths with line numbers in the Location column when possible (e.g., `src/auth/login.ts:45`).
+- Include file paths with line numbers as clickable `file://` links in the Location column when possible (e.g., `[login.ts](file:///abs/path/src/auth/login.ts#L45)`).
 - Use `##` for the top-level heading (report title) and `###` for sections within the report.
 - The Recommended Actions list must be ordered by severity (critical first, then warning, then info).
 - Present findings within each category ordered by severity (critical first).

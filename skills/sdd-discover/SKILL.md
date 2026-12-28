@@ -135,7 +135,7 @@ Explore an existing codebase to discover implicit architectural decisions and sp
 
       Never fail discovery because of `cgg` unavailability or errors.
 
-8. **Produce the discovery report** using the output format below.
+8. **Produce the discovery report** using the output format below. Format local evidence and boundary file paths as clickable GitHub-style `file://` links (`[basename](file:///abs/path)` or `[basename](file:///abs/path#LNN)`). When running interactively in Antigravity with an active conversation `<Artifact Directory Path>` and the report is extensive (multiple suggestions or `--with-graphs` diagrams), write the full report to `<Artifact Directory Path>/sdd-discover-report.md` via `write_file` with `ArtifactMetadata: { UserFacing: true, RequestFeedback: false, Summary: "..." }` and output a concise chat summary (counts, top high-confidence suggestions, and clickable link to the Artifact). When no Artifact Directory is active (e.g., eval harness or non-artifact runs) or on empty results, output the full markdown report inline.
 
 ## Output Format
 
@@ -157,7 +157,7 @@ Existing artifacts: {A} ADRs, {B} specs (excluded from suggestions).
 
 **1. {Decision title}**
 {2-3 sentences explaining what was found, what the implicit decision is, and what alternatives likely existed.}
-Evidence: `{file1}`, `{file2}`, `{config entry}`
+Evidence: [`file1`](file:///abs/path/file1), [`file2`](file:///abs/path/file2), `{config entry}`
 
 ### Suggested Specs
 
@@ -170,7 +170,7 @@ Evidence: `{file1}`, `{file2}`, `{config entry}`
 
 **1. {Subsystem name}**
 {2-3 sentences explaining the subsystem's responsibility, its boundaries, and why it warrants a formal spec.}
-Boundary: `{dir1}/`, `{dir2}/`, `{key files}`
+Boundary: `{dir1}/`, `{dir2}/`, [`key-file`](file:///abs/path/key-file)
 
 ### Already Documented
 
@@ -214,7 +214,7 @@ This may indicate:
 
 ## Rules
 
-- This skill is READ-ONLY -- it MUST NOT create, modify, or delete any files
+- This skill is READ-ONLY on the project workspace -- it MUST NOT create, modify, or delete any repository files (writing an extensive report to the conversation's Antigravity Artifact Directory in Step 8 is allowed)
 - This skill is always single-agent at the top level, but MUST use `invoke_subagent` (`TypeName: "research"`, `Model: "flash"`, `Workspace: "inherit"`) to spawn parallel read-only research subagents for the four analysis categories when subagents are available; without subagents, MUST run the four analyses sequentially inline, discarding raw file reads between categories
 - Every suggestion MUST cite specific evidence from the codebase -- file paths, dependency declarations, configuration entries, or code patterns
 - Suggestions MUST NOT be based on speculation or assumptions about code that was not read

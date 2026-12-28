@@ -18,9 +18,11 @@ Transform ADRs and OpenSpec specs (located via the **Artifact Path Resolution** 
 - Dark mode support
 - Auto-generated sidebars
 
-Supports two modes:
+Supports four modes:
 - **Scaffold mode**: Creates a standalone `docs-site/` with its own Docusaurus installation
 - **Integration mode**: Generates a build-time plugin into an existing Docusaurus site
+- **Upgrade mode**: Updates an existing `.sdd-docs.json`-tracked site with manifest conflict detection
+- **Preview mode (`--preview`)**: Renders a zero-install, self-contained HTML architecture & DAG explorer Artifact (via Antigravity `generative_ui` conventions) without Node.js, `npm install`, `docs-site/`, or `.sdd-docs.json`
 
 ## Process
 
@@ -54,7 +56,8 @@ Each module's artifacts are transformed independently and placed under a module-
 
 ### Step 1: Pre-flight Checks
 
-- Check if Node.js is installed. If not, tell the user: "Node.js is required to run the docs site. Please install it from https://nodejs.org/ and re-run this command." and stop.
+- **If `--preview` is passed**: Skip the Node.js check, Step 2 Docusaurus site detection, and Step 4 `.sdd-docs.json` manifest creation. Validate only that at least one PRD, ADR, or spec exists; if none exist, inform the user and stop. Then jump directly to **Step 3D: Preview Mode (`--preview`)**.
+- Check if Node.js is installed (Scaffold/Integration/Upgrade modes only). If not, tell the user: "Node.js is required to run the docs site. Please install it from https://nodejs.org/ and re-run this command (or run `sdd-docs --preview` for a zero-install Artifact explorer)." and stop.
 - Check if `{adr-dir}` has any ADR `.md` files
 - Check if `{prd-dir}` has any `PRD-*.md` files. PRDs are optional (ADR-0036): when the directory is absent or empty, generate no PRD section and no empty placeholder page. When PRDs exist, give them their own sidebar section ahead of ADRs, matching the `PRD → ADR → spec` lineage, and render each PRD's `governs:` edges as links to the ADR and spec pages it governs.
 - Check if `{spec-dir}` has any spec directories (containing `spec.md`). Validate spec pairing per `{plugin-root}/references/shared-patterns.md` § "Spec Pairing Validation".
@@ -117,6 +120,29 @@ Read and follow `{plugin-root}/skills/sdd-docs/references/integration-mode.md` w
 ### Step 3C: Upgrade Mode
 
 Read and follow `{plugin-root}/skills/sdd-docs/references/upgrade-mode.md` with `read_file` for the full upgrade workflow. This handles manifest-based file management, conflict resolution, and new template detection.
+
+---
+
+### Step 3D: Preview Mode (`--preview`)
+
+<!-- Governing: ADR-0004 (Docusaurus docs), ADR-0023 (Artifact Graph), ADR-0038 (Antigravity-Native Port) -->
+
+Zero-install, read-only visual explorer rendered as a standalone Antigravity HTML Artifact using `generative_ui` conventions (no `docs-site/`, no `npm install`, no `.sdd-docs.json`, no Node.js required).
+
+1. **Gather catalog & graph JSON** using the bundled stdlib Python helpers (respecting `--module <name>` when set):
+   ```bash
+   python3 {plugin-root}/skills/sdd-graph/lib/summary.py catalog --root . [--module <name>] --json
+   python3 {plugin-root}/skills/sdd-graph/lib/graph.py validate --root . [--module <name>] --json
+   python3 {plugin-root}/skills/sdd-graph/lib/graph.py orphans --root . [--module <name>] --json
+   ```
+   Optionally run `graph.py impact <ID> --json` or `graph.py chain <ID> --json` for focused drill-downs. If `orphans --json` exits `1` with `code: "graph-has-errors"`, surface the validation errors in the explorer's Health panel rather than aborting.
+
+2. **Build the standalone HTML Artifact**: Write `<Artifact Directory Path>/sdd-architecture-preview.html` via `write_file` with `ArtifactMetadata: { UserFacing: true, RequestFeedback: false, Summary: "Interactive SDD architecture catalog and DAG explorer" }`:
+   - **Standalone side-pane delivery**: Do NOT emit `<agent-embed>` (multi-tab catalog + DAG explorers need full-pane space).
+   - **CSP & theming (`generative_ui` conventions)**: Load ONLY Antigravity's allowlisted Tailwind asset (`<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>`). Use zero other external CDNs — render the interactive DAG with inline SVG/Canvas + vanilla JS (no external Mermaid/D3 scripts). Use Antigravity semantic theme tokens (`--background`, `--card`, `--card-border`, `--foreground`, `--muted-foreground`, `--primary`, `--success`, `--warning`, `--error`, `--chart-1`..`--chart-6`), no hardcoded dark/light utility colors, no `:root` color fallbacks, and redraw canvas views on `themechange`.
+   - **Explorer features**: Filterable PRD/ADR/Spec catalog (search, status filter, module filter in workspace mode), interactive DAG node selection showing upstream/downstream relationships and clickable `file://` source links, and a Graph Health panel displaying validation diagnostics and orphan lists.
+
+3. **Fallback & report**: If no Artifact Directory is active, inform the user and offer markdown output via `sdd-list` / `sdd-graph` (or full Scaffold mode). Otherwise link to the generated Artifact and share a concise count summary (PRDs/ADRs/specs, edges, warnings, orphans). Do NOT run Step 4 (manifest creation).
 
 ---
 
@@ -214,4 +240,5 @@ Used by both modes. In scaffold mode, they live at `docs-site/src/components/`. 
 - In workspace aggregate mode, MUST organize docs navigation by module with per-module subdirectories (Governing: ADR-0016, SPEC-0014 REQ "Cross-Module Aggregation")
 - In workspace aggregate mode, MUST generate a cross-module index page listing all modules with artifact counts
 - In workspace aggregate mode, transform scripts run per-module with output directed to module-named subdirectories
+- When `--preview` is passed, MUST NOT require Node.js, MUST NOT run `npm install`, MUST NOT create `docs-site/` or `.sdd-docs.json`, and MUST follow Antigravity `generative_ui` CSP/theming rules (allowlisted gstatic Tailwind script only; inline SVG/Canvas + vanilla JS for the DAG)
 - When `--module` is provided, generate docs for that single module only using flat structure
