@@ -50,10 +50,10 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
 3. **Discover target PRs**: Search the tracker for open PRs matching the target via `run_command` (or connected MCP tools).
    - **GitHub**: `gh pr list --search "SPEC-XXXX" --json number,title,headRefName,body,url --limit 50` or `gh pr view {number} --json number,title,headRefName,body,url` for explicit PR numbers.
-   - **Gitea**: the `tea` CLI per `{plugin-root}/references/tracker-gitea.md` — `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=pulls&state=open'`.
+   - **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=pulls&state=open'` (per `{plugin-root}/references/tracker-gitea.md`). For each PR (search or explicit), also fetch `repos/{owner}/{repo}/pulls/{number}` for `.head.sha` and `.head.ref`.
    - **GitLab**: `glab mr list -R {owner}/{repo} --search "SPEC-XXXX" --output json --per-page 100`, or `glab mr view {number} -R {owner}/{repo} --output json` for explicit MR numbers (per `{plugin-root}/references/tracker-gitlab.md`).
 
-   If no open PRs are found, inform the user and suggest running `sdd-work` to create PRs from planned issues.
+   Read Step 5 config (`#### Review` and `#### Worktrees`) before running Steps 3a–3b so `CI Wait Minutes` and `Worktrees > Base Dir` are available. If no open PRs are found, inform the user and suggest running `sdd-work` to create PRs from planned issues.
 
 3a. **Conflict-marker CI gate** (Governing: ADR-0017, SPEC-0015 REQ "Conflict-Marker CI Gate"):
 
@@ -76,22 +76,22 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
       - Body: `## Conflict Markers Detected`, table `| File | Line(s) |` listing `{file-path}` and `{line-numbers}`, and `"Please resolve all conflicts and push again."`
       - Skip Stage 1, Stage 2, and Responder; record `review_outcome: "changes-requested"` (`ritual_rounds: 0`, `bug_catcher_rounds: 0`, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`) and report `"Rejected: conflict markers"`.
 
-   4. **Exit `2` (empty/malformed diff stream):** Report a diff-fetch/input error — **never** treat exit `2` as clean. Under `--dry-run`, note `"Error (diff)"` for Step 6. Otherwise apply `chain-failed-pre-autofix` (ADR-0030, amended by ADR-0039; when reachable; try-then-create per `shared-patterns.md` § "Try-Then-Create Label Pattern"), skip Stage 1/2/Responder, and halt with `review_outcome: "errored"` (zeroed counters, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`).
+   4. **Exit `2` (empty/malformed diff stream):** Report a diff-fetch/input error — **never** treat exit `2` as clean. Under `--dry-run`, note `"Error (diff)"` for Step 6. Otherwise apply `chain-failed-pre-autofix` (ADR-0030, amended by ADR-0039; when reachable; try-then-create per `shared-patterns.md` § "Try-Then-Create Label Pattern"), skip Stage 1/2/Responder, halt review for **that PR** with `review_outcome: "errored"` (zeroed counters, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`), and continue remaining PRs in the batch.
 
    5. **Post-Responder-push rescan:** Re-run `sdd-check-conflicts.py --diff -` after **every Responder push** before the next Stage 1/2/ripple round or merge (within the 2-attempt post-push fix cap; markers block approval/merge).
 
    6. **Exit `0` (clean):** Proceed to step 3b.
 
-3b. **Entry CI gate** (lead-owned; Governing: ADR-0039, SPEC-0009): Runs before Step 6a and Stage 1, using `Review > CI Wait Minutes` (Step 5; default `10`, `--ci-wait-minutes N`).
+3b. **Entry CI gate** (lead-owned; Governing: ADR-0039, SPEC-0009): Runs before Step 6a and Stage 1, using `Review > CI Wait Minutes` loaded in Step 5 (default `10`, `--ci-wait-minutes N`).
 
-   - **Check**: GitHub `gh pr checks {number}` / `statusCheckRollup`; Gitea `repos/{owner}/{repo}/commits/{sha}/status` (`.state`); GitLab `glab mr view {number} -R {owner}/{repo} --output json` (`.head_pipeline.status`).
-   - **Under `--dry-run`**: Read current CI status non-blockingly for Step 6 without polling, waiting, or halting early.
-   - **Empty checks list**: Check for CI workflows (`.github/workflows/*.{yml,yaml}`, `.gitlab-ci.yml`, `.gitea/workflows/*.{yml,yaml}`) or required branch-protection checks. If **none** exist, treat as passing immediately. If they **do** exist, poll ~every `5s` up to a **30-second check-registration grace window** (within `CI Wait Minutes`); zero registered checks after 30s counts as non-triggered/passing.
+   - **Check**: GitHub `gh pr view {number} --json statusCheckRollup` (note `gh pr checks` exits `1` on `"no checks reported"`, same as failure); Gitea `repos/{owner}/{repo}/commits/{sha}/status` (using `.head.sha` from Step 3); GitLab `glab mr view {number} -R {owner}/{repo} --output json` (`.head_pipeline`).
+   - **Under `--dry-run`**: Read current CI status non-blockingly for Step 6 without polling/waiting/halting early; skip Steps 3c, 4, and 4a and exit at Step 6.
+   - **Empty checks list (check BEFORE pass/pending/fail)**: GitHub `statusCheckRollup` length `== 0`; Gitea `.total_count == 0` or `(.statuses | length) == 0` (before `.state`, which defaults to `"pending"`); GitLab `.head_pipeline == null`. Check for CI workflows (`.github/workflows/*.{yml,yaml}`, `.gitlab-ci.yml`, `.gitea/workflows/*.{yml,yaml}`) in **both** `{lead-workspace}` **and** file paths in the Step 3a PR diff, or required branch-protection checks. If **none** exist, treat as passing immediately. If they **do** exist, poll ~every `5s` up to a **30-second check-registration grace window** (within `CI Wait Minutes`); zero registered checks after 30s counts as non-triggered/passing.
    - **Pending/queued/in-progress**: Wait up to `CI Wait Minutes` (no unbounded sleep).
-   - **Failing on entry OR still pending after `CI Wait Minutes`**: Stop without spawning Stage 1, Stage 2, or internal Responder; record `review_outcome: "blocked-ci"` (`ritual_rounds: 0`, `bug_catcher_rounds: 0`, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`).
+   - **Failing on entry OR still pending after `CI Wait Minutes`**: Stop without spawning Stage 1/2/Responder; record `review_outcome: "blocked-ci"` (`ritual_rounds: 0`, `bug_catcher_rounds: 0`, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`), halt review for **that PR**, and continue remaining PRs in the batch.
    - **Passing** (or non-triggered after grace window): Proceed to step 3c.
 
-3c. **Tier 4 issues sync** (v5.0.0+):
+3c. **Tier 4 issues sync** (v5.0.0+; skipped under `--dry-run`):
 
    <!-- Governing: ADR-0026 (Tiered Index Freshness), SPEC-0019 REQ "Tier 4 Always-Sync Issues for Sprint Skills" -->
 
@@ -101,12 +101,12 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
    2. Otherwise, pipe tracker JSON into `python3 {plugin-root}/scripts/sdd-tracker-sync.py --tracker {tracker} --input -` per `{plugin-root}/references/tracker-sync.md`. Print: "Syncing N issues from {tracker}…".
    3. On sync failure, surface a one-line warning per `tracker-sync.md` § "Failure Modes and Degradation" and proceed with live tracker queries (the pre-v5 path) for this run. Do NOT block; PR review is the user's primary intent.
 
-4. **Load architecture context** (Governing: SPEC-0009 REQ "Architecture Context Loading"):
+4. **Load architecture context** (Governing: SPEC-0009 REQ "Architecture Context Loading"; skipped under `--dry-run`):
    - If a spec identifier is provided or can be inferred from PR metadata (e.g., PR body contains "SPEC-XXXX"), read `spec.md`, `design.md`, and any referenced ADRs from the resolved spec directory with `read_file`. Validate spec pairing per `{plugin-root}/references/shared-patterns.md` § "Spec Pairing Validation".
    - If no governing spec can be inferred (e.g., PRs specified by number with no spec reference), proceed with general code review only and note in the report that spec compliance could not be verified.
    - This context will be sent to all reviewer subagents.
 
-4a. **qmd-aware missing-reference retrieval** (v5.0.0+):
+4a. **qmd-aware missing-reference retrieval** (v5.0.0+; skipped under `--dry-run`):
 
    <!-- Governing: ADR-0024 (qmd as hard dependency), SPEC-0019 REQ "qmd-Smart Sprint Skills" -->
 
@@ -166,14 +166,14 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
 6a. **Pre-Stage-1 worktree resolution (`{pr-worktree-path}`)** (after Step 6; Governing: ADR-0039, SPEC-0009):
 
-    Fetch (`+` handles force-pushes): `git fetch origin +refs/heads/{branch-name}:refs/remotes/origin/{branch-name}`, `remote_head_sha=$(git rev-parse refs/remotes/origin/{branch-name})`, and `git worktree list --porcelain`. Set `target_path = {lead-workspace}/.sdd/worktrees/{branch-name}`:
+    Run `git -C {lead-workspace} fetch origin +refs/heads/{branch-name}:refs/remotes/origin/{branch-name}` (`+` handles force-pushes), `remote_head_sha=$(git -C {lead-workspace} rev-parse refs/remotes/origin/{branch-name})`, `git -C {lead-workspace} worktree prune` (clears stale `prunable` entries when `[ -d {target_path} ]` is absent), and `git -C {lead-workspace} worktree list --porcelain`. Set `target_path = {lead-workspace}/{Worktrees > Base Dir}/{branch-name}` (default `.sdd/worktrees/`):
 
-    - **Case 1 (`{lead-workspace}` on `refs/heads/{branch-name}`, e.g. `sdd-work` `N == 1` in-place)**: Guard `git -C {lead-workspace} status --porcelain` empty AND `rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0`. Sync to `{remote_head_sha}` (`merge --ff-only` / `reset --hard`); never call `git worktree add`; `{pr-worktree-path} = {lead-workspace}`.
-    - **Case 2 (`target_path` exists in `git worktree list --porcelain`, attached or `detached`)**: Guard `git -C {target_path} status --porcelain` empty AND `rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0`. Attached: `git -C {target_path} reset --hard {remote_head_sha}`; detached: `git -C {target_path} checkout --detach {remote_head_sha}` (never re-run `git worktree add`). `{pr-worktree-path} = {target_path}`.
-    - **Case 3 (branch not checked out anywhere, `target_path` absent)**: If local `refs/heads/{branch-name}` exists (`git show-ref --verify --quiet refs/heads/{branch-name}`), guard `rev-list --count refs/remotes/origin/{branch-name}..refs/heads/{branch-name} == 0`. Run `git worktree add -B {branch-name} {target_path} {remote_head_sha}`.
-    - **Case 4 (branch checked out in external worktree outside `{lead-workspace}`, `target_path` absent)**: Guard `rev-list --count refs/remotes/origin/{branch-name}..refs/heads/{branch-name} == 0`. Run `git worktree add --detach {target_path} {remote_head_sha}` (Responder pushes `HEAD:refs/heads/{branch-name}`).
+    - **Case 1 (`{lead-workspace}` on `refs/heads/{branch-name}`, e.g. `sdd-work` `N == 1` in-place)**: Guard `git -C {lead-workspace} status --porcelain` empty AND `git -C {lead-workspace} rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0`. Sync to `{remote_head_sha}` (`merge --ff-only` / `reset --hard`); never call `git worktree add`; `{pr-worktree-path} = {lead-workspace}`.
+    - **Case 2 (`target_path` in `worktree list --porcelain`, attached or `detached`)**: Guard `git -C {target_path} status --porcelain` empty AND `git -C {target_path} rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0`. Attached specifically to `refs/heads/{branch-name}`: `git -C {target_path} reset --hard {remote_head_sha}`; attached to a **different** branch: preserve untouched and halt **that PR** (`needs-human-follow-up`, `review_outcome: "needs-human"`); `detached`: `git -C {target_path} checkout --detach {remote_head_sha}`. Never re-run `git worktree add`; `{pr-worktree-path} = {target_path}`.
+    - **Case 3 (branch not checked out anywhere, `target_path` absent)**: If local ref exists (`git -C {lead-workspace} show-ref --verify --quiet refs/heads/{branch-name}`), guard `git -C {lead-workspace} rev-list --count refs/remotes/origin/{branch-name}..refs/heads/{branch-name} == 0`. Run `git -C {lead-workspace} worktree add -B {branch-name} {target_path} {remote_head_sha}`.
+    - **Case 4 (`refs/heads/{branch-name}` checked out in any other worktree `W != {lead-workspace}` and `W != {target_path}`, `target_path` absent)**: Guard `git -C {lead-workspace} rev-list --count refs/remotes/origin/{branch-name}..refs/heads/{branch-name} == 0`. Run `git -C {lead-workspace} worktree add --detach {target_path} {remote_head_sha}` (Responder pushes `HEAD:refs/heads/{branch-name}`).
 
-    **Guard failure (all 4 cases):** If dirty or `rev-list --count != 0`, **never** run `merge --ff-only`, `reset --hard`, `checkout --detach`, `git worktree add -B`, or `clean`. Preserve untouched, report path and dirty files or unpushed count/SHAs, apply `needs-human-follow-up` when reachable, and halt with `review_outcome: "needs-human"` (`ritual_rounds: 0`, `bug_catcher_rounds: 0`, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`).
+    **Guard failure (all 4 cases):** If dirty or `rev-list --count != 0`, **never** run `merge --ff-only`, `reset --hard`, `checkout --detach`, `git worktree add -B`, or `clean`. Preserve untouched, report path and dirty files or unpushed count/SHAs, apply `needs-human-follow-up` when reachable, halt review for **that PR** with `review_outcome: "needs-human"` (`ritual_rounds: 0`, `bug_catcher_rounds: 0`, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`), and continue remaining PRs in the batch.
 
 7. **Spawn reviewer-responder pairs** (Governing: SPEC-0009 REQ "Team Formation"):
 
