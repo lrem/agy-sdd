@@ -209,7 +209,7 @@ The 100%-wins rule keeps the failure mode unambiguous: a tick that simultaneousl
 
 For bounded multi-iteration runs, Antigravity's `run_workflow` enforces `max_tokens`, `max_agents`, and `max_seconds` natively via `with_budget(...)` and exposes exact `tokens_used()` counts. Outside `run_workflow`, when exact token counts are unavailable, `tokens_in` and `tokens_out` are recorded as JSON `null` (never fake `0`).
 
-When exact token counts are available, dollar estimation uses a project-configured `#### Loop Cost Rates` block in the active memory file (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`) under `### SDD Configuration` (rows like `| your-model-id | 0.00 | 0.00 |` in USD per million input / output tokens). For headless Stage 2 Claude Code calls (`claude -p --output-format json`), `sdd-review` parses `total_cost_usd` (or `usage.input_tokens` / `usage.output_tokens` × `#### Loop Cost Rates` when absent) and adds it to `dollars_estimate`, recording `rate_table_source` (`"claude-cli-json"`, `"{memory-file} SDD config"`, `"{memory-file} SDD config + claude-cli-json"`, or `"none"`). Both `minutes_elapsed` and `dollars_estimate` are re-checked before **every** Stage 1 and Stage 2 round under `--loop` (passing `--max-budget-usd <remaining>` to `claude -p`).
+When exact token counts are available, dollar estimation uses a project-configured `#### Loop Cost Rates` block in the active memory file (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`) under `### SDD Configuration` (rows like `| your-model-id | 0.00 | 0.00 |` in USD per million input / output tokens). For headless Stage 2 Claude Code calls (`claude -p --output-format json`), `sdd-review` parses `total_cost_usd` (or `usage.input_tokens` / `usage.output_tokens` × `#### Loop Cost Rates` when absent) and returns it to the **top-level loop lead**, which is the sole writer of `budget.json` and records `rate_table_source` (`"claude-cli-json"`, `"{memory-file} SDD config"`, `"{memory-file} SDD config + claude-cli-json"`, or `"none"`). Both `minutes_elapsed` and `dollars_estimate` are re-checked before **every** Stage 1 and Stage 2 round under `--loop`. For `k` concurrent runs (overlapping Stage 2 pairs or parallel Post-PR Chains), the top-level lead reserves disjoint dollar shares `reserved_share_usd = available_dollars / k` (`available_dollars = max_dollars - spent_dollars - in_flight_reserved_dollars`), passes `--max-budget-usd <reserved_share_usd>` to `claude -p`, and reclaims unspent reservations as runs return.
 
 ## Resume Contract
 
@@ -305,7 +305,7 @@ sequenceDiagram
       W->>GH: ensure needs-human-follow-up label
       W-->>W: record respond_invoked=false, status=skipped and exit (no unreviewed push)
     else review_outcome == interrupted
-      W-->>W: record respond_invoked=false, status=skipped (drain on next tick / --resume)
+      W-->>W: nested review returns deltas (no lock/budget touch); lead drains siblings, skips respond
     else review_outcome == blocked-ci (pending timeout)
       W-->>W: record respond_invoked=false, status=skipped (drain on next tick)
     else review_outcome == blocked-ci (initial CI failed)
@@ -324,7 +324,7 @@ PR creation itself is never blocked by chain failures.
 
 ### Cost accounting
 
-Under `sdd-work --loop`, `sdd-review` and `sdd-respond` execute against the **active `work.budget.json`** (no separate `review.budget.json` is written, avoiding double-counting). `sdd-review` folds `claude -p --output-format json` `total_cost_usd` (or `usage` tokens × `#### Loop Cost Rates`) and any `run_workflow` subagent token costs directly into `work.budget.json`'s `dollars_estimate`, and enforces `minutes_elapsed` and `dollars_estimate` ceilings (passing `--max-budget-usd <remaining>`) before **every** Stage 1 and Stage 2 round. `sdd-work` also records the chain invocation events (`chain_invoked`, `review_outcome`, `respond_invoked`, `respond_invocation_status`) in `work.history.jsonl`.
+Under `sdd-work --loop`, **only the `sdd-work` lead** owns `work.lock` and writes `work.budget.json` / `work.history.jsonl` (no separate `review.budget.json` is written, avoiding double-counting and concurrent-write races). Before dispatching `M` parallel Post-PR Chains, the `sdd-work` lead reserves `reserved_share_usd = available_dollars / M` per chain; nested `sdd-review` and `sdd-respond` runs enforce their assigned share (passing `--max-budget-usd <reserved_share_usd>` to `claude -p`) and return structured `total_cost_usd` / token / counter deltas to the lead rather than writing `work.budget.json` or releasing `work.lock`. When a nested `sdd-review` hits a wall-clock or budget cap, it returns `review_outcome: "interrupted"` so the `sdd-work` lead can drain all in-flight siblings (or retry a partial-slice miss when budget remains), persist `work.budget.json` and `work.history.jsonl` (including `chain_invoked`, `review_outcome`, `respond_invoked`, `respond_invocation_status`), emit the final report if a ceiling fired, and release `work.lock`.
 
 ### Interaction with --loop
 

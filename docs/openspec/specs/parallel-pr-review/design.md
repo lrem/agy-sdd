@@ -35,7 +35,7 @@ ADR-0039 reshapes the reviewer half of `sdd-review` after four recurring classes
 
 ### 2. Tracker-agnostic read/test-only Bug Catcher boundary and unified worktree resolution
 
-**Choice**: Resolve `{pr-worktree-path}` **before Stage 1 Round 1** via `git worktree list --porcelain` (reusing `{lead-workspace}` on `sdd-work` `N == 1` in-place checkouts, reusing `.sdd/worktrees/{branch-name}`, adding a worktree if absent, or using `git worktree add --detach` if the branch is already checked out outside `{lead-workspace}`). Target `{pr-worktree-path}` explicitly in Stage 1 and Stage 2 prompts (because Antigravity `Workspace: "inherit"` starts in `{lead-workspace}`), run Stage 2 strictly as a read-and-probe analyzer emitting structured JSON (`verdict`, `findings[]`), verify `git status --porcelain` is empty immediately afterward, and allow up to `Max Pairs` concurrent Stage 2 runs isolated by worktree.
+**Choice**: Resolve `{pr-worktree-path}` **before Stage 1 Round 1** via `git fetch origin +refs/heads/{branch-name}:refs/remotes/origin/{branch-name}` and `git worktree list --porcelain` (reusing `{lead-workspace}` on `sdd-work` `N == 1` in-place checkouts, reusing `.sdd/worktrees/{branch-name}`, adding a worktree with `-B` if absent, or using `git worktree add --detach` if the branch is already checked out outside `{lead-workspace}`). Before **any** `merge --ff-only`, `reset --hard`, `checkout --detach`, or `worktree add -B`, check `git status --porcelain` AND `rev-list --count refs/remotes/origin/{branch-name}..HEAD` (or `..refs/heads/{branch-name}` when the local ref exists); if dirty or ahead, preserve the worktree/ref untouched, apply `needs-human-follow-up`, and halt with `review_outcome: "needs-human"`. Target `{pr-worktree-path}` explicitly in Stage 1 and Stage 2 prompts (because Antigravity `Workspace: "inherit"` starts in `{lead-workspace}`), run Stage 2 strictly as a read-and-probe analyzer emitting structured JSON (`verdict`, `findings[]`), verify pre/post local `HEAD`, local branch ref, and fresh `ls-remote` SHAs **plus** `git status --porcelain` immediately afterward across all backends, and allow up to `Max Pairs` concurrent Stage 2 runs isolated by worktree (with single-lead budget ownership and reserved per-run dollar shares).
 **Rationale**: Stage 1 ripple analysis and Stage 2 empirical probing both need the PR HEAD tree on disk, not the lead's `main` checkout. Four-case worktree resolution prevents git's `"already used by worktree"` failure when `sdd-work` reused a linked worktree. Keeping tracker submission in the `sdd-review` lead ensures identical Bug Catcher prompts across Claude Code and Carbon fallback.
 **Alternatives considered**:
 - Bug Catcher posts directly to GitHub/GitLab/Gitea: Leaks tracker API quirks and bot `HTTP 422` rules into the SDD-free analyzer prompt
@@ -44,7 +44,7 @@ ADR-0039 reshapes the reviewer half of `sdd-review` after four recurring classes
 
 ### 3. Headless Claude Code (Opus, High effort) primary with policy-gated `Gemini Carbon (High)` fallback
 
-**Choice**: Default Stage 2 to `claude -p --model opus --effort high --output-format json --json-schema '<verdict-schema>' --no-session-persistence --safe-mode --allowedTools "Read,Grep,Glob,Bash" --disallowedTools "Edit,Write,NotebookEdit"` (plus `--max-budget-usd <remaining>` under any active `--loop` budget when `max_dollars > 0`) via `run_command` (`BypassSandbox: true`, `cwd = {pr-worktree-path}`, enforced timeout `Bug Catcher Timeout Minutes = 15` via Python `subprocess.run`). Reject non-empty `permission_denials` / `is_error` / `subtype != "success"` (never accepting `"CLEAN"` on exit `0`); map `error_max_budget_usd` directly to `cost_budget` (`review_outcome: "interrupted"`). Under `ask-on-error`, auto-fall back to `Gemini Carbon (High)` when `claude` is absent, prompt interactively (or apply `needs-human-follow-up` with `gates[]` `answer: "hold"` in unattended `--loop`) when installed `claude` fails; under `never`, apply `chain-failed-pre-autofix` and return `review_outcome: "errored"`.
+**Choice**: Default Stage 2 to `claude -p --model opus --effort high --output-format json --json-schema '<verdict-schema>' --no-session-persistence --safe-mode --allowedTools "Read,Grep,Glob,Bash" --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,<mutating git & gh/glab/tea rules>"` (full rule list in `spec.md`; evaluates `Deny > Ask > Allow`, backed by pre/post local & remote HEAD SHA checks) plus `--max-budget-usd <reserved_share_usd>` under any active `--loop` budget when `max_dollars > 0` (`reserved_share_usd = available_dollars / k`, managed solely by the top-level loop lead). Timeout is enforced via Python `subprocess.run` (`Bug Catcher Timeout Minutes = 15`). Reject non-empty `permission_denials` / `is_error` / `subtype != "success"` (never accepting `"CLEAN"` on exit `0`); map `error_max_budget_usd` to `review_outcome: "interrupted"` returned to the top-level lead (nested `sdd-review` never touches `work.budget.json` or `work.lock`; `cost_budget` fires when global `dollars_estimate >= max_dollars` or a solo `k == 1` run hit the cap). Under `ask-on-error`, auto-fall back to `Gemini Carbon (High)` when `claude` is absent, prompt interactively (or apply `needs-human-follow-up` with `gates[]` `answer: "hold"` in unattended `--loop`) when installed `claude` fails; under `never`, apply `chain-failed-pre-autofix` and return `review_outcome: "errored"`.
 **Rationale**: Antigravity's `invoke_subagent.Model` enum does not currently expose Claude models, so a Gemini or Orchestrator parent cannot cross-spawn an in-harness Claude Opus subagent. Invoking `claude -p` headlessly delivers cross-model and cross-harness diversity. Differentiating "not installed" (smooth auto-fallback) from "installed but broken" (explicit visibility) prevents silently masking auth expiry, quota exhaustion, or misconfiguration while keeping zero-config installs functional.
 **Alternatives considered**:
 - Always auto-fallback on any failure: Silently masks expired auth or exhausted Claude Code quota
@@ -87,7 +87,7 @@ flowchart TD
     S1Gate -->|"Override"| BE{"Stage 2 Backend?"}
 
     S1Ok -->|"Yes"| BE
-    BE -->|"claude-code &amp; ready"| Opus["claude -p (Opus, High, JSON, allowedTools, timeout)"]
+    BE -->|"claude-code &amp; ready"| Opus["claude -p (Opus, High, JSON, scoped deny, reserved $, timeout)"]
     BE -->|"claude-code absent (never)"| Err["Return errored (+ label)"]
     BE -->|"claude-code absent (fallback)"| FallWarn["Warn + fallback_reason: claude-cli-absent"]
     BE -->|"error_max_budget_usd"| CostStop["Return interrupted (cost_budget stop)"]
@@ -102,7 +102,7 @@ flowchart TD
     FallWarn --> Carbon
     BE -->|"inherit"| Inherit["invoke_subagent: inherit"]
 
-    Opus --> CleanWT["Verify git status --porcelain clean"]
+    Opus --> CleanWT["Verify pre/post SHAs + status --porcelain clean"]
     Carbon --> CleanWT
     Inherit --> CleanWT
     CleanWT --> S2Ok{"Stage 2 CLEAN?"}
@@ -157,7 +157,7 @@ sequenceDiagram
     loop Stage 2 rounds 1..Max Rounds (cumulative)
         Lead->>Catcher: Fresh cold SDD-free prompt + {pr-worktree-path} + supporting specs/ADRs + digest
         Catcher-->>Lead: JSON verdict (CLEAN or BUGS_FOUND + findings[] + cost)
-        Lead->>Lead: Verify git status --porcelain clean (revert/remove residue)
+        Lead->>Lead: Verify pre/post local/remote SHAs + status --porcelain clean
         opt BUGS_FOUND
             Lead->>Tracker: Post Bug Catcher findings
             Lead->>Responder: Fix defects, test, push, reply, post-push CI (&lt;= 2)
@@ -199,9 +199,9 @@ sequenceDiagram
 - **Higher latency and separate Claude Code quota** → Staged gating ensures Stage 2 runs only after Stage 1 and CI pass; clean Round-1 Stage 2 runs skip the final ripple pass; `--backend carbon` or `Bug Catcher Fallback = always` remain available when Claude Code quota is tight.
 - **Headless `claude -p` requires `BypassSandbox: true` and auth/network health** → Differentiated `ask-on-error` policy auto-falls back when absent while surfacing installed-but-broken errors immediately (holding conservatively in unattended `--loop`).
 - **Concurrent `claude -p` runs may trigger provider rate limits** → Users encountering throttling can reduce `Max Pairs` (or pass `--pairs 1`); errors follow the documented fallback policy cleanly rather than hanging or corrupting worktrees.
-- **Dynamic probes could accidentally leave files in the worktree** → Mandatory post-probe `git status --porcelain` check reverts tracked modifications and removes untracked probe files with a warning.
+- **Dynamic probes or unauthorized commands during Stage 2** → Scoped `--disallowedTools` blocks mutating `git` subcommands, `WebFetch`/`WebSearch`, and tracker CLIs (`Deny > Ask > Allow`), and mandatory pre/post verification of local `HEAD`, local branch ref, fresh `ls-remote` SHA, and `git status --porcelain` across all backends discards any verdict on SHA drift (halting as `needs-human` without force-pushing) and cleans uncommitted residue via `reset --hard` + `clean -fd` (never `-x`).
 - **Looping forever on disputed findings** → Defect-only threshold, declined-item digest on Round `k > 1`, and the Round-`Max Rounds` (`10`) user escalation valve bound every PR.
-- **Worktree drift or uncommitted state** → Lead and Responder sync via `git worktree list --porcelain` (`reset --hard` when attached, `checkout --detach` when detached, `-B` for stale local branches, never `git pull`) and push via `HEAD:refs/heads/{branch-name}`; failed/unresolved PR worktrees are always preserved even when `Auto Cleanup = true`.
+- **Worktree drift or uncommitted/unpushed state** → Lead and Responder fetch with `+refs/heads/...`, guard **every** `merge --ff-only`, `reset --hard`, `checkout --detach`, and `worktree add -B` with empty `git status --porcelain` AND `rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0` (preserving dirty or unpushed worktrees/refs untouched and halting as `needs-human`), never run `git pull`, and push via `HEAD:refs/heads/{branch-name}`; failed/unresolved PR worktrees are always preserved even when `Auto Cleanup = true`.
 - **Tracker API rate limits and merge conflicts** → Per-pair sequential handling naturally paces API calls; single-PR failures and merge conflicts are isolated and reported without halting the batch.
 
 ## Migration Plan

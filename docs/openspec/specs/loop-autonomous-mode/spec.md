@@ -117,7 +117,9 @@ The loop MUST stop when `len(prs_touched) >= max_prs`. The set MUST be deduplica
 
 ### Requirement: Wall-Clock Budget Stop (Condition #5)
 
-The loop MUST stop when `minutes_elapsed >= max_minutes`. The clock MUST start at the recorded `started_at` in `budget.json` and MUST persist across `--resume`. Whenever `sdd-review` runs under an active `--loop` budget (both standalone `sdd-review --loop` **and** `sdd-work --loop`'s Post-PR Chain), this check MUST run both on tick entry AND **before launching each Stage 1 or Stage 2 review round** so a multi-round pipeline cannot silently overrun the ceiling mid-tick; on mid-pipeline breach, halt before starting the next round, leave the PR unmerged with `review_outcome: "interrupted"`, record `stop_conditions_fired: ["wall_clock_budget"]`, emit the final report, and release the lockfile.
+The loop MUST stop when `minutes_elapsed >= max_minutes`. The clock MUST start at the recorded `started_at` in `budget.json` and MUST persist across `--resume`. Whenever `sdd-review` runs under an active `--loop` budget (both standalone `sdd-review --loop` **and** `sdd-work --loop`'s Post-PR Chain), this check MUST run both on tick entry AND **before launching each Stage 1 or Stage 2 review round** so a multi-round pipeline cannot silently overrun the ceiling mid-tick. On mid-pipeline breach:
+- **Nested inside `sdd-work --loop`'s Post-PR Chain**: halt before starting the next round and return `review_outcome: "interrupted"` (with cost/counter deltas and interrupt cause) to the `sdd-work` lead — MUST NOT release `work.lock`, write `work.budget.json`, or emit a loop final report. The `sdd-work` lead stops new dispatches, drains in-flight siblings, records `stop_conditions_fired: ["wall_clock_budget"]`, emits the final report, and releases `work.lock`.
+- **Standalone `sdd-review --loop`**: stop new dispatches across pairs, drain any in-flight sibling pair step, leave interrupted PRs unmerged with `review_outcome: "interrupted"`, update `review.budget.json` and `review.history.jsonl` (`stop_conditions_fired: ["wall_clock_budget"]`), emit the final report, and release `review.lock`.
 
 #### Scenario: Wall-clock ceiling reached
 
@@ -199,9 +201,12 @@ The loop MUST stop after qmd has been unreachable for two consecutive iterations
 
 ### Requirement: Cost Budget Stop (Condition #12)
 
-For bounded multi-iteration or parallel fan-out runs, `run_workflow` enforces `max_tokens`, `max_agents`, and `max_seconds` natively via `with_budget(...)` and exposes exact `tokens_used()` counts. The loop MUST stop on condition #12 when `dollars_estimate` is non-null, `max_dollars > 0`, AND `dollars_estimate >= max_dollars`. Whenever `sdd-review` runs under an active `--loop` budget (both standalone `sdd-review --loop` **and** `sdd-work --loop`'s Post-PR Chain), this check MUST run both on tick entry AND **before launching each Stage 1 or Stage 2 review round** (passing `--max-budget-usd <remaining_dollars>` to `claude -p` when `max_dollars > 0` and remaining budget is known).
+For bounded multi-iteration or parallel fan-out runs, `run_workflow` enforces `max_tokens`, `max_agents`, and `max_seconds` natively via `with_budget(...)` and exposes exact `tokens_used()` counts. The loop MUST stop on condition #12 when `dollars_estimate` is non-null, `max_dollars > 0`, AND `dollars_estimate >= max_dollars`. Whenever `sdd-review` runs under an active `--loop` budget (both standalone `sdd-review --loop` **and** `sdd-work --loop`'s Post-PR Chain), this check MUST run both on tick entry AND **before launching each Stage 1 or Stage 2 review round**, subject to **single-writer budget ownership** and **per-run dollar share reservation**:
 
-If `claude -p --output-format json` returns `subtype == "error_max_budget_usd"`, the skill MUST fold `total_cost_usd` into `dollars_estimate`, record `review_outcome: "interrupted"` on the PR, and fire Condition #12 (`stop_conditions_fired: ["cost_budget"]`) immediately — it MUST NOT treat `error_max_budget_usd` as a runtime CLI failure or fall back to `Gemini Carbon (High)` (even under `Bug Catcher Fallback: always`).
+- **Single-writer owner**: Only the **top-level loop lead** (`sdd-work` lead for `work.{lock,budget.json,history.jsonl}`; standalone `sdd-review --loop` lead for `review.{lock,budget.json,history.jsonl}`) MAY write `budget.json`, append `history.jsonl`, or acquire/renew/release `{skill}.lock`. Workers, reviewers, responders, and nested Post-PR Chain `sdd-review` invocations MUST return structured cost/counter/telemetry deltas to the top-level lead and MUST NOT write `budget.json` or release `.sdd/loop/*.lock` directly.
+- **Per-run share reservation**: When `max_dollars > 0` and `dollars_estimate` is known, the top-level lead tracks `spent_dollars` and `in_flight_reserved_dollars` (`available_dollars = max_dollars - spent_dollars - in_flight_reserved_dollars`, maintaining `spent_dollars + sum(in_flight_reserved_dollars) <= max_dollars`). Before launching `k` concurrent runs (overlapping Stage 2 pairs up to `Max Pairs`, or parallel per-PR Post-PR Chains up to `Max Agents`), the lead reserves an equal share `reserved_share_usd = available_dollars / k` per run, passes `--max-budget-usd <reserved_share_usd>` to `claude -p`, and reclaims unspent reservation when each run returns its actual `total_cost_usd`.
+
+If `claude -p --output-format json` returns `subtype == "error_max_budget_usd"`, the review MUST return `total_cost_usd` and `review_outcome: "interrupted"` to the top-level lead — it MUST NOT treat `error_max_budget_usd` as a runtime CLI failure or fall back to `Gemini Carbon (High)` (even under `Bug Catcher Fallback: always`), and nested `sdd-review` MUST NOT touch `work.budget.json` or `work.lock`. When global `dollars_estimate >= max_dollars` OR a solo (`k == 1`) unshared run hit `error_max_budget_usd`, the top-level lead stops new dispatches, drains all in-flight siblings, records `stop_conditions_fired: ["cost_budget"]`, emits the final report, and releases its lockfile. If a concurrent run (`k > 1`) hit only its partial `1/k` slice and unspent budget remains after siblings settle (`dollars_estimate < max_dollars` and `minutes_elapsed < max_minutes`), the top-level lead MAY run one solo retry with `--max-budget-usd (max_dollars - dollars_estimate)` or leave the PR `"interrupted"` for next-tick drain.
 
 `dollars_estimate` is accumulated from two verified sources:
 
@@ -220,6 +225,11 @@ The chosen source MUST be recorded in `budget.json` `rate_table_source` (`"{memo
 - **WHEN** the user passes `--max-dollars 0`
 - **THEN** the skill MUST NOT evaluate condition #12 on any tick
 - **AND** `dollars_estimate` MUST still be tracked when counts and rates are available (otherwise `null`)
+
+#### Scenario: Concurrent Stage 2 runs reserve disjoint budget shares and single lead writes budget
+
+- **WHEN** 2 concurrent Stage 2 runs launch with `remaining_dollars = $10.00` under `--max-dollars 25`
+- **THEN** the top-level loop lead SHALL reserve `$5.00` for each run (`--max-budget-usd 5.00`), ensuring overlapping spend cannot exceed `$10.00`; subagents and nested `sdd-review` calls SHALL return actual `total_cost_usd` deltas so only the top-level lead writes `budget.json` and reclaims unspent reservations
 
 ### Requirement: Lockfile Schema and Acquisition
 
@@ -399,7 +409,7 @@ The skill MUST persist budget state to `.sdd/loop/{skill}.budget.json` (or the `
 | `rate_table_source` | string | `"{memory-file} SDD config"` or `"none"` |
 | `qmd_failures_consecutive` | int | Resets to 0 on any successful iteration |
 
-On every tick, the skill MUST read the file, increment the relevant counters, evaluate stop conditions 3, 4, 5, and 12, and write the file back. Budgets MUST reset only when the user invokes a fresh loop run (no `--resume`) or deletes the budget file.
+On every tick, the **top-level loop lead** (`sdd-work` lead for `work.budget.json`; standalone `sdd-review --loop` lead for `review.budget.json`) — and ONLY that lead — MUST read the file, increment the relevant counters from returned subagent / nested-chain deltas, evaluate stop conditions 3, 4, 5, and 12, and write the file back. Concurrent workers, reviewer-responder pairs, and nested Post-PR Chain `sdd-review` calls MUST NOT write `budget.json` directly. Budgets MUST reset only when the user invokes a fresh loop run (no `--resume`) or deletes the budget file.
 
 #### Scenario: Atomic write avoids partial-file corruption
 
@@ -529,7 +539,7 @@ WHEN `sdd-review` exits with `review_outcome: "errored"` (qmd unreachable, diff-
 
 WHEN `sdd-review` exits with `review_outcome: "needs-human"` (Round-`Max Rounds` halt, post-push CI failure halt, installed-`claude` runtime hold, or degraded comment-only sequential fallback) THEN `sdd-review` (and `sdd-work`, if not already labeled) MUST ensure the `needs-human-follow-up` label is on the PR, **MUST NOT invoke `sdd-respond`** (so no unreviewed commit can be pushed after the Bug Catcher halted), and MUST emit telemetry with `respond_invoked: false`, `respond_invocation_status: "skipped"`.
 
-WHEN `sdd-review` exits with `review_outcome: "interrupted"` (mid-pipeline `wall_clock_budget`, `cost_budget` / `error_max_budget_usd`, or user interrupt) THEN `sdd-work` MUST NOT invoke `sdd-respond`, MUST emit telemetry with `respond_invoked: false`, `respond_invocation_status: "skipped"`, and MUST leave the PR open in `in-review` so the next tick or `--resume` re-admits it.
+WHEN `sdd-review` exits with `review_outcome: "interrupted"` (mid-pipeline `wall_clock_budget`, `cost_budget` / `error_max_budget_usd`, or user interrupt) THEN the nested `sdd-review` MUST NOT touch `work.lock` or `work.budget.json` — it returns `review_outcome: "interrupted"` plus cost/counter deltas to the `sdd-work` lead. The `sdd-work` lead (sole owner of `work.lock` and `work.budget.json`, reserving `available_dollars / M` across parallel Post-PR Chains) MUST NOT invoke `sdd-respond`, MUST emit telemetry with `respond_invoked: false`, `respond_invocation_status: "skipped"`, and MUST leave the PR open in `in-review` so the next tick or `--resume` re-admits it (or, if a ceiling fired, drain all in-flight sibling workers/chains before writing `work.budget.json`, emitting the final report, and releasing `work.lock`).
 
 WHEN `sdd-review` exits with `review_outcome: "blocked-ci"`:
 - If initial CI checks **failed** on the newly opened PR, `sdd-work` SHALL run at most **one** bounded CI-fix pass (`sdd-respond` / inline CI fix in the worktree, `respond_invoked: true`). If CI turns green (within `CI Wait Minutes`), `sdd-work` MUST invoke `sdd-review` **once** on the fixed HEAD SHA so the PR receives its cold two-stage review. If CI remains failing or pending, exit cleanly recording `review_outcome: "blocked-ci"`.
@@ -599,7 +609,9 @@ Governing: ADR-0010, ADR-0039.
 
 `sdd-review --loop` MUST preserve bounded review execution per PR within each loop tick. Each `sdd-review` invocation MUST execute at most **one** bounded two-stage convergence pipeline per PR — Stage 1 (`1..Max Rounds`, default `10`) gating Stage 2 (`1..Max Rounds`, default `10`, cumulative across any code-editing ripple re-entry), plus at most **`2`** conditional post-Stage-2 ripple checks and at most **`1`** code-editing ripple re-entry into Stage 2 (per SPEC-0009) — and MUST NOT start a second two-stage pipeline on the same PR within the same tick.
 
-Before launching **each Stage 1 or Stage 2 round** under any active `--loop` budget (both standalone `sdd-review --loop` **and** `sdd-work --loop`'s Post-PR Chain), `sdd-review` MUST re-evaluate `minutes_elapsed >= max_minutes` (Condition #5) and `dollars_estimate >= max_dollars` (Condition #12, when `max_dollars > 0` and `dollars_estimate != null`). On breach (or on `claude -p` returning `subtype == "error_max_budget_usd"`), it MUST halt before starting the next round, leave the PR unmerged with `review_outcome: "interrupted"`, record `stop_conditions_fired`, emit the final report, and release the lockfile.
+Before launching **each Stage 1 or Stage 2 round** under any active `--loop` budget (both standalone `sdd-review --loop` **and** `sdd-work --loop`'s Post-PR Chain), `sdd-review` MUST re-evaluate `minutes_elapsed >= max_minutes` (Condition #5) and `dollars_estimate >= max_dollars` (Condition #12, when `max_dollars > 0` and `dollars_estimate != null`), using the per-run dollar share reserved by the top-level loop lead (`--max-budget-usd <reserved_share_usd>`). On breach (or on `claude -p` returning `subtype == "error_max_budget_usd"`):
+- **Nested inside `sdd-work --loop`'s Post-PR Chain**: halt before starting the next round and return `review_outcome: "interrupted"` plus cost/counter deltas to the `sdd-work` lead **without** touching `work.budget.json` or releasing `work.lock`, so the parent lead can drain all in-flight siblings (or retry a partial-slice miss when budget remains), write `work.budget.json` / `work.history.jsonl`, emit the final report, and release `work.lock`.
+- **Standalone `sdd-review --loop`**: stop new dispatches across pairs, drain in-flight sibling pair steps, leave interrupted PRs unmerged with `review_outcome: "interrupted"`, update `review.budget.json` and `review.history.jsonl` (`stop_conditions_fired`), emit the final report, and release `review.lock`.
 
 In unattended `--loop` ticks, both of the following conditions MUST fail conservatively without merging, MUST NOT halt the entire loop (use `answer: "hold"`, never `"stop"`), and MUST record an entry in `gates[]`:
 
@@ -620,6 +632,11 @@ Across iterations, the post-feedback-merge gate (per "Post-Feedback-Merge Gate")
 
 - **WHEN** an unattended `sdd-review --loop` tick hits Stage 2 Round `10` with `BUGS_FOUND` (OR an installed `claude` CLI fails at runtime under `Bug Catcher Fallback: ask-on-error`)
 - **THEN** the skill MUST mark the PR `needs-human-follow-up` (`review_outcome: "needs-human"`), MUST NOT merge it, and MUST record the event in `gates[]` with `answer: "hold"` (never `"stop"`) so other PRs and subsequent ticks proceed
+
+#### Scenario: Nested Post-PR Chain review budget breach returns interrupted without releasing parent work.lock
+
+- **WHEN** one of two parallel Post-PR Chain `sdd-review` runs inside `sdd-work --loop` hits `error_max_budget_usd` or `wall_clock_budget` while a sibling worker is still running
+- **THEN** the nested `sdd-review` MUST halt before its next round and return `review_outcome: "interrupted"` plus cost/counter deltas WITHOUT touching `work.budget.json` or releasing `work.lock`, allowing the `sdd-work` lead to drain the sibling, write `work.budget.json` / `work.history.jsonl`, emit the final report (if a ceiling fired), and release `work.lock`
 
 ### Requirement: Final Report on Stop
 
