@@ -35,7 +35,7 @@ Before discovering existing issues (Step 5), sync the `{repo}-issues` qmd collec
    - `--dry-run`: Preview what would be created without making changes. Default: off.
    - `--module <name>`: Resolve artifact paths relative to the named module. Default: none.
 
-   If no target mode is provided, list available specs via `run_command` (`find {spec-dir} -maxdepth 2 -name spec.md`, reading each title with `read_file`) and open epics (`gh issue list --label epic --state open --json number,title --limit 50`), and use `ask_question` to offer those specs, open epics (`--epic <N>`), and `--backlog`. If no specs exist in `{spec-dir}`, offer open epics and `--backlog` directly instead of stopping.
+   If no target mode is provided, list available specs via `run_command` (`find {spec-dir} -maxdepth 2 -name spec.md`, reading each title with `read_file`) and, when a tracker CLI/MCP is available, open epics (GitHub: `gh issue list --label epic --state open --json number,title --limit 50`; Gitea/GitLab: per `references/tracker-*.md`), then use `ask_question` to offer those specs, open epics (`--epic <N>`), and `--backlog`. If no specs exist in `{spec-dir}`, offer open epics and `--backlog` directly instead of stopping.
 
 2. **Resolve spec** (spec-scoped mode only): Skip Steps 2–3 when `--epic <N>` or `--backlog` is used (opportunistically extract `SPEC-XXXX` references from individual issue bodies when present). Otherwise follow `{plugin-root}/references/shared-patterns.md` § "Spec Resolution" (which uses `{spec-dir}` from the Artifact Path Resolution pattern).
 

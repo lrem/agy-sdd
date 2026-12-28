@@ -46,6 +46,7 @@ Run these checks in order via `run_command`. If any fails, stop and report the s
 1. `command -v gh >/dev/null 2>&1` — if missing, output: "The `gh` CLI is not installed. Install from https://cli.github.com/ and re-run." Stop.
 2. `gh auth status 2>&1` — if not authenticated, output: "`gh` is not authenticated. Run `gh auth login` and re-run." Stop.
 3. Verify network access to the SDD repo: `gh repo view lrem/agy-sdd --json name >/dev/null 2>&1`. If this fails, the user lacks read access to the repo OR the network is down. Output: "Cannot reach `lrem/agy-sdd` via gh. Check network and that your GitHub account can read the repo." Stop.
+4. **Check per-conversation throttle marker** at `<Artifact Directory Path>/scratch/sdd-friction-filed` (falling back to `/tmp/sdd-friction-filed-{cwd-hash}` only when no Artifact Directory is active). If it exists, warn: "You already filed an issue this conversation ({prior URL}). File another only if it's a distinctly different friction." Proceed only if the user confirms. Do NOT use this throttle to refuse — the user always wins.
 
 ### Step 2: Self-evaluate against the qualification threshold
 
@@ -165,7 +166,7 @@ The user MUST see the entire sanitized body — not a summary. The body shown IS
 
 ### Step 8: Execute the chosen action
 
-Write the approved body to `<Artifact Directory Path>/scratch/sdd-friction-{timestamp}.md` (falling back to `/tmp/sdd-friction-{timestamp}.md` only when no Artifact Directory is active) — or reuse the `--from-file` path directly — and pass it via `--body-file`.
+Always write the **final approved, sanitized body** to `<Artifact Directory Path>/scratch/sdd-friction-{timestamp}.md` (falling back to `/tmp/sdd-friction-{timestamp}.md` only when no Artifact Directory is active) and pass that path via `--body-file` — never pass the raw `--from-file` path directly, so Step 5 redactions are guaranteed to apply.
 
 #### Submit a new issue
 
@@ -194,11 +195,9 @@ gh issue comment {N} \
 
 Capture the comment URL from gh's output. Report it to the user.
 
-### Step 9: Throttle marker
+### Step 9: Write throttle marker
 
-Check and write a conversation-scoped marker file at `<Artifact Directory Path>/scratch/sdd-friction-filed` (falling back to `/tmp/sdd-friction-filed-{cwd-hash}` only when no Artifact Directory is active) containing the filed URL, so a second invocation in the same conversation detects the prior filing. On second invocation, warn: "You already filed an issue this conversation ({prior URL}). File another only if it's a distinctly different friction." Then proceed if the user confirms.
-
-Do NOT use this throttle to refuse — the user always wins.
+After Step 8 succeeds, write the filed URL to the conversation-scoped marker file at `<Artifact Directory Path>/scratch/sdd-friction-filed` (falling back to `/tmp/sdd-friction-filed-{cwd-hash}` only when no Artifact Directory is active) so Step 1 can warn on a subsequent invocation in the same conversation.
 
 ### Step 10: Final report
 
@@ -208,7 +207,7 @@ Do NOT use this throttle to refuse — the user always wins.
 {New issue created OR Comment added to existing issue}
 
 - **URL**: {gh's returned URL}
-- **Labels**: skill-friction, {second-label}
+- **Labels**: {labels actually applied, or "n/a (comment)" for --comment-on / "none (unavailable)" if all dropped}
 - **Repo**: lrem/agy-sdd
 
 The maintainer will see this in the `lrem/agy-sdd` issue tracker. No further action needed unless they reply asking for clarification.

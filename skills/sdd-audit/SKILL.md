@@ -143,13 +143,13 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
 
    | Severity | Finding | Spec | Location |
    |----------|---------|------|----------|
-   | [CRITICAL] | {description} | SPEC-XXXX | src/path/file.ts:NN |
+   | [CRITICAL] | {description} | SPEC-XXXX | [file.ts](file:///abs/path/src/path/file.ts#LNN) |
 
    ### Code vs. ADR Drift
 
    | Severity | Finding | ADR | Location |
    |----------|---------|-----|----------|
-   | [WARNING] | {description} | ADR-XXXX | src/path/file.ts:NN |
+   | [WARNING] | {description} | ADR-XXXX | [file.ts](file:///abs/path/src/path/file.ts#LNN) |
 
    ### ADR vs. Spec Inconsistencies
 
@@ -180,19 +180,19 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
 
    | Severity | Finding | Source | Location |
    |----------|---------|--------|----------|
-   | [CRITICAL] | {description} | ADR-XXXX | docs/constitution.md:NN |
+   | [CRITICAL] | {description} | ADR-XXXX | [constitution.md](file:///abs/path/docs/constitution.md#LNN) |
 
    ### Security Lint
 
    | Severity | Finding | Source | Location |
    |----------|---------|--------|----------|
-   | [WARNING] | {pattern}: {description} | ADR-0018 | src/path/file.go:NN |
+   | [WARNING] | {pattern}: {description} | ADR-0018 | [file.go](file:///abs/path/src/path/file.go#LNN) |
 
    ### Template Quality
 
    | Severity | Finding | Source | Location |
    |----------|---------|--------|----------|
-   | [WARNING] | {pattern}: {description} | ADR-0019 | templates/page.html:NN |
+   | [WARNING] | {pattern}: {description} | ADR-0019 | [page.html](file:///abs/path/templates/page.html#LNN) |
 
    ### PRD Compliance
    (Omit this entire section and its summary row only when `{prd-dir}` does not exist and no `PRD Compliance` findings were emitted — ADR-0036, SPEC-0037.)

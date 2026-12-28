@@ -131,7 +131,7 @@ Zero-install, read-only visual explorer rendered as a standalone Antigravity HTM
 
 1. **Gather catalog & graph JSON** using the bundled stdlib Python helpers (respecting `--module <name>` when set):
    ```bash
-   python3 {plugin-root}/skills/sdd-graph/lib/summary.py catalog --root . [--module <name>] --json
+   python3 {plugin-root}/skills/sdd-graph/lib/summary.py catalog --root . [--module <name>] --format json
    python3 {plugin-root}/skills/sdd-graph/lib/graph.py validate --root . [--module <name>] --json
    python3 {plugin-root}/skills/sdd-graph/lib/graph.py orphans --root . [--module <name>] --json
    ```
