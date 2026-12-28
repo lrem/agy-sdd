@@ -88,13 +88,14 @@ You are performing a fast, focused drift check on a specific target. This skill 
 
 5. **Spec artifact pairing** (from `static_checks.py`): Include `spec-missing-design` and `spec-missing-spec` findings from Step 3b under **Code vs. Spec** as `[WARNING]`: "Unpaired spec artifact: {path} exists but {missing-file} is missing. Per ADR-0003, spec.md and design.md are a paired unit." (Governing: ADR-0003, SPEC-0003)
 
-5a. **PRD status gates and success criteria** (from `static_checks.py`, per ADR-0036; skip entirely when `metadata.prd_dir_present` is `false` — **the absence of a PRD is never a finding**, so never report an ADR or spec for lacking one). Include all `PRD Compliance` findings emitted by `static_checks.py`:
+5a. **PRD status gates and success criteria** (from `static_checks.py`, per ADR-0036 and SPEC-0037; skip entirely only when `metadata.prd_dir_present` is `false` **and** `metadata.has_prd_findings` is `false` — **the absence of a PRD is never a finding**, so never report an ADR or spec for lacking one). Include all `PRD Compliance` findings emitted by `static_checks.py`:
    - `prd-invalid-status` (`[WARNING]`): `status:` outside `draft | client-review | approved | shipped`
-   - `prd-invalid-filename` (`[WARNING]`) and `prd-misplaced-in-specs` (`[WARNING]`): naming/location violations (ADR-0036)
+   - `prd-invalid-filename` (`[WARNING]`) and `prd-misplaced-in-specs` (`[WARNING]`): naming/location violations (ADR-0036; still reported when `{prd-dir}` does not exist)
    - `prd-non-ears-criterion` (`[WARNING]`): bullets under `## Success criteria` not matching an EARS pattern (`The/When/While/If-then/Where … shall …`)
    - `prd-committed-no-governs` (`[WARNING]`): `approved` or `shipped` PRD governing no existing ADR or spec
    - `prd-unresolved-open-questions` (`[WARNING]`): `approved` or `shipped` PRD with unresolved entries under `## Open questions` (resolved = struck through, checked, or owner + ISO date)
-   - `prd-shipped-unmet-criteria` (`[CRITICAL]`): `shipped` PRD with a criterion carrying no met evidence or waiver
+   - `prd-shipped-no-spec` (`[CRITICAL]`): `shipped` PRD governing no existing spec (SPEC-0037)
+   - `prd-shipped-unmet-criteria` (`[CRITICAL]`): `shipped` PRD with no success criteria or with a criterion carrying no met evidence or waiver (a bare `[x]` checkbox without a reference is not evidence)
 
 5b. **Constitution vs. Design** (skip entirely when `metadata.constitution_present` is `false`). Findings use category **Constitution vs. Design** (Governing: ADR-0037).
    - **Deterministic syntax & pointer findings** (from `static_checks.py`, all `[WARNING]`): include `constitution-fenced-code`, `constitution-missing-rules-heading`, `constitution-malformed-rule`, `constitution-duplicate-rule`, `constitution-missing-decision`, `constitution-invalid-status`, `constitution-invalid-applies-to` (canonical skills: `sdd-work, sdd-respond, sdd-review, sdd-check, sdd-status`), `constitution-invalid-governs`, `constitution-dangling-governs`, and `constitution-stale-governs` (`deprecated`/`superseded` target).

@@ -3,7 +3,7 @@
 
 Runs in a single pass with zero third-party dependencies (stdlib Python 3.10+):
   1. Spec pairing (spec.md + design.md) — ADR-0003 / SPEC-0003
-  2. PRD status gates, EARS success criteria, open questions, shipped evidence — ADR-0036 / SPEC-0016
+  2. PRD status gates, EARS success criteria, open questions, shipped evidence — ADR-0036 / SPEC-0037
   3. Constitution rule syntax and dangling/deprecated Governs pointers — ADR-0037
   4. Security Lint (6 regex patterns) — ADR-0018 / SPEC-0016
   5. Template Quality (5 patterns; allowlists Antigravity gstatic Tailwind URL) — ADR-0019 / SPEC-0016
@@ -27,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from typing import Iterable
 
@@ -63,19 +64,20 @@ _ALWAYS_EXCLUDED_DIRS: frozenset[str] = frozenset({
     ".git",
     "node_modules",
     ".sdd",
+    ".venv",
+    "venv",
+    ".next",
+    ".nuxt",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
     "build",
     "dist",
+    "target",
     ".docusaurus",
     "docs-generated",
     "vendor",
     "__pycache__",
-})
-
-_REPO_WIDE_EXCLUDED_TOP_DIRS: frozenset[str] = frozenset({
-    "docs",
-    "skills",
-    "references",
-    "evals",
 })
 
 _TEMPLATE_EXTS: frozenset[str] = frozenset({
@@ -110,6 +112,19 @@ _CHECKBOX_RE = re.compile(r"^\[([ xX])\]\s*")
 _LEADING_LABEL_RE = re.compile(r"^(?:\*\*[^*]+\*\*|[A-Z]{1,5}-\d+)\s*[:—–-]\s*")
 _ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _OWNER_RE = re.compile(r"(?:@[a-zA-Z0-9_-]+|\bowner\s*:|\bresolved\s+by\b)", re.IGNORECASE)
+_NAME_DATE_OWNER_RE = re.compile(
+    r"(?:\(\s*[A-Z][a-zA-Z0-9._-]+\s*,\s*\d{4}-\d{2}-\d{2}\s*\)|\b[A-Z][a-zA-Z0-9._-]+\s*,\s*\d{4}-\d{2}-\d{2}\b)"
+)
+_OPEN_TBD_OR_DUE_RE = re.compile(r"(?:\bTBD\b|\b(?:due|by)\s+\d{4}-\d{2}-\d{2}\b)", re.IGNORECASE)
+_CRITERION_LABEL_RE = re.compile(r"\b(?:SC|CR|REQ|C)[-\s]?\d+\b|\bCriterion\s+\d+\b", re.IGNORECASE)
+_WORD_TOKEN_RE = re.compile(r"\b[a-z][a-z0-9_-]{3,}\b")
+_CRITERION_STOPWORDS: frozenset[str] = frozenset({
+    "shall", "must", "should", "will", "would", "system", "when", "while", "where",
+    "then", "than", "that", "this", "with", "from", "into", "have", "been", "were",
+    "they", "them", "their", "there", "each", "more", "most", "some", "such", "only",
+    "also", "both", "very", "allow", "users", "user", "verified", "waived", "waiver",
+    "evidence", "passed", "commit",
+})
 _WAIVED_OR_MET_RE = re.compile(
     r"(?:\b(?:verified|waived|waiver|passed)\s*:|\b(?:verified|waived)\s+(?:in|by|on|via)\b|\bevidence\s*:|https?://|\bPR\s*#\d+|\bcommit\s+[0-9a-f]{7,40}\b)",
     re.IGNORECASE,
@@ -132,7 +147,8 @@ _CONFIG_KV_RE = re.compile(r"^\s*-\s+\*\*(.+?)\*\*\s*:\s*`?([^`\n]+?)`?\s*$")
 # Security Lint regexes (ADR-0018)
 _GO_UNBOUNDED_BODY_RE = re.compile(r"\b(?:io|ioutil)\.ReadAll\s*\(\s*r\.Body\b")
 _JS_REQ_ON_DATA_RE = re.compile(r"\breq\.on\s*\(\s*['\"]data['\"]")
-_JS_EXPRESS_JSON_EMPTY_RE = re.compile(r"\bexpress\.json\s*\(\s*\)")
+_JS_BODY_PARSER_RE = re.compile(r"\b(?:express|bodyParser)\.(?:json|urlencoded|text|raw)\s*\(([^)]*)\)")
+_JS_BODY_LIMIT_OPT_RE = re.compile(r"\blimit\s*:", re.IGNORECASE)
 _PY_WEB_IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+(?:django|flask|fastapi|starlette)\b", re.MULTILINE)
 _PY_DJANGO_FLASK_IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+(?:django|flask)\b", re.MULTILINE)
 _PY_REQ_BODY_RE = re.compile(r"\brequest\.(?:body|data)\b")
@@ -151,9 +167,17 @@ _PY_USER_REDIRECT_RE = re.compile(
 _GO_ROUTE_RE = re.compile(
     r"\b(?:http\.HandleFunc|mux\.Handle(?:Func)?|\brouter\.(?:GET|POST|PUT|DELETE|PATCH))\s*\("
 )
-_GO_AUTH_TOKEN_RE = re.compile(r"(?:auth|requireauth|jwt|session|protected|middleware)", re.IGNORECASE)
+_AUTH_MIDDLEWARE_RE = re.compile(
+    r"\b(?:"
+    r"requireAuth|authMiddleware|withAuth|authenticate|jwtAuth|jwtMiddleware|"
+    r"sessionAuth|protectedRoute|ensureAuth|mustAuth|checkAuth|"
+    r"auth\.(?:Require\w*|Middleware\w*)|"
+    r"middleware\.(?:Auth\w*|RequireAuth\w*|JWT\w*|Session\w*)"
+    r")\b",
+    re.IGNORECASE,
+)
 _JS_ROUTE_RE = re.compile(
-    r"\b(?:app|router)\.(?:get|post|put|delete|patch)\s*\(\s*['\"][^'\"]+['\"]\s*,\s*(?:async\s+)?(?:\([^)]*\)\s*=>|function\b)"
+    r"\b(?:app|router)\.(?:get|post|put|delete|patch)\s*\(\s*['\"][^'\"]+['\"]\s*,"
 )
 _PY_VIEW_RE = re.compile(r"^\s*def\s+\w+\s*\(\s*request\b")
 _PY_AUTH_GUARD_RE = re.compile(
@@ -306,9 +330,31 @@ def _count_unresolved_open_questions(body: str) -> int:
         if stripped.lower().rstrip(".") in ("none", "n/a", "no open questions"):
             continue
         if _OWNER_RE.search(stripped) and _ISO_DATE_RE.search(stripped):
+            if not _OPEN_TBD_OR_DUE_RE.search(stripped):
+                continue
+        if _NAME_DATE_OWNER_RE.search(stripped) and not _OPEN_TBD_OR_DUE_RE.search(stripped):
             continue
         unresolved += 1
     return unresolved
+
+
+def _criterion_tokens(text: str) -> set[str]:
+    return {t for t in _WORD_TOKEN_RE.findall(text.lower()) if t not in _CRITERION_STOPWORDS}
+
+
+def _evidence_line_matches_criterion(criterion: str, ev_line: str) -> bool:
+    c_labels = {re.sub(r"[\s-]+", "", m.group(0)).upper() for m in _CRITERION_LABEL_RE.finditer(criterion)}
+    e_labels = {re.sub(r"[\s-]+", "", m.group(0)).upper() for m in _CRITERION_LABEL_RE.finditer(ev_line)}
+    if c_labels and (c_labels & e_labels):
+        return True
+    c_tokens = _criterion_tokens(criterion)
+    e_tokens = _criterion_tokens(ev_line)
+    if not c_tokens or not e_tokens:
+        return False
+    shared = len(c_tokens & e_tokens)
+    if shared >= 3:
+        return True
+    return len(c_tokens) >= 2 and shared * 2 >= len(c_tokens)
 
 
 def _raw_prd_status(text: str, fm: dict[str, object]) -> str | None:
@@ -426,16 +472,17 @@ def check_spec_pairing(
 
 
 def check_prds(
-    prd_dir: Path,
-    spec_dir: Path,
+    prd_dir: Path | None,
+    spec_dir: Path | None,
     known_design_ids: set[str],
+    known_spec_ids: set[str],
     root: Path,
     module_name: str | None,
 ) -> tuple[list[Finding], bool, int]:
     findings: list[Finding] = []
 
     # ADR-0036: PRDs must never live inside the spec directory.
-    if spec_dir.is_dir():
+    if spec_dir is not None and spec_dir.is_dir():
         for misplaced in sorted(spec_dir.rglob("PRD-*.md")):
             if misplaced.is_file():
                 rel = _rel(misplaced, root)
@@ -452,7 +499,7 @@ def check_prds(
                     module=module_name,
                 ))
 
-    if not prd_dir.is_dir():
+    if prd_dir is None or not prd_dir.is_dir():
         return findings, False, 0
 
     prd_files = sorted(
@@ -497,7 +544,7 @@ def check_prds(
                 rule="prd-invalid-status",
                 message=(
                     f"PRD {prd_id} declares unknown status `{raw_status or 'missing'}`. "
-                    "Per SPEC-0016 the gates are draft -> client-review -> approved -> shipped."
+                    "Per SPEC-0037 the gates are draft -> client-review -> approved -> shipped."
                 ),
                 source=prd_id,
                 location=rel,
@@ -522,6 +569,7 @@ def check_prds(
                     module=module_name,
                 ))
 
+        resolved_targets: list[str] = []
         if raw_status in ("approved", "shipped"):
             governs_raw = summary._as_str_list(fm.get("governs"))
             resolved_targets = [
@@ -555,35 +603,61 @@ def check_prds(
                     module=module_name,
                 ))
 
-        if raw_status == "shipped" and criteria:
-            evidence_section = summary._extract_section(
-                body, ("evidence", "shipped evidence", "verification")
-            ).strip()
-            has_evidence_section = any(
-                (cleaned := re.sub(r"^\s*(?:[-*+]|\d+[.)])\s*", "", ln).strip())
-                and not _PLACEHOLDER_EVIDENCE_RE.match(cleaned)
-                and bool(_WAIVED_OR_MET_RE.search(cleaned))
-                for ln in evidence_section.splitlines()
-            )
-            for criterion in criteria:
-                if has_evidence_section:
-                    continue
-                cb = _CHECKBOX_RE.match(criterion)
-                if cb and cb.group(1) in ("x", "X"):
-                    continue
-                if _WAIVED_OR_MET_RE.search(criterion):
-                    continue
+        if raw_status == "shipped":
+            if not any(tid in known_spec_ids for tid in resolved_targets):
                 findings.append(Finding(
                     severity="CRITICAL",
                     category="PRD Compliance",
-                    rule="prd-shipped-unmet-criteria",
+                    rule="prd-shipped-no-spec",
                     message=(
-                        f'PRD {prd_id} is shipped but criterion "{criterion}" has no met evidence and no waiver.'
+                        f"PRD {prd_id} is shipped but governs no existing spec "
+                        "(SPEC-0037 requires at least one governed spec)."
                     ),
                     source=prd_id,
                     location=rel,
                     module=module_name,
                 ))
+            if not criteria:
+                findings.append(Finding(
+                    severity="CRITICAL",
+                    category="PRD Compliance",
+                    rule="prd-shipped-unmet-criteria",
+                    message=(
+                        f"PRD {prd_id} is shipped but defines no success criteria under "
+                        "`## Success criteria` (SPEC-0037)."
+                    ),
+                    source=prd_id,
+                    location=rel,
+                    module=module_name,
+                ))
+            else:
+                evidence_section = summary._extract_section(
+                    body, ("evidence", "shipped evidence", "verification")
+                ).strip()
+                evidence_lines = [
+                    cleaned
+                    for ln in evidence_section.splitlines()
+                    if (cleaned := re.sub(r"^\s*(?:[-*+]|\d+[.)])\s*", "", ln).strip())
+                    and not _PLACEHOLDER_EVIDENCE_RE.match(cleaned)
+                    and bool(_WAIVED_OR_MET_RE.search(cleaned))
+                ]
+                for criterion in criteria:
+                    if _WAIVED_OR_MET_RE.search(criterion):
+                        continue
+                    if any(_evidence_line_matches_criterion(criterion, ev) for ev in evidence_lines):
+                        continue
+                    findings.append(Finding(
+                        severity="CRITICAL",
+                        category="PRD Compliance",
+                        rule="prd-shipped-unmet-criteria",
+                        message=(
+                            f'PRD {prd_id} is shipped but criterion "{criterion}" has no met evidence '
+                            "and no waiver (SPEC-0037)."
+                        ),
+                        source=prd_id,
+                        location=rel,
+                        module=module_name,
+                    ))
 
     return findings, True, len(prd_files)
 
@@ -859,29 +933,107 @@ def check_constitution(
 def _collect_source_files(
     scan_root: Path,
     explicit_target: bool,
+    excluded_subtrees: tuple[Path, ...] = (),
 ) -> list[Path]:
     if scan_root.is_file():
         return [scan_root]
     if not scan_root.is_dir():
         return []
-    out: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(scan_root):
+    resolved_root = scan_root.resolve()
+    resolved_excludes = tuple(p.resolve() for p in excluded_subtrees)
+
+    def _is_excluded(path: Path) -> bool:
+        rp = path.resolve()
+        if any(summary._is_inside(rp, ex) for ex in resolved_excludes):
+            return True
+        try:
+            rel_parts = rp.relative_to(resolved_root).parts
+        except ValueError:
+            rel_parts = rp.parts
+        if any(part in _ALWAYS_EXCLUDED_DIRS for part in rel_parts[:-1]):
+            return True
+        if not explicit_target and _is_test_file(rp):
+            return True
+        return False
+
+    # Prefer `git ls-files` so `.gitignore` rules are respected (e.g., .venv, .next).
+    git_check = subprocess.run(
+        ["git", "-C", str(resolved_root), "rev-parse", "--is-inside-work-tree"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if git_check.returncode == 0 and git_check.stdout.strip() == "true":
+        ls_proc = subprocess.run(
+            ["git", "-C", str(resolved_root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True,
+            check=False,
+        )
+        if ls_proc.returncode == 0:
+            out: list[Path] = []
+            for raw in ls_proc.stdout.split(b"\x00"):
+                if not raw:
+                    continue
+                p = resolved_root / raw.decode("utf-8", errors="surrogateescape")
+                if not p.is_file():
+                    continue
+                if _is_excluded(p):
+                    continue
+                out.append(p)
+            return sorted(out)
+
+    out = []
+    for dirpath, dirnames, filenames in os.walk(resolved_root):
         dp = Path(dirpath)
-        rel_dir = dp.relative_to(scan_root)
         keep_dirs: list[str] = []
         for d in sorted(dirnames):
             if d in _ALWAYS_EXCLUDED_DIRS:
                 continue
-            if not explicit_target and rel_dir == Path(".") and d in _REPO_WIDE_EXCLUDED_TOP_DIRS:
+            cand = (dp / d).resolve()
+            if any(summary._is_inside(cand, ex) for ex in resolved_excludes):
                 continue
             keep_dirs.append(d)
         dirnames[:] = keep_dirs
         for fname in sorted(filenames):
             p = dp / fname
-            if not explicit_target and _is_test_file(p):
+            if _is_excluded(p):
                 continue
             out.append(p)
     return out
+
+
+def _collect_call_handler_part(lines: list[str], line_idx_0: int, paren_col: int, max_lines: int = 12) -> str:
+    """Collect a call expression starting at `paren_col` ('(') and return text after the first top-level comma."""
+    chunk = "\n".join(lines[line_idx_0:min(len(lines), line_idx_0 + max_lines)])
+    depth = 0
+    in_quote: str | None = None
+    escaped = False
+    comma_idx: int | None = None
+    for i in range(paren_col, len(chunk)):
+        ch = chunk[i]
+        if in_quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+            continue
+        if ch in ('"', "'", "`"):
+            in_quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                if comma_idx is not None:
+                    return chunk[comma_idx + 1:i]
+                return ""
+        elif ch == "," and depth == 1 and comma_idx is None:
+            comma_idx = i
+    if comma_idx is not None:
+        return chunk[comma_idx + 1:]
+    return ""
 
 
 def _has_public_comment(lines: list[str], line_idx_0: int) -> bool:
@@ -933,20 +1085,21 @@ def check_security_lint(
                         module=module_name,
                     ))
                 elif ext in _CODE_JS_EXTS:
-                    if _JS_EXPRESS_JSON_EMPTY_RE.search(line):
-                        findings.append(Finding(
-                            severity="WARNING",
-                            category="Security Lint",
-                            rule="security-unbounded-body",
-                            message=(
-                                "Unbounded body read: `express.json()` without a `limit` option. "
-                                "Pass `{ limit: '1mb' }` or appropriate cap."
-                            ),
-                            source="ADR-0018",
-                            location=f"{rel}:{lineno}",
-                            module=module_name,
-                        ))
-                    elif _JS_REQ_ON_DATA_RE.search(line):
+                    for bp_match in _JS_BODY_PARSER_RE.finditer(line):
+                        if not _JS_BODY_LIMIT_OPT_RE.search(bp_match.group(1)):
+                            findings.append(Finding(
+                                severity="WARNING",
+                                category="Security Lint",
+                                rule="security-unbounded-body",
+                                message=(
+                                    "Unbounded body read: body-parser/express middleware without a `limit` option. "
+                                    "Pass `{ limit: '1mb' }` or appropriate cap."
+                                ),
+                                source="ADR-0018",
+                                location=f"{rel}:{lineno}",
+                                module=module_name,
+                            ))
+                    if _JS_REQ_ON_DATA_RE.search(line):
                         window = "\n".join(lines[idx0:min(len(lines), idx0 + 8)])
                         if not re.search(r"\b(?:length|size|bytes|maxBytes|limit)\b", window, re.IGNORECASE):
                             findings.append(Finding(
@@ -1038,36 +1191,41 @@ def check_security_lint(
 
             # Pattern 4 — Missing auth middleware
             if not is_comment:
-                if ext in _CODE_GO_EXTS and _GO_ROUTE_RE.search(line):
-                    # Inspect handler argument portion after first comma so paths like "/auth/login" do not self-exempt.
-                    handler_part = line.split(",", 1)[1] if "," in line else ""
-                    if not _GO_AUTH_TOKEN_RE.search(handler_part) and not _has_public_comment(lines, idx0):
-                        findings.append(Finding(
-                            severity="WARNING",
-                            category="Security Lint",
-                            rule="security-missing-auth",
-                            message=(
-                                "Missing auth middleware on route registration. Add auth middleware "
-                                "or annotate with `// Public: [justification]`."
-                            ),
-                            source="ADR-0018",
-                            location=f"{rel}:{lineno}",
-                            module=module_name,
-                        ))
-                elif ext in _CODE_JS_EXTS and _JS_ROUTE_RE.search(line):
-                    if not _has_public_comment(lines, idx0):
-                        findings.append(Finding(
-                            severity="WARNING",
-                            category="Security Lint",
-                            rule="security-missing-auth",
-                            message=(
-                                "Missing auth middleware on route handler. Add auth middleware "
-                                "or annotate with `// Public: [justification]`."
-                            ),
-                            source="ADR-0018",
-                            location=f"{rel}:{lineno}",
-                            module=module_name,
-                        ))
+                if ext in _CODE_GO_EXTS:
+                    go_route = _GO_ROUTE_RE.search(line)
+                    if go_route:
+                        handler_part = _collect_call_handler_part(lines, idx0, go_route.end() - 1)
+                        if not _AUTH_MIDDLEWARE_RE.search(handler_part) and not _has_public_comment(lines, idx0):
+                            findings.append(Finding(
+                                severity="WARNING",
+                                category="Security Lint",
+                                rule="security-missing-auth",
+                                message=(
+                                    "Missing auth middleware on route registration. Add auth middleware "
+                                    "or annotate with `// Public: [justification]`."
+                                ),
+                                source="ADR-0018",
+                                location=f"{rel}:{lineno}",
+                                module=module_name,
+                            ))
+                elif ext in _CODE_JS_EXTS:
+                    js_route = _JS_ROUTE_RE.search(line)
+                    if js_route:
+                        open_paren = line.find("(", js_route.start())
+                        handler_part = _collect_call_handler_part(lines, idx0, open_paren) if open_paren >= 0 else ""
+                        if not _AUTH_MIDDLEWARE_RE.search(handler_part) and not _has_public_comment(lines, idx0):
+                            findings.append(Finding(
+                                severity="WARNING",
+                                category="Security Lint",
+                                rule="security-missing-auth",
+                                message=(
+                                    "Missing auth middleware on route handler. Add auth middleware "
+                                    "or annotate with `// Public: [justification]`."
+                                ),
+                                source="ADR-0018",
+                                location=f"{rel}:{lineno}",
+                                module=module_name,
+                            ))
                 elif is_py_django_flask and _PY_VIEW_RE.search(line):
                     preceding = "\n".join(lines[max(0, idx0 - 5):idx0])
                     if not _PY_AUTH_GUARD_RE.search(preceding) and not _has_public_comment(lines, idx0):
@@ -1154,14 +1312,15 @@ def check_template_quality(
     module_name: str | None,
 ) -> list[Finding]:
     findings: list[Finding] = []
-    template_files = [p for p in files if p.suffix.lower() in _TEMPLATE_EXTS]
-    if not template_files:
+    file_list = list(files)
+    template_files = [p for p in file_list if p.suffix.lower() in _TEMPLATE_EXTS]
+    framework_files = [p for p in file_list if p.suffix.lower() in (_TEMPLATE_EXTS | _CODE_JS_EXTS)]
+    if not template_files and not framework_files:
         return findings
 
     inline_scripts: dict[str, list[str]] = {}
     form_signatures: dict[str, list[str]] = {}
     nav_files_without_partial: list[str] = []
-    nav_files_with_partial: list[str] = []
     framework_hits: dict[str, set[str]] = {}
 
     for path in template_files:
@@ -1201,9 +1360,7 @@ def check_template_quality(
         if _NAV_RE.search(text):
             m = _NAV_RE.search(text)
             lineno = _line_number_at(text, m.start()) if m else 1
-            if _PARTIAL_INCLUDE_RE.search(text):
-                nav_files_with_partial.append(f"{rel}:{lineno}")
-            else:
+            if not _PARTIAL_INCLUDE_RE.search(text):
                 nav_files_without_partial.append(f"{rel}:{lineno}")
 
         # Pattern 4 — Dev-only CDN URLs (with Antigravity generative_ui allowlist)
@@ -1226,7 +1383,12 @@ def check_template_quality(
                     module=module_name,
                 ))
 
-        # Pattern 5 — Multiple JS interaction frameworks
+    # Pattern 5 — Multiple JS interaction frameworks across templates and JS/TS/JSX/TSX files
+    for path in framework_files:
+        text = _read_text_safe(path)
+        if text is None:
+            continue
+        rel = _rel(path, root)
         for fw_name, fw_re in _JS_FRAMEWORK_MARKERS.items():
             if fw_re.search(text):
                 framework_hits.setdefault(fw_name, set()).add(rel)
@@ -1298,17 +1460,19 @@ def _scan_unit(
     project_root: Path,
     unit_root: Path,
     module_name: str | None,
-    adr_dir: Path,
-    spec_dir: Path,
-    prd_dir: Path,
+    adr_dir: Path | None,
+    spec_dir: Path | None,
+    prd_dir: Path | None,
     targets: list[Path],
     constitution_override: Path | None,
+    excluded_subtrees: tuple[Path, ...] = (),
 ) -> tuple[list[Finding], dict[str, object]]:
     findings: list[Finding] = []
 
-    adrs = graph.discover_adrs(adr_dir)
-    specs = graph.discover_specs(spec_dir)
+    adrs = graph.discover_adrs(adr_dir) if adr_dir is not None else []
+    specs = graph.discover_specs(spec_dir) if spec_dir is not None else []
     artifact_statuses: dict[str, str | None] = {}
+    known_spec_ids: set[str] = set()
     for aid, apath, fm in adrs:
         txt = _read_text_safe(apath) or ""
         status, *_ = summary.extract_status_metadata(txt, fm)
@@ -1317,13 +1481,15 @@ def _scan_unit(
         txt = _read_text_safe(spath) or ""
         status, *_ = summary.extract_status_metadata(txt, fm)
         artifact_statuses[sid] = status
+        known_spec_ids.add(sid)
 
     # 1. Spec pairing
-    findings.extend(check_spec_pairing(spec_dir, project_root, module_name))
+    if spec_dir is not None:
+        findings.extend(check_spec_pairing(spec_dir, project_root, module_name))
 
     # 2. PRD compliance
     prd_findings, prd_present, prd_count = check_prds(
-        prd_dir, spec_dir, set(artifact_statuses), project_root, module_name
+        prd_dir, spec_dir, set(artifact_statuses), known_spec_ids, project_root, module_name
     )
     findings.extend(prd_findings)
 
@@ -1340,13 +1506,15 @@ def _scan_unit(
         scan_files: list[Path] = []
         seen: set[Path] = set()
         for t in targets:
-            for f in _collect_source_files(t, explicit_target=True):
+            for f in _collect_source_files(t, explicit_target=True, excluded_subtrees=excluded_subtrees):
                 rf = f.resolve()
                 if rf not in seen:
                     seen.add(rf)
                     scan_files.append(f)
     else:
-        scan_files = _collect_source_files(unit_root, explicit_target=False)
+        scan_files = _collect_source_files(
+            unit_root, explicit_target=False, excluded_subtrees=excluded_subtrees
+        )
 
     findings.extend(check_security_lint(scan_files, project_root, module_name))
     findings.extend(check_template_quality(scan_files, project_root, module_name))
@@ -1356,6 +1524,7 @@ def _scan_unit(
         "specs_count": len(specs),
         "prds_count": prd_count,
         "prd_dir_present": prd_present,
+        "has_prd_findings": bool(prd_findings),
         "constitution_present": const_present,
         "constitution_path": _rel(const_path, project_root) if const_present else None,
         "constitution_rules_with_governs": rules_with_governs,
@@ -1376,7 +1545,7 @@ def run_checks(
     project_root = root.resolve()
     resolved_targets: list[Path] = []
     for t in (targets or []):
-        rt = t if t.is_absolute() else (project_root / t)
+        rt = (t if t.is_absolute() else (project_root / t)).resolve()
         if not rt.exists():
             raise ValueError(f"Target not found: {t}")
         resolved_targets.append(rt)
@@ -1389,48 +1558,71 @@ def run_checks(
     total_prds = 0
     total_files = 0
     any_prd_dir = False
+    any_prd_findings = False
     any_constitution = False
     module_meta: dict[str, dict[str, object]] = {}
 
     if modules:
+        root_paths = graph._read_module_artifact_paths(project_root)
+        r_adr, r_spec, r_prd = summary._root_non_overlapping_paths(root_paths, modules)
+        mod_roots = tuple(m.root.resolve() for m in modules)
+
+        # Build candidate scan units: root (excluding submodule subtrees) + discovered modules.
+        unit_defs: list[tuple[str, Path, Path | None, Path | None, Path | None, tuple[Path, ...]]] = [
+            ("root", project_root, adr_dir_override or r_adr, spec_dir_override or r_spec, prd_dir_override or r_prd, mod_roots),
+        ]
+        for mod in modules:
+            m_adr, m_spec, m_prd = graph._read_module_artifact_paths(mod.root)
+            unit_defs.append(
+                (mod.name, mod.root.resolve(), adr_dir_override or m_adr, spec_dir_override or m_spec, prd_dir_override or m_prd, ())
+            )
+
         if module_filter:
-            selected = [m for m in modules if m.name == module_filter]
-            if not selected:
-                available = ", ".join(m.name for m in modules)
+            selected_units = [u for u in unit_defs if u[0] == module_filter]
+            if not selected_units:
+                available = ", ".join(u[0] for u in unit_defs)
                 raise ValueError(f"Unknown module `{module_filter}` (available: {available})")
         else:
-            selected = modules
+            selected_units = unit_defs
 
-        for mod in selected:
-            mod_root_resolved = mod.root.resolve()
-            mod_targets: list[Path] = []
-            if resolved_targets:
-                for t in resolved_targets:
-                    tr = t.resolve()
-                    try:
-                        tr.relative_to(mod_root_resolved)
-                        mod_targets.append(tr)
-                        continue
-                    except ValueError:
-                        pass
-                    try:
-                        mod_root_resolved.relative_to(tr)
-                        mod_targets.append(mod_root_resolved)
-                    except ValueError:
-                        pass
-                if not mod_targets:
-                    continue
+        # Map each resolved target to matching unit(s); error if any target belongs to no unit in scope.
+        unit_targets: dict[str, list[Path]] = {u[0]: [] for u in selected_units}
+        if resolved_targets:
+            for t in resolved_targets:
+                matched_any = False
+                for uname, uroot, _, _, _, uexcludes in selected_units:
+                    if uname == "root":
+                        # Target belongs to root only if inside project_root and outside every submodule root.
+                        if summary._is_inside(t, uroot) and not any(summary._is_inside(t, ex) for ex in uexcludes):
+                            unit_targets[uname].append(t)
+                            matched_any = True
+                        elif any(summary._is_inside(u, t) for u in (uroot,)):
+                            # Target is an ancestor containing project_root.
+                            unit_targets[uname].append(uroot)
+                            matched_any = True
+                    else:
+                        if summary._is_inside(t, uroot):
+                            unit_targets[uname].append(t)
+                            matched_any = True
+                        elif summary._is_inside(uroot, t):
+                            unit_targets[uname].append(uroot)
+                            matched_any = True
+                if not matched_any:
+                    raise ValueError(f"Target `{t}` does not belong to any module in scope.")
 
-            m_adr, m_spec, m_prd = graph._read_module_artifact_paths(mod.root)
+        for uname, uroot, u_adr, u_spec, u_prd, uexcludes in selected_units:
+            if resolved_targets and not unit_targets[uname]:
+                continue
             f_list, meta = _scan_unit(
                 project_root=project_root,
-                unit_root=mod.root,
-                module_name=mod.name if not module_filter else None,
-                adr_dir=adr_dir_override or m_adr,
-                spec_dir=spec_dir_override or m_spec,
-                prd_dir=prd_dir_override or m_prd,
-                targets=mod_targets,
+                unit_root=uroot,
+                module_name=uname if not module_filter else None,
+                adr_dir=u_adr,
+                spec_dir=u_spec,
+                prd_dir=u_prd,
+                targets=unit_targets[uname],
                 constitution_override=constitution_override,
+                excluded_subtrees=uexcludes,
             )
             all_findings.extend(f_list)
             total_adrs += int(meta["adrs_count"])  # type: ignore[arg-type]
@@ -1438,9 +1630,10 @@ def run_checks(
             total_prds += int(meta["prds_count"])  # type: ignore[arg-type]
             total_files += int(meta["files_scanned"])  # type: ignore[arg-type]
             any_prd_dir = any_prd_dir or bool(meta["prd_dir_present"])
+            any_prd_findings = any_prd_findings or bool(meta["has_prd_findings"])
             any_constitution = any_constitution or bool(meta["constitution_present"])
             rules_with_governs.extend(meta["constitution_rules_with_governs"])  # type: ignore[arg-type]
-            module_meta[mod.name] = meta
+            module_meta[uname] = meta
     else:
         adr_d, spec_d, prd_d = graph._read_module_artifact_paths(project_root)
         f_list, meta = _scan_unit(
@@ -1459,6 +1652,7 @@ def run_checks(
         total_prds = int(meta["prds_count"])  # type: ignore[arg-type]
         total_files = int(meta["files_scanned"])  # type: ignore[arg-type]
         any_prd_dir = bool(meta["prd_dir_present"])
+        any_prd_findings = bool(meta["has_prd_findings"])
         any_constitution = bool(meta["constitution_present"])
         rules_with_governs = list(meta["constitution_rules_with_governs"])  # type: ignore[arg-type]
 
@@ -1477,6 +1671,7 @@ def run_checks(
         "specs_count": total_specs,
         "prds_count": total_prds,
         "prd_dir_present": any_prd_dir,
+        "has_prd_findings": any_prd_findings,
         "constitution_present": any_constitution,
         "constitution_rules_with_governs": rules_with_governs,
         "files_scanned": total_files,

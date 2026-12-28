@@ -126,7 +126,7 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
    **Security Lint & Template Quality** (from `static_checks.py`, Governing: ADR-0018, ADR-0019):
    - Include all `Security Lint` findings (`[WARNING]`, 6 regex patterns) and `Template Quality` findings (5 patterns; Antigravity's `https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js` is exempt from Pattern 4) emitted in Step 3b so `sdd-audit` is genuinely a superset of `sdd-check`.
 
-   **PRD Status Gates** (from `static_checks.py`, per ADR-0036; skip entirely when `metadata.prd_dir_present` is `false`): PRDs are optional and client-facing-only, so **never report an ADR or spec for having no upstream PRD** — absence of a PRD is never a finding (ADR-0036 commitment 1). Include all `PRD Compliance` findings from Step 3b (`prd-committed-no-governs`, `prd-shipped-unmet-criteria` `[CRITICAL]`, `prd-unresolved-open-questions`, `prd-non-ears-criterion`, `prd-invalid-status`, `prd-invalid-filename`, `prd-misplaced-in-specs`).
+   **PRD Status Gates** (from `static_checks.py`, per ADR-0036 and SPEC-0037; skip entirely only when `metadata.prd_dir_present` is `false` **and** `metadata.has_prd_findings` is `false`): PRDs are optional and client-facing-only, so **never report an ADR or spec for having no upstream PRD** — absence of a PRD is never a finding (ADR-0036 commitment 1). Include all `PRD Compliance` findings from Step 3b (`prd-committed-no-governs`, `prd-shipped-no-spec` `[CRITICAL]`, `prd-shipped-unmet-criteria` `[CRITICAL]`, `prd-unresolved-open-questions`, `prd-non-ears-criterion`, `prd-invalid-status`, `prd-invalid-filename`, `prd-misplaced-in-specs`).
 
 6. **Produce the audit report** using the standard format:
 
@@ -195,7 +195,7 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
    | [WARNING] | {pattern}: {description} | ADR-0019 | templates/page.html:NN |
 
    ### PRD Compliance
-   (Omit this entire section and its summary row when `{prd-dir}` does not exist — ADR-0036.)
+   (Omit this entire section and its summary row only when `{prd-dir}` does not exist and no `PRD Compliance` findings were emitted — ADR-0036, SPEC-0037.)
 
    | Severity | Finding | Source | Location |
    |----------|---------|--------|----------|
@@ -216,7 +216,7 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
    | Constitution vs. Design *(if present)* | N | N | N | N |
    | Security Lint | N | N | N | N |
    | Template Quality | N | N | N | N |
-   | PRD Compliance *(if `{prd-dir}` present)* | N | N | N | N |
+   | PRD Compliance *(if `{prd-dir}` or findings present)* | N | N | N | N |
    | **Total** | **N** | **N** | **N** | **N** |
 
    ### Recommended Actions

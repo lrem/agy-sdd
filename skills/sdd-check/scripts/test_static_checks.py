@@ -105,6 +105,16 @@ status: unknown-gate
             )
             _write(
                 root,
+                "docs/openspec/specs/auth/spec.md",
+                "# SPEC-0001: Auth\n",
+            )
+            _write(
+                root,
+                "docs/openspec/specs/auth/design.md",
+                "# Design\n",
+            )
+            _write(
+                root,
                 "docs/prds/PRD-0002-approved.md",
                 """---
 status: approved
@@ -119,6 +129,8 @@ governs: [ADR-9999]
 - TBD: Which date format?
 - ~~Which encoding?~~
 - Confirm retention policy (@alice, 2026-01-15)
+- (Dana, 2026-01-03): Postgres
+- TBD: confirm schema (@alice, due 2026-01-15)
 """,
             )
             _write(
@@ -126,7 +138,7 @@ governs: [ADR-9999]
                 "docs/prds/PRD-0003-shipped.md",
                 """---
 status: shipped
-governs: [ADR-0001]
+governs: [ADR-0001, SPEC-0001]
 ---
 # PRD-0003: Shipped
 
@@ -142,15 +154,80 @@ governs: [ADR-0001]
             res = static_checks.run_checks(root)
             self.assertEqual(len(_findings_for(res, "prd-misplaced-in-specs")), 1)
             self.assertEqual(len(_findings_for(res, "prd-invalid-filename")), 1)
-            self.assertEqual(len(_findings_for(res, "prd-invalid-status")), 1)
+            inv_status = _findings_for(res, "prd-invalid-status")
+            self.assertEqual(len(inv_status), 1)
+            self.assertIn("SPEC-0037", inv_status[0]["message"])
+            self.assertNotIn("SPEC-0016", inv_status[0]["message"])
             self.assertEqual(len(_findings_for(res, "prd-committed-no-governs")), 1)
             oq = _findings_for(res, "prd-unresolved-open-questions")
             self.assertEqual(len(oq), 1)
-            self.assertIn("1 unresolved", oq[0]["message"])
+            self.assertIn("2 unresolved", oq[0]["message"])
+            # Bare [x] and custom-headers criteria have no concrete evidence/waiver.
+            unmet = _findings_for(res, "prd-shipped-unmet-criteria")
+            self.assertEqual(len(unmet), 2)
+            self.assertTrue(all(f["severity"] == "CRITICAL" for f in unmet))
+            self.assertEqual(_findings_for(res, "prd-shipped-no-spec"), [])
+
+    def test_shipped_prd_no_criteria_and_adr_only_governs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "docs/adrs/ADR-0001-auth.md", "---\nstatus: accepted\n---\n# ADR-0001\n")
+            _write(
+                root,
+                "docs/prds/PRD-0010-adr-only.md",
+                """---
+status: shipped
+governs: [ADR-0001]
+---
+# PRD-0010: Shipped ADR only
+""",
+            )
+            res = static_checks.run_checks(root)
+            no_spec = _findings_for(res, "prd-shipped-no-spec")
+            self.assertEqual(len(no_spec), 1)
+            self.assertEqual(no_spec[0]["severity"], "CRITICAL")
             unmet = _findings_for(res, "prd-shipped-unmet-criteria")
             self.assertEqual(len(unmet), 1)
             self.assertEqual(unmet[0]["severity"], "CRITICAL")
-            self.assertIn("custom headers", unmet[0]["message"])
+
+    def test_shipped_prd_per_criterion_evidence_section(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "docs/openspec/specs/export/spec.md", "# SPEC-0001: Export\n")
+            _write(root, "docs/openspec/specs/export/design.md", "# Design\n")
+            _write(
+                root,
+                "docs/prds/PRD-0011-partial.md",
+                """---
+status: shipped
+governs: [SPEC-0001]
+---
+# PRD-0011: Partial
+
+## Success criteria
+- SC-1: The system shall export CSV reports.
+- SC-2: The system shall throttle bulk downloads.
+- SC-3: The system shall sign export URLs.
+
+## Evidence
+- SC-1 verified in PR #99.
+""",
+            )
+            res = static_checks.run_checks(root)
+            unmet = _findings_for(res, "prd-shipped-unmet-criteria")
+            self.assertEqual(len(unmet), 2)
+            msgs = " ".join(str(f["message"]) for f in unmet)
+            self.assertIn("SC-2", msgs)
+            self.assertIn("SC-3", msgs)
+
+    def test_misplaced_prd_without_prd_dir_sets_has_prd_findings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "docs/openspec/specs/PRD-0099-stray.md", "# Stray\n")
+            res = static_checks.run_checks(root)
+            self.assertFalse(res["metadata"]["prd_dir_present"])  # type: ignore[index]
+            self.assertTrue(res["metadata"]["has_prd_findings"])  # type: ignore[index]
+            self.assertEqual(len(_findings_for(res, "prd-misplaced-in-specs")), 1)
 
 
 class ConstitutionTests(unittest.TestCase):
@@ -447,6 +524,116 @@ class CliAndRepoSmokeTests(unittest.TestCase):
             dom = _findings_for(res, "security-dom-injection")
             self.assertEqual(len(dom), 1)
             self.assertEqual(dom[0]["module"], "api")
+
+    def test_missing_auth_and_body_parser_variants(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                "src/routes.js",
+                """const express = require('express');
+const bodyParser = require('body-parser');
+const app = express();
+app.use(express.json({ strict: true }));
+app.use(bodyParser.json());
+app.use(express.json({ strict: true, limit: '1mb' }));
+app.get('/users', listUsers);
+app.get('/protected', requireAuth, listUsers);
+""",
+            )
+            _write(
+                root,
+                "src/routes.go",
+                """package main
+import "net/http"
+func routes() {
+    http.HandleFunc("/authors", listAuthors)
+    http.HandleFunc("/sessions", deleteSession)
+    http.HandleFunc(
+        "/admin",
+        requireAuth(adminHandler),
+    )
+}
+""",
+            )
+            res = static_checks.run_checks(root)
+            self.assertEqual(len(_findings_for(res, "security-unbounded-body")), 2)
+            auth = _findings_for(res, "security-missing-auth")
+            self.assertEqual(len(auth), 3)
+            locs = " ".join(str(f["location"]) for f in auth)
+            self.assertIn("routes.js:7", locs)
+            self.assertIn("routes.go:4", locs)
+            self.assertIn("routes.go:5", locs)
+
+    def test_gitignore_and_non_skipped_skills_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            _write(root, ".gitignore", ".venv/\n.next/\n")
+            _write(root, ".venv/bad.js", "function f(el, x) { el.innerHTML = x; }\n")
+            _write(root, ".next/bad.js", "function f(el, x) { el.innerHTML = x; }\n")
+            _write(root, "skills/app.js", "function f(el, x) { el.innerHTML = x; }\n")
+            res = static_checks.run_checks(root)
+            dom = _findings_for(res, "security-dom-injection")
+            self.assertEqual(len(dom), 1)
+            self.assertEqual(dom[0]["location"], "skills/app.js:1")
+
+    def test_multiple_js_frameworks_in_jsx(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                "src/Widget.jsx",
+                """import React from 'react';
+import $ from 'jquery';
+export function Widget() { return <div />; }
+""",
+            )
+            res = static_checks.run_checks(root)
+            fw = _findings_for(res, "template-multiple-js-frameworks")
+            self.assertEqual(len(fw), 1)
+            self.assertIn("React", fw[0]["message"])
+            self.assertIn("jQuery", fw[0]["message"])
+
+    def test_submodule_does_not_hide_root_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                ".gitmodules",
+                '[submodule "third_party/lib"]\n\tpath = third_party/lib\n\turl = https://example.com/lib.git\n',
+            )
+            _write(root, "third_party/lib/README.md", "# Lib\n")
+            _write(root, "docs/openspec/specs/unpaired/spec.md", "# SPEC-0001: Unpaired\n")
+            _write(root, "src/a.js", "function f(el, x) { el.innerHTML = x; }\n")
+
+            res = static_checks.run_checks(root)
+            self.assertEqual(len(_findings_for(res, "spec-missing-design")), 1)
+            dom = _findings_for(res, "security-dom-injection")
+            self.assertEqual(len(dom), 1)
+            self.assertEqual(dom[0]["location"], "src/a.js:1")
+
+            res_target = static_checks.run_checks(root, targets=[Path("src/a.js")])
+            dom_t = _findings_for(res_target, "security-dom-injection")
+            self.assertEqual(len(dom_t), 1)
+            self.assertEqual(dom_t[0]["location"], "src/a.js:1")
+
+    def test_target_outside_module_scope_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                "AGENTS.md",
+                "### Workspace Modules\n\n| Module | Path |\n|--------|------|\n| api | services/api |\n| worker | services/worker |\n",
+            )
+            _write(root, "services/api/src/a.js", "const a = 1;\n")
+            _write(root, "services/worker/src/job.js", "const b = 2;\n")
+            with self.assertRaises(ValueError):
+                static_checks.run_checks(
+                    root,
+                    module_filter="api",
+                    targets=[Path("services/worker/src/job.js")],
+                )
 
     def test_repo_self_scan_succeeds_cleanly(self) -> None:
         res = static_checks.run_checks(REPO_ROOT)
