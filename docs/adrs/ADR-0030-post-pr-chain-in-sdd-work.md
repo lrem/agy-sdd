@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-05-10
 decision-makers: joestump
 extends: [ADR-0028]
@@ -224,6 +224,7 @@ flowchart LR
 
 ## More Information
 
+* **Extended by ADR-0039**: Replaces ADR-0010's single review-response pass inside `/sdd:review` (Sub-decision 2 and Confirmation #7) with ADR-0039's bounded two-stage convergence pipeline; `/sdd:work` still invokes `/sdd:review` as a single bounded review stage (plus at most one re-invocation after an initial CI fix on a newly opened PR) rather than an unbounded outer loop.
 * **Extends ADR-0028** (Loop Autonomous Mode) by defining the per-PR follow-up shape inside each loop iteration. ADR-0028 governs *whether* an iteration runs (gates, budgets, stop conditions); this ADR governs *what happens to the PR after it opens* within an iteration. The two compose without contradiction: ADR-0028's gates fire before the iteration body; this ADR's chain runs as part of the iteration body.
 * **Related to ADR-0010** (Parallel PR Review and Response Skill). The chain invokes `/sdd:review` exactly once per PR; ADR-0010's one-round invariant is preserved by construction. This ADR does NOT modify `/sdd:review`'s internal contract.
 * **Related to ADR-0024** (qmd as Hard Dependency), Sub-decision 2 framing. The "missing dependency" failure mode for `/autofix-pr` follows ADR-0024's pattern: surface the missing dependency clearly, document the user-facing remediation (in this case, "upgrade Claude Code"), do NOT silently degrade. The remediation differs from ADR-0024's qmd case (no install command — the user must update their Claude Code) but the failure-mode shape is the same.

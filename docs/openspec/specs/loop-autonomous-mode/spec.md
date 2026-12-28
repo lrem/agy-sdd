@@ -117,7 +117,7 @@ The loop MUST stop when `len(prs_touched) >= max_prs`. The set MUST be deduplica
 
 ### Requirement: Wall-Clock Budget Stop (Condition #5)
 
-The loop MUST stop when `minutes_elapsed >= max_minutes`. The clock MUST start at the recorded `started_at` in `budget.json` and MUST persist across `--resume`.
+The loop MUST stop when `minutes_elapsed >= max_minutes`. The clock MUST start at the recorded `started_at` in `budget.json` and MUST persist across `--resume`. Under `sdd-review --loop`, this check MUST run both on tick entry AND **before launching each Stage 1 or Stage 2 review round** so a multi-round pipeline cannot silently overrun the ceiling mid-tick; on mid-pipeline breach, halt before starting the next round, leave the PR unmerged, record `stop_conditions_fired: ["wall_clock_budget"]`, emit the final report, and release the lockfile.
 
 #### Scenario: Wall-clock ceiling reached
 
@@ -172,7 +172,9 @@ When the lockfile holds an active lease (`now_utc <= lease_expires_at`, or an un
 
 ### Requirement: Prior-Gate-Stop Honor (Condition #10)
 
-If any prior `AskUserQuestion` gate in this loop run answered `stop`, the loop MUST treat the run as halted and MUST NOT re-prompt or re-dispatch on subsequent ticks. The recorded stop cause MUST cite the originating gate.
+If any prior `AskUserQuestion` gate in this loop run answered **`"stop"`**, the loop MUST treat the run as halted and MUST NOT re-prompt or re-dispatch on subsequent ticks. The recorded stop cause MUST cite the originating gate.
+
+Per-PR holds (such as unattended Round-`Max Rounds` exhaustion or installed-`claude` runtime errors under `ask-on-error`) MUST be recorded with `answer: "hold"` (NEVER `"stop"`). `answer: "hold"` holds **only that PR** and MUST NOT trigger Condition #10 or halt other PRs or subsequent loop ticks.
 
 #### Scenario: User stopped at a gate two iterations ago
 
@@ -197,7 +199,14 @@ The loop MUST stop after qmd has been unreachable for two consecutive iterations
 
 ### Requirement: Cost Budget Stop (Condition #12)
 
-For bounded multi-iteration or parallel fan-out runs, `run_workflow` enforces `max_tokens`, `max_agents`, and `max_seconds` natively via `with_budget(...)` and exposes exact `tokens_used()` counts. The loop MUST stop on condition #12 when `dollars_estimate` is non-null, `max_dollars > 0`, AND `dollars_estimate >= max_dollars`. `dollars_estimate` MUST be recomputed as `Σ(tokens_in × rate_in + tokens_out × rate_out)` ONLY when exact token counts are available AND the active project memory file (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`) declares a `#### Loop Cost Rates` block under `### SDD Configuration`. No vendor dollar rate table is compiled into the plugin. The chosen source MUST be recorded in `budget.json` `rate_table_source` (`"{memory-file} SDD config"` or `"none"`). When token counts or cost rates are unavailable, `tokens_in`, `tokens_out`, and `dollars_estimate` MUST be recorded as JSON `null` (never fake `0`) and condition #12 is inactive. Setting `--max-dollars 0` MUST disable this stop.
+For bounded multi-iteration or parallel fan-out runs, `run_workflow` enforces `max_tokens`, `max_agents`, and `max_seconds` natively via `with_budget(...)` and exposes exact `tokens_used()` counts. The loop MUST stop on condition #12 when `dollars_estimate` is non-null, `max_dollars > 0`, AND `dollars_estimate >= max_dollars`. Under `sdd-review --loop`, this check MUST run both on tick entry AND **before launching each Stage 1 or Stage 2 review round** (passing `--max-budget-usd <remaining_dollars>` to `claude -p` when `max_dollars > 0` and remaining budget is known).
+
+`dollars_estimate` is accumulated from two verified sources:
+
+1. **Antigravity subagent / `run_workflow` cost**: `Σ(tokens_in × rate_in + tokens_out × rate_out)` ONLY when exact token counts are available AND the active project memory file (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`) declares a `#### Loop Cost Rates` block under `### SDD Configuration` (no vendor dollar rate table is compiled into the plugin).
+2. **`claude -p --output-format json` spend**: Parse `total_cost_usd` (or `usage.input_tokens` / `usage.output_tokens` × `#### Loop Cost Rates` when `total_cost_usd` is absent) directly from the Claude Code JSON result envelope and add it to `dollars_estimate`.
+
+The chosen source MUST be recorded in `budget.json` `rate_table_source` (`"{memory-file} SDD config"`, `"claude-cli-json"`, `"{memory-file} SDD config + claude-cli-json"`, or `"none"`). When neither exact `run_workflow` token counts + rates nor `claude -p` JSON cost are available, `tokens_in`, `tokens_out`, and `dollars_estimate` MUST be recorded as JSON `null` (never fake `0`) and condition #12 is inactive; outside `run_workflow`, when `claude -p` reports `total_cost_usd`, `dollars_estimate` records at least the cumulative `claude -p` USD spend while uninstrumented Antigravity subagent `tokens_in`/`tokens_out` remain `null`. Setting `--max-dollars 0` MUST disable this stop.
 
 #### Scenario: Cost ceiling reached mid-run
 
@@ -258,18 +267,31 @@ When a lockfile already exists, the skill MUST evaluate staleness using lease ex
 
 ### Requirement: Concurrency Invariants for /sdd:review
 
-`/sdd:review --loop` MUST NOT submit a new review on a PR whose previous-iteration responder has not yet pushed fixes. The skill MUST verify by comparing the current remote HEAD SHA of the PR's branch against `head_sha_at_iteration_end` recorded for that PR in the previous iteration's `history.jsonl` line (per "Telemetry Schema"). If the two SHAs are equal, no new commits have landed since the prior iteration ended and the iteration MUST defer review of that PR. SHA equality is the sole verification rule; out-of-band signals (e.g., responder commentary about fixes being incoming) MUST NOT be used. CI mid-flight MUST NOT be treated as lock contention; it MUST remain handled by the existing per-PR CI gate (skip until green).
+`/sdd:review --loop` MUST NOT submit a new review on a PR whose previous-iteration responder has not yet pushed fixes. The skill MUST verify by comparing the current remote HEAD SHA of the PR's branch against `head_sha_at_iteration_end` recorded for that PR in the previous iteration's `history.jsonl` line (per "Telemetry Schema").
+
+- When `remote_head_sha != head_sha_at_iteration_end`: review the PR.
+- When `remote_head_sha == head_sha_at_iteration_end`:
+  - If prior `tracked_prs[].review_outcome == "blocked-ci"`: **do NOT defer by SHA** — re-check CI status and run review once CI turns green.
+  - If prior `tracked_prs[].review_outcome` is `"needs-human"` or `"errored"`: skip while the PR still carries its hold label (`needs-human-follow-up` or `chain-failed-pre-autofix`); **if a human removed that hold label** (for example, after fixing `claude` auth), re-admit the PR for review on the same HEAD SHA.
+  - If prior `tracked_prs[].review_outcome` is `"changes-requested"` or `"approve"` (or absent in legacy records): defer review until `remote_head_sha != head_sha_at_iteration_end`.
+
+Out-of-band signals (e.g., responder commentary about fixes being incoming) MUST NOT be used. CI mid-flight MUST NOT be treated as lock contention; it MUST remain handled by the pre-Stage-1 entry CI gate (`review_outcome: "blocked-ci"`).
 
 #### Scenario: No new commits since prior iteration ended
 
-- **WHEN** iteration 3 of `/sdd:review --loop` finds PR #142's current remote HEAD SHA equals the `head_sha_at_iteration_end` recorded for #142 in iteration 2's `history.jsonl` line
+- **WHEN** iteration 3 of `/sdd:review --loop` finds PR #142's current remote HEAD SHA equals the `head_sha_at_iteration_end` recorded for #142 in iteration 2's `history.jsonl` line with `review_outcome: "changes-requested"`
 - **THEN** the iteration MUST defer review of #142 to the next tick
 - **AND** MUST emit a one-line note ("PR #142: no new commits since iteration 2 (head_sha_at_iteration_end matches remote HEAD)")
+
+#### Scenario: Prior blocked-ci or cleared hold label re-admits same HEAD SHA
+
+- **WHEN** iteration 3 finds PR #142 has the same remote HEAD SHA as iteration 2, AND either iteration 2 recorded `review_outcome: "blocked-ci"` (with CI now green) OR iteration 2 recorded `review_outcome: "needs-human"`/`"errored"` and a human removed the hold label
+- **THEN** the iteration MUST re-admit #142 for review without waiting for a new commit
 
 #### Scenario: CI is mid-flight
 
 - **WHEN** the target PR has CI checks running
-- **THEN** the skill MUST defer per the existing per-PR CI gate
+- **THEN** the skill MUST defer per the entry CI gate (`review_outcome: "blocked-ci"`)
 - **AND** MUST NOT treat this as lockfile contention
 
 ### Requirement: Backlog-Drift Gate
@@ -314,7 +336,7 @@ When any active budget would cross 80% on the current tick, the skill MUST fire 
 
 ### Requirement: Post-Feedback-Merge Gate
 
-`/sdd:review --loop` MUST trigger the "Post-Feedback Merge" gate before merging a PR if the responder addressed human review comments (not just sibling-agent reviewer comments) since the previous iteration. This gate preserves ADR-0010's bounded-iteration invariant by ensuring the loop never silently performs a merge that humans expected to re-review. Options MUST include at minimum `merge`, `hold`, `stop`.
+`/sdd:review --loop` MUST trigger the "Post-Feedback Merge" gate before merging a PR if the responder addressed human review comments (not just sibling-agent reviewer comments) since the previous iteration. This gate preserves bounded per-iteration review governance (ADR-0010, ADR-0039) by ensuring the loop never silently performs a merge that humans expected to re-review. Options MUST include at minimum `merge`, `hold`, `stop`.
 
 #### Scenario: Human commented, responder addressed, loop is about to merge
 
@@ -405,10 +427,11 @@ Each iteration MUST emit a stdout status block (visible in the session) summariz
 
 `tracked_prs` MUST be an array of objects, one per PR the iteration interacted with. Each object MUST include at minimum: `number` (int, the PR number), `branch` (string, the head branch name), `head_sha_at_iteration_start` (string, the PR's head SHA observed at iteration entry), `head_sha_at_iteration_end` (string, the PR's head SHA observed at iteration exit, after any pushes by the loop), and `state_at_end` (one of `"open"`, `"merged"`, `"closed"`). These fields are the typed inputs for the resume contract's HEAD-SHA reconciliation and for the `sdd-review` "no new commits since prior iteration" check.
 
-For every PR reviewed by `sdd-review` (either during `sdd-review --loop` or inside `sdd-work`'s Post-PR Chain when `chain_invoked == true`), the PR's `tracked_prs[]` entry MUST additionally record the five ADR-0039 review telemetry fields (omitted when `--no-chain` skipped review):
+For every PR reviewed by `sdd-review` (either during `sdd-review --loop` or inside `sdd-work`'s Post-PR Chain when `chain_invoked == true`), the PR's `tracked_prs[]` entry MUST additionally record the six ADR-0039 review telemetry fields (omitted when `--no-chain` skipped review):
 
 | Field | Type | Notes |
 |-------|------|-------|
+| `review_outcome` | string | One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"errored"` |
 | `ritual_rounds` | int | Stage 1 SDD Ritual Reviewer rounds executed (`>= 0`) |
 | `bug_catcher_rounds` | int | Stage 2 Adversarial Bug Catcher rounds executed (`>= 0`) |
 | `bug_catcher_backend` | string | One of `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` |
@@ -433,9 +456,9 @@ The `history.jsonl` file MUST be treated as containing potentially-sensitive con
 
 #### Scenario: tracked_prs and active_worktrees are captured each iteration
 
-- **WHEN** iteration 2 of `sdd-work --loop` opens PR #142 on branch `feature/123-foo` (HEAD `abc1234` at entry, `def5678` at exit), runs the cold two-stage review (1 Stage 1 round, 1 clean Stage 2 round on Claude Code Opus High, no ripple re-check), and leaves a worktree at `.sdd/worktrees/feature-123-foo` checked out at `def5678`
-- **THEN** iteration 2's history line MUST include `tracked_prs: [{"number": 142, "branch": "feature/123-foo", "head_sha_at_iteration_start": "abc1234", "head_sha_at_iteration_end": "def5678", "state_at_end": "open", "ritual_rounds": 1, "bug_catcher_rounds": 1, "bug_catcher_backend": "claude-code-opus-high", "fallback_reason": null, "post_stage2_ripple_checked": false}]`
-- **AND** MUST include `active_worktrees: [{"path": ".sdd/worktrees/feature-123-foo", "branch": "feature/123-foo", "head_sha": "def5678"}]`
+- **WHEN** iteration 2 of `sdd-work --loop` opens PR #142 on branch `feature/123-foo` (HEAD `abc1234` at entry, `def5678` at exit), runs the cold two-stage review (1 Stage 1 round, 1 clean Stage 2 round on Claude Code Opus High, no ripple re-check), and leaves a worktree at `.sdd/worktrees/feature/123-foo` checked out at `def5678`
+- **THEN** iteration 2's history line MUST include `tracked_prs: [{"number": 142, "branch": "feature/123-foo", "head_sha_at_iteration_start": "abc1234", "head_sha_at_iteration_end": "def5678", "state_at_end": "open", "review_outcome": "approve", "ritual_rounds": 1, "bug_catcher_rounds": 1, "bug_catcher_backend": "claude-code-opus-high", "fallback_reason": null, "post_stage2_ripple_checked": false}]`
+- **AND** MUST include `active_worktrees: [{"path": ".sdd/worktrees/feature/123-foo", "branch": "feature/123-foo", "head_sha": "def5678"}]`
 
 ### Requirement: Resume Contract
 
@@ -498,18 +521,39 @@ For each entry in `active_worktrees`, the skill MUST verify the worktree exists 
 
 Governing: ADR-0030, ADR-0039.
 
-WHEN `sdd-work` opens a PR for an issue (including single-issue `N == 1` runs) THEN `sdd-work` MUST invoke `sdd-review`'s cold-context two-stage review pipeline (per SPEC-0009) on that PR before exiting, unless the user passed `--no-chain` or `--dry-run`. `sdd-work` MUST NOT perform inline self-review of its own diff in place of invoking cold Stage 1 and Stage 2 reviewers.
+WHEN `sdd-work` opens a PR for an issue (including single-issue `N == 1` runs) THEN `sdd-work` MUST invoke `sdd-review`'s cold-context two-stage review pipeline (per SPEC-0009, waiting up to `CI Wait Minutes` for pending checks) on that PR before exiting, unless the user passed `--no-chain` or `--dry-run`. `sdd-work` MUST NOT perform inline self-review of its own diff in place of invoking cold Stage 1 and Stage 2 reviewers.
 
-WHEN `sdd-review` exits with `review_outcome: "errored"` (qmd unreachable or other infrastructure failure) THEN `sdd-work` MUST NOT invoke `sdd-respond` / inline CI-fix loop, MUST add the `chain-failed-pre-autofix` label to the PR, and MUST emit telemetry with `respond_invoked: false` and `respond_invocation_status` absent.
+WHEN `sdd-review` exits with `review_outcome: "errored"` (qmd unreachable, diff-fetch error, `Bug Catcher Fallback: never` failure, or other infrastructure failure) THEN `sdd-work` MUST NOT invoke `sdd-respond` / inline CI-fix loop, MUST add the `chain-failed-pre-autofix` label to the PR, and MUST emit telemetry with `respond_invoked: false` and `respond_invocation_status` absent.
 
-WHEN `sdd-review` exits with any healthy outcome (`"approve"`, `"changes-requested"`, `"needs-human"`) THEN `sdd-work` MUST check CI status, merge conflicts, and unresolved comments and invoke `sdd-respond` (or an inline CI-fix loop inside the worktree) if action is needed — or skip with `respond_invoked: false`, `respond_invocation_status: "skipped"` when the PR is clean — unless the user passed `--no-chain`.
+WHEN `sdd-review` exits with `review_outcome: "needs-human"` (Round-`Max Rounds` halt, post-push CI failure halt, installed-`claude` runtime hold, or degraded comment-only sequential fallback) THEN `sdd-work` MUST apply the `needs-human-follow-up` label, **MUST NOT invoke `sdd-respond`** (so no unreviewed commit can be pushed after the Bug Catcher halted), and MUST emit telemetry with `respond_invoked: false`, `respond_invocation_status: "skipped"`.
+
+WHEN `sdd-review` exits with `review_outcome: "blocked-ci"`:
+- If initial CI checks **failed** on the newly opened PR, `sdd-work` SHALL run at most **one** bounded CI-fix pass (`sdd-respond` / inline CI fix in the worktree, `respond_invoked: true`). If CI turns green (within `CI Wait Minutes`), `sdd-work` MUST invoke `sdd-review` **once** on the fixed HEAD SHA so the PR receives its cold two-stage review. If CI remains failing or pending, exit cleanly recording `review_outcome: "blocked-ci"`.
+- If CI checks are merely **still pending** after `CI Wait Minutes` (zero failing checks), `sdd-work` MUST skip `sdd-respond` (`respond_invoked: false`, `respond_invocation_status: "skipped"`), record `review_outcome: "blocked-ci"`, and leave the PR open in `in-review` for the next `--loop` tick or user check.
+
+WHEN `sdd-review` exits with `"approve"` or `"changes-requested"` THEN `sdd-work` checks merge-conflict / unresolved status. If clean, skip with `respond_invoked: false`, `respond_invocation_status: "skipped"`. If `sdd-respond` pushes any rebase or conflict-resolution commit **after** `sdd-review`, `sdd-respond` MUST NOT merge — no commit pushed after `sdd-review` MAY merge without passing Stage 1 and Stage 2 on that exact HEAD SHA (`sdd-work` either re-invokes `sdd-review` once on the updated SHA or leaves the PR unmerged in `in-review`).
 
 WHEN `sdd-respond` errors THEN `sdd-work` MUST record `respond_invocation_status: "errored"`, log a warning, and exit cleanly without blocking PR creation.
 
 #### Scenario: Chain runs to completion after PR creation
 
-- **WHEN** `sdd-work` creates PR #X
-- **THEN** it MUST invoke `sdd-review` on X and, after `sdd-review` exits, MUST proceed to the `sdd-respond` / inline CI-fix stage before exiting
+- **WHEN** `sdd-work` creates PR #X and CI passes within `CI Wait Minutes`
+- **THEN** it MUST invoke `sdd-review` on X; if clean (`"approve"`), record `respond_invoked: false`, `respond_invocation_status: "skipped"` and exit cleanly
+
+#### Scenario: Initial CI failure on newly opened PR triggers one fix then review
+
+- **WHEN** `sdd-review` returns `review_outcome: "blocked-ci"` because initial CI failed on newly opened PR #X
+- **THEN** `sdd-work` SHALL run at most one bounded CI-fix pass (`respond_invoked: true`), and once CI passes within `CI Wait Minutes`, MUST invoke `sdd-review` once on the updated HEAD SHA
+
+#### Scenario: Pending CI timeout skips respond
+
+- **WHEN** `sdd-review` returns `review_outcome: "blocked-ci"` because checks remained pending past `CI Wait Minutes` with zero failures
+- **THEN** `sdd-work` MUST skip `sdd-respond` (`respond_invoked: false`, `respond_invocation_status: "skipped"`), record `review_outcome: "blocked-ci"`, and leave PR #X open in `in-review`
+
+#### Scenario: needs-human halts chain without pushing unreviewed commits
+
+- **WHEN** `sdd-review` exits with `review_outcome: "needs-human"` (e.g., Round-10 halt or installed-`claude` runtime hold)
+- **THEN** `sdd-work` MUST apply `needs-human-follow-up`, MUST NOT invoke `sdd-respond`, and MUST record `respond_invoked: false`, `respond_invocation_status: "skipped"`
 
 #### Scenario: --no-chain suppresses both follow-ups
 
@@ -521,28 +565,23 @@ WHEN `sdd-respond` errors THEN `sdd-work` MUST record `respond_invocation_status
 - **WHEN** `sdd-work` implements a single issue (`N == 1`) inline and opens PR #X without `--no-chain` or `--dry-run`
 - **THEN** `sdd-work` MUST invoke `sdd-review` with separate cold-context Stage 1 and Stage 2 reviewers rather than self-reviewing inline
 
-#### Scenario: PR is clean so respond stage skips
+#### Scenario: sdd-review errors on qmd unreachability or never-fallback
 
-- **WHEN** `sdd-review` exits healthy and PR #X has green CI, no conflicts, and no unresolved comments
-- **THEN** `sdd-work` MUST record `respond_invoked: false` and `respond_invocation_status: "skipped"` and exit cleanly without blocking PR creation
-
-#### Scenario: sdd-review errors on qmd unreachability
-
-- **WHEN** `sdd-review` exits with `review_outcome: "errored"` because qmd is unreachable (or another infrastructure failure)
+- **WHEN** `sdd-review` exits with `review_outcome: "errored"` because qmd is unreachable, `Bug Catcher Fallback = never` failed, or another infrastructure error occurred
 - **THEN** `sdd-work` MUST skip the `sdd-respond` invocation, MUST add the `chain-failed-pre-autofix` label to the PR, and MUST emit telemetry with `respond_invoked: false` and `respond_invocation_status` absent per "Chain Outcome Telemetry"
 
 ### Requirement: Chain Outcome Telemetry
 
-Governing: ADR-0028, ADR-0030.
+Governing: ADR-0028, ADR-0030, ADR-0039.
 
-WHEN `sdd-work` invokes the post-PR chain THEN the per-iteration entry in `history.jsonl` MUST include `chain_invoked: true|false`, `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"errored"`), `respond_invoked: true|false`, and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"`).
+WHEN `sdd-work` invokes the post-PR chain THEN the per-iteration entry in `history.jsonl` MUST include `chain_invoked: true|false`, `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"errored"`), `respond_invoked: true|false`, and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"`).
 
 WHEN `--no-chain` is set THEN the per-iteration entry MUST record `chain_invoked: false` and MUST omit the `review_outcome`, `respond_invoked`, and `respond_invocation_status` fields.
 
 #### Scenario: Chain runs to completion and all four fields are recorded
 
-- **WHEN** PR #X is created and the chain runs to completion (`sdd-review` returns `approve` and `sdd-respond` is invoked and accepted)
-- **THEN** the iteration's `history.jsonl` line MUST record `chain_invoked: true`, `review_outcome: "approve"`, `respond_invoked: true`, and `respond_invocation_status: "accepted"`
+- **WHEN** PR #X is created and the chain runs to completion (`sdd-review` returns `approve` and `sdd-respond` is skipped or accepted)
+- **THEN** the iteration's `history.jsonl` line MUST record `chain_invoked: true`, `review_outcome: "approve"`, `respond_invoked`, and `respond_invocation_status`
 
 #### Scenario: --no-chain omits the per-stage fields
 
@@ -554,25 +593,29 @@ WHEN `--no-chain` is set THEN the per-iteration entry MUST record `chain_invoked
 
 Governing: ADR-0010, ADR-0039.
 
-`sdd-review --loop` MUST preserve bounded review execution per PR within each loop tick. Each `sdd-review` invocation MUST execute at most **one** bounded two-stage convergence pipeline per PR — Stage 1 (`1..Max Rounds`, default `10`) gating Stage 2 (`1..Max Rounds`, default `10`), plus at most one conditional post-Stage-2 ripple check (per SPEC-0009) — and MUST NOT start a second two-stage pipeline on the same PR within the same tick.
+`sdd-review --loop` MUST preserve bounded review execution per PR within each loop tick. Each `sdd-review` invocation MUST execute at most **one** bounded two-stage convergence pipeline per PR — Stage 1 (`1..Max Rounds`, default `10`) gating Stage 2 (`1..Max Rounds`, default `10`, cumulative across any code-editing ripple re-entry), plus at most **`2`** conditional post-Stage-2 ripple checks and at most **`1`** code-editing ripple re-entry into Stage 2 (per SPEC-0009) — and MUST NOT start a second two-stage pipeline on the same PR within the same tick.
 
-In unattended `--loop` ticks, both of the following conditions MUST fail conservatively without merging and MUST record an entry in `gates[]`:
+Before launching **each Stage 1 or Stage 2 round**, `sdd-review --loop` MUST re-evaluate `minutes_elapsed >= max_minutes` (Condition #5) and `dollars_estimate >= max_dollars` (Condition #12, when `max_dollars > 0` and `dollars_estimate != null`). On breach, it MUST halt before starting the next round, leave the PR unmerged, record `stop_conditions_fired`, emit the final report, and release the lockfile.
 
-- Reaching `Max Rounds` unresolved in either Stage 1 or Stage 2 → hold the PR as `needs-human-follow-up`.
-- An installed `claude` CLI failing at runtime under `Bug Catcher Fallback: ask-on-error` → hold the PR as `needs-human-follow-up` rather than silently falling back.
+In unattended `--loop` ticks, both of the following conditions MUST fail conservatively without merging, MUST NOT halt the entire loop (use `answer: "hold"`, never `"stop"`), and MUST record an entry in `gates[]`:
+
+- Reaching `Max Rounds` unresolved in either Stage 1, Stage 2, or the post-Stage-2 ripple cap → hold the PR as `needs-human-follow-up` (`review_outcome: "needs-human"`, `gates[]` `name: "max-rounds-reached"`, `answer: "hold"`).
+- An installed `claude` CLI failing at runtime under `Bug Catcher Fallback: ask-on-error` → hold the PR as `needs-human-follow-up` (`review_outcome: "needs-human"`, `gates[]` `name: "bug-catcher-runtime-error"`, `answer: "hold"`) rather than silently falling back.
+
+Under `Bug Catcher Fallback: never`, absent or failing `claude` CLI MUST record `review_outcome: "errored"` (`chain-failed-pre-autofix`).
 
 Across iterations, the post-feedback-merge gate (per "Post-Feedback-Merge Gate") continues to gate merges after human review comments are addressed.
 
 #### Scenario: Two iterations on the same PR each run at most one bounded pipeline
 
-- **WHEN** iteration 1 runs `sdd-review` on PR #142 (one two-stage convergence pipeline capped at `Max Rounds`) and iteration 2 runs again after new commits arrive
+- **WHEN** iteration 1 runs `sdd-review` on PR #142 (one two-stage convergence pipeline capped at `Max Rounds`, max `2` ripple passes, max `1` code re-entry) and iteration 2 runs again after new commits arrive
 - **THEN** iteration 2 MUST execute at most one bounded two-stage pipeline per SPEC-0009 and ADR-0039
 - **AND** MUST NOT start a second pipeline on #142 inside the same tick
 
-#### Scenario: Unattended loop holds PR on Round-10 unresolved bugs or installed claude CLI error
+#### Scenario: Unattended loop holds PR on Round-10 unresolved bugs or installed claude CLI error without stopping loop
 
 - **WHEN** an unattended `sdd-review --loop` tick hits Stage 2 Round `10` with `BUGS_FOUND` (OR an installed `claude` CLI fails at runtime under `Bug Catcher Fallback: ask-on-error`)
-- **THEN** the skill MUST mark the PR `needs-human-follow-up`, MUST NOT merge it, and MUST record the event in `gates[]`
+- **THEN** the skill MUST mark the PR `needs-human-follow-up` (`review_outcome: "needs-human"`), MUST NOT merge it, and MUST record the event in `gates[]` with `answer: "hold"` (never `"stop"`) so other PRs and subsequent ticks proceed
 
 ### Requirement: Final Report on Stop
 

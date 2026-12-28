@@ -33,10 +33,10 @@ ADR-0039 reshapes the reviewer half of `sdd-review` after four recurring classes
 - Single combined frontier reviewer: Retains ceremony dilution and burns frontier tokens on mechanical checks
 - Parallel two-reviewer fan-out: Wastes Opus quota on PRs that fail Stage 1 gates
 
-### 2. Tracker-agnostic read/test-only Bug Catcher boundary and per-PR worktree checkout
+### 2. Tracker-agnostic read/test-only Bug Catcher boundary and unified worktree resolution
 
-**Choice**: Check out `.sdd/worktrees/{branch-name}` cleanly at the PR's remote HEAD SHA before Stage 2 runs, run Stage 2 strictly as a read-and-probe analyzer emitting structured JSON (`verdict`, `findings[]`), verify `git status --porcelain` is empty immediately afterward, and allow up to `Max Pairs` concurrent Stage 2 runs isolated by worktree.
-**Rationale**: Empirical verification (reading surrounding callers/callees, running `<cli> --help`, probing boundary inputs) requires the real branch checkout on disk, not just a unified diff string. Isolating each PR in its own `.sdd/worktrees/{branch-name}` allows parallel pairs to run concurrently without interfering with one another or the lead's main checkout. Keeping tracker submission in the `sdd-review` lead ensures identical Bug Catcher prompts across Claude Code and Carbon fallback and zero tracker/bot-header clutter inside Stage 2.
+**Choice**: Resolve `{pr-worktree-path}` **before Stage 1 Round 1** via `git worktree list --porcelain` (reusing `{lead-workspace}` on `sdd-work` `N == 1` in-place checkouts, reusing `.sdd/worktrees/{branch-name}`, adding a worktree if absent, or using `git worktree add --detach` if the branch is already checked out outside `{lead-workspace}`). Target `{pr-worktree-path}` explicitly in Stage 1 and Stage 2 prompts (because Antigravity `Workspace: "inherit"` starts in `{lead-workspace}`), run Stage 2 strictly as a read-and-probe analyzer emitting structured JSON (`verdict`, `findings[]`), verify `git status --porcelain` is empty immediately afterward, and allow up to `Max Pairs` concurrent Stage 2 runs isolated by worktree.
+**Rationale**: Stage 1 ripple analysis and Stage 2 empirical probing both need the PR HEAD tree on disk, not the lead's `main` checkout. Four-case worktree resolution prevents git's `"already used by worktree"` failure when `sdd-work` reused a linked worktree. Keeping tracker submission in the `sdd-review` lead ensures identical Bug Catcher prompts across Claude Code and Carbon fallback.
 **Alternatives considered**:
 - Bug Catcher posts directly to GitHub/GitLab/Gitea: Leaks tracker API quirks and bot `HTTP 422` rules into the SDD-free analyzer prompt
 - Serializing Stage 2 across pairs: Sacrifices pair parallelism when each PR already has its own isolated worktree
@@ -44,15 +44,15 @@ ADR-0039 reshapes the reviewer half of `sdd-review` after four recurring classes
 
 ### 3. Headless Claude Code (Opus, High effort) primary with policy-gated `Gemini Carbon (High)` fallback
 
-**Choice**: Default Stage 2 to `claude -p --model opus --effort high --no-session-persistence` via `run_command` (`BypassSandbox: true`, rooted in the PR worktree). Under default `Bug Catcher Fallback = ask-on-error`, auto-fall back to `invoke_subagent` with `Model: "Gemini Carbon (High)"` when `claude` is absent from `PATH`, but pause and ask the user (interactive) or hold as `needs-human-follow-up` (unattended `--loop`) when `claude` is installed and fails at runtime.
+**Choice**: Default Stage 2 to `claude -p --model opus --effort high --output-format json --json-schema '<verdict-schema>' --no-session-persistence --safe-mode --disallowedTools "Edit,Write,NotebookEdit"` (plus `--max-budget-usd <remaining>` when `--loop` has `max_dollars > 0`) via `run_command` (`BypassSandbox: true`, `cwd = {pr-worktree-path}`, enforced timeout `Bug Catcher Timeout Minutes = 15` via Python `subprocess.run`). Under `ask-on-error`, auto-fall back to `Gemini Carbon (High)` when `claude` is absent, prompt interactively (or hold with `review_outcome: "needs-human"` and `gates[]` `answer: "hold"` in unattended `--loop`) when installed `claude` fails; under `never`, return `review_outcome: "errored"`.
 **Rationale**: Antigravity's `invoke_subagent.Model` enum does not currently expose Claude models, so a Gemini or Orchestrator parent cannot cross-spawn an in-harness Claude Opus subagent. Invoking `claude -p` headlessly delivers cross-model and cross-harness diversity. Differentiating "not installed" (smooth auto-fallback) from "installed but broken" (explicit visibility) prevents silently masking auth expiry, quota exhaustion, or misconfiguration while keeping zero-config installs functional.
 **Alternatives considered**:
 - Always auto-fallback on any failure: Silently masks expired auth or exhausted Claude Code quota
 - Hard-fail when `claude` is absent: Breaks users running purely inside Antigravity without Claude Code CLI
 
-### 4. Multi-round convergence (`1..10`), declined-item digest, and conditional post-Stage-2 ripple check
+### 4. Multi-round convergence (`1..Max Rounds`), declined-item digest, and bounded ripple check
 
-**Choice**: Allow both Stage 1 and Stage 2 to iterate up to `Max Rounds` (default `10`, overridable via `--max-rounds N`) using a fresh cold reviewer instance each round. Pass a concise declined-item digest (`file:line` + 1–2 sentence factual rebuttal) on Stage 2 Round `k > 1`. Pause for the user at Round `Max Rounds` (defaulting to `needs-human-follow-up` in unattended `--loop`). Run one final cold `flash` Stage 1 ripple check after Stage 2 converges **only** when Stage 2 pushed commits (re-running Stage 2 once if resolving a ripple finding edits executable code or scripts).
+**Choice**: Allow both Stage 1 and Stage 2 to iterate up to `Max Rounds` (default `10`, overridable via `--max-rounds N`) using a fresh cold reviewer instance each round. Pass a stage-scoped declined-item digest (`file:line` or artifact ID + 1–2 sentence factual rebuttal) on Round `k > 1` for **both** Stage 1 and Stage 2 (hard non-waivable checks excluded). Pause at Round `Max Rounds` (defaulting to `needs-human-follow-up` with `gates[]` `answer: "hold"` in unattended `--loop`). Track `stage1_approved_sha` and `stage2_approved_sha`: skip the post-Stage-2 ripple check whenever `current_head_sha == stage1_approved_sha`; when commits were pushed, run at most `2` post-Stage-2 `flash` ripple passes (verified doc/comment-only edits on pass `2` are exempt from re-running Stage 2) and at most `1` code-editing re-entry into Stage 2 continuing cumulative `bug_catcher_rounds`.
 **Rationale**: Fix commits pushed after a review frequently leave defects partially resolved or introduce new bugs; ADR-0010's 1-round cap stopped right when fresh verification mattered most. Starting each round cold avoids confirmation bias on the reviewer's prior narrative, while the declined-item digest prevents infinite loops over intentional spec-backed trade-offs. Skipping the post-Stage-2 ripple check when Stage 2 Round 1 made zero edits keeps the clean-PR fast path inexpensive.
 **Alternatives considered**:
 - Single round per ADR-0010: Leaves fix-commit regressions and secondary bugs uncaught
@@ -72,26 +72,30 @@ ADR-0039 reshapes the reviewer half of `sdd-review` after four recurring classes
 ```mermaid
 flowchart TD
     A["sdd-review (SPEC-XXXX or PR numbers)"] --> B["Resolve config (AGENTS.md -> GEMINI.md -> CLAUDE.md) + CLI flags"]
-    B --> C["Conflict-marker gate (sdd-check-conflicts.py) + Tier 4 issues sync"]
-    C --> D["Load specs, ADRs, constitution + adaptive pairs (round-robin)"]
+    B --> C["Pre-gates: Conflict-marker gate + Entry CI gate (wait &lt;= CI Wait Min)"]
+    C -->|"Conflicts"| Rej["Reject: changes-requested"]
+    C -->|"Pending/Red CI"| Blk["Return blocked-ci"]
+    C -->|"Clean + CI green"| D["Tier 4 sync + Load specs/ADRs/constitution + Resolve {pr-worktree-path}"]
 
     D --> S1["Stage 1: Cold SDD Ritual Reviewer (flash, rounds 1..Max Rounds)"]
-    S1 --> S1Ok{"Stage 1 CLEAN + CI green?"}
-    S1Ok -->|"No, round < Max Rounds"| S1Fix["Lead posts findings -> Responder fixes in worktree -> CI green"]
+    S1 --> S1Ok{"Stage 1 CLEAN?"}
+    S1Ok -->|"No, round &lt; Max"| S1Fix["Lead posts -> Responder fixes + CI (&lt;= 2) + Digest"]
     S1Fix --> S1
-    S1Ok -->|"No, round == Max Rounds"| S1Gate["Ask User (continue / needs-human / override)"]
-    S1Gate -->|"Needs human"| Human["Label needs-human-follow-up (preserve worktree)"]
+    S1Ok -->|"No, round == Max"| S1Gate["Ask User (continue / hold / override)"]
+    S1Gate -->|"Needs human / hold"| Human["Label needs-human-follow-up (answer: hold)"]
     S1Gate -->|"Continue"| S1Fix
+    S1Gate -->|"Override"| BE{"Stage 2 Backend?"}
 
-    S1Ok -->|"Yes"| WT["Ensure .sdd/worktrees/{branch} cleanly at PR HEAD SHA"]
-    WT --> BE{"Stage 2 Backend?"}
-    BE -->|"claude-code & ready"| Opus["claude -p --model opus --effort high"]
-    BE -->|"claude-code absent"| FallWarn["Warn + fallback_reason: claude-cli-absent"]
-    BE -->|"claude-code error"| ErrMode{"ask-on-error?"}
-    ErrMode -->|"Interactive"| AskErr["Ask User (Carbon / retry / stop)"]
-    ErrMode -->|"Unattended --loop"| Human
+    S1Ok -->|"Yes"| BE
+    BE -->|"claude-code &amp; ready"| Opus["claude -p (Opus, High, JSON, timeout)"]
+    BE -->|"claude-code absent (never)"| Err["Return errored"]
+    BE -->|"claude-code absent (fallback)"| FallWarn["Warn + fallback_reason: claude-cli-absent"]
+    BE -->|"claude-code error (never)"| Err
+    BE -->|"claude-code error (ask)"| ErrMode{"Interactive?"}
+    ErrMode -->|"No (--loop)"| Human
+    ErrMode -->|"Yes"| AskErr["Ask User (Carbon / retry / hold)"]
     AskErr -->|"Retry"| Opus
-    AskErr -->|"Stop"| Human
+    AskErr -->|"Stop / hold"| Human
     AskErr -->|"Carbon"| Carbon["invoke_subagent: Gemini Carbon (High)"]
     BE -->|"carbon"| Carbon
     FallWarn --> Carbon
@@ -101,26 +105,30 @@ flowchart TD
     Carbon --> CleanWT
     Inherit --> CleanWT
     CleanWT --> S2Ok{"Stage 2 CLEAN?"}
-    S2Ok -->|"BUGS_FOUND, round < Max Rounds"| S2Fix["Lead posts findings -> Responder fixes -> Digest updated -> CI green"]
-    S2Fix --> WT
-    S2Ok -->|"BUGS_FOUND, round == Max Rounds"| S2Gate["Ask User (continue +5 / needs-human / merge)"]
+    S2Ok -->|"BUGS_FOUND, round &lt; Max"| S2Fix["Lead posts -> Responder fixes + CI (&lt;= 2) + Digest"]
+    S2Fix --> BE
+    S2Ok -->|"BUGS_FOUND, round == Max"| S2Gate["Ask User (continue +5 / hold / merge anyway)"]
     S2Gate -->|"Continue"| S2Fix
-    S2Gate -->|"Needs human"| Human
-    S2Gate -->|"Merge anyway"| MergeGate
+    S2Gate -->|"Needs human / hold"| Human
+    S2Gate -->|"Merge anyway"| Pushed
 
-    S2Ok -->|"Yes (0 bugs)"| Pushed{"Stage 2 pushed commits?"}
-    Pushed -->|"No"| MergeGate{"--no-merge or BLOCKED?"}
-    Pushed -->|"Yes"| Ripple["Final cold Stage 1 ripple check (flash)"]
+    S2Ok -->|"Yes (0 bugs)"| Pushed{"HEAD != stage1_approved_sha?"}
+    Pushed -->|"No (0 commits)"| MergeGate{"--no-merge or BLOCKED?"}
+    Pushed -->|"Yes (pass &lt;= 2)"| Ripple["Final cold Stage 1 ripple check (flash)"]
     Ripple --> RipOk{"Ripple clean?"}
     RipOk -->|"Yes"| MergeGate
-    RipOk -->|"Doc/comment fix"| Ripple
-    RipOk -->|"Executable code/script fix"| WT
+    RipOk -->|"Doc-only fix (pass &lt; 2)"| Ripple
+    RipOk -->|"Code fix (re-entry &lt; 1 &amp; cum &lt; Max)"| BE
+    RipOk -->|"Cap reached"| Human
 
     MergeGate -->|"Yes"| Manual["Approved, pending manual merge / BLOCKED handoff"]
     MergeGate -->|"No"| Merge["Merge (squash default) + Tier 1 qmd update + epic close check"]
     Merge --> Report["Final Report"]
     Manual --> Report
     Human --> Report
+    Rej --> Report
+    Blk --> Report
+    Err --> Report
 ```
 
 ### Per-PR sequence
@@ -130,35 +138,35 @@ sequenceDiagram
     participant Lead as sdd-review Lead
     participant Ritual as Stage 1 Ritual (flash)
     participant Catcher as Stage 2 Bug Catcher (Opus High / Carbon High)
-    participant Responder as Responder (.sdd/worktrees/{branch})
+    participant Responder as Responder ({pr-worktree-path})
     participant Tracker as Tracker API (GH / GL / Gitea)
 
-    Lead->>Tracker: Fetch diff (conflict-marker gate + Tier 4 sync)
+    Lead->>Tracker: Conflict-marker gate + Entry CI gate (wait &lt;= CI Wait Min)
+    Lead->>Lead: Tier 4 sync + resolve {pr-worktree-path} (reuse / add / --detach)
     loop Stage 1 rounds 1..Max Rounds
-        Lead->>Ritual: Cold diff, specs, ADRs, constitution, qmd refs
+        Lead->>Ritual: Cold diff, {pr-worktree-path}, specs, ADRs, constitution, qmd refs, digest
         Ritual-->>Lead: Ritual/ripple findings or CLEAN
         opt Blocking findings
             Lead->>Tracker: Post Stage 1 review (COMMENT header if same-author/bot)
-            Lead->>Responder: Fix findings in worktree, push, reply
-            Responder-->>Lead: Updated HEAD SHA + CI green
+            Lead->>Responder: Fix findings, push, reply, post-push CI (&lt;= 2)
+            Responder-->>Lead: Updated HEAD SHA + declined digest + CI green
         end
     end
 
-    Lead->>Lead: Ensure PR worktree checked out cleanly at HEAD SHA
-    loop Stage 2 rounds 1..Max Rounds
-        Lead->>Catcher: Fresh cold SDD-free prompt + worktree + supporting specs/ADRs + declined digest
-        Catcher-->>Lead: JSON verdict (CLEAN or BUGS_FOUND + findings[])
+    loop Stage 2 rounds 1..Max Rounds (cumulative)
+        Lead->>Catcher: Fresh cold SDD-free prompt + {pr-worktree-path} + supporting specs/ADRs + digest
+        Catcher-->>Lead: JSON verdict (CLEAN or BUGS_FOUND + findings[] + cost)
         Lead->>Lead: Verify git status --porcelain clean (revert/remove residue)
         opt BUGS_FOUND
             Lead->>Tracker: Post Bug Catcher findings
-            Lead->>Responder: Fix defects, test, push, reply (or record rebuttal)
-            Responder-->>Lead: Updated HEAD SHA + declined-item notes + CI green
+            Lead->>Responder: Fix defects, test, push, reply, post-push CI (&lt;= 2)
+            Responder-->>Lead: Updated HEAD SHA + declined digest + CI green
         end
     end
 
-    opt Stage 2 pushed 1+ fix commits
+    opt HEAD != stage1_approved_sha (max 2 passes, max 1 code re-entry)
         Lead->>Ritual: Final cold ripple check on final HEAD SHA
-        Ritual-->>Lead: CLEAN (or fix; executable edits re-run Stage 2 once)
+        Ritual-->>Lead: CLEAN (or doc fix pass 2; code edit re-enters Stage 2 once)
     end
 
     Lead->>Tracker: Submit APPROVE verdict, check mergeStateStatus, merge if allowed
@@ -179,6 +187,8 @@ sequenceDiagram
 - **Bug Catcher Model**: opus
 - **Bug Catcher Effort**: high
 - **Bug Catcher Fallback**: ask-on-error
+- **Bug Catcher Timeout Minutes**: 15
+- **CI Wait Minutes**: 10
 - **Max Rounds**: 10
 ```
 
@@ -199,15 +209,4 @@ All new `#### Review` keys are optional and default to conservative values match
 ## Open Questions
 
 - Should `sdd-review` expose a `--no-ripple-recheck` escape hatch for pure-formatting Stage 2 fixes, or is keeping the conditional check automatic preferable?
-- Should Stage 2 pass a configurable wall-clock timeout per `claude -p` invocation (e.g., `Bug Catcher Timeout Minutes`) to prevent rare stalled headless calls?
 - Should a future ADR explore Antigravity's local `ConversationService` (`CreateConversation`) to draw on Antigravity-bundled Claude Opus quota once its programmatic model-slug contract is verified stable?
-
-## Clarification Log
-
-| Round | Q# | Question | Decision |
-|-------|----|----------|----------|
-| 1 | Q1 | Update only `SPEC-0009` or also align `SPEC-0020`? | Update both `SPEC-0009` (`parallel-pr-review`) and `SPEC-0020` (`loop-autonomous-mode`) together so both specs governed by ADR-0039 stay consistent. |
-| 1 | Q2 | How broadly should existing `SPEC-0009` prose be modernized? | Full Antigravity-native + v5 baseline alignment alongside ADR-0039 (replace legacy `.claude-plugin-design.json`, `TeamCreate`, and `.claude/worktrees/` references; include conflict-marker, CI, `qmd`, constitution, and bot/`BLOCKED` rules). |
-| 1 | Q3 | Where should Stage 2 inspect/probe on disk, and how should multi-PR concurrency work? | Check out `.sdd/worktrees/{branch-name}` at PR HEAD with post-probe `git status --porcelain` cleanliness check, and run up to `Max Pairs` Stage 2 `claude -p` processes concurrently. |
-| 1 | Q4 | Add CLI overrides and where should the 5 new review telemetry fields live? | Expose `--backend` and `--max-rounds` on `sdd-review`, and store `ritual_rounds`, `bug_catcher_rounds`, `bug_catcher_backend`, `fallback_reason`, and `post_stage2_ripple_checked` per-PR inside `tracked_prs[]` entries. |
-| 1 | Q5 | Which frontmatter graph edges and Step 4b call-graph option should be used? | Full edges (`implements: [ADR-0010, ADR-0037, ADR-0038, ADR-0039]`, `requires: [SPEC-0007, SPEC-0014, SPEC-0015, SPEC-0019]`; plus `ADR-0030` and `ADR-0039` on `SPEC-0020`), and probe `scripts/sdd-cgg.py` first (`cgg` returned `status: "ok"` with 20 nodes and 36 omitted, embedded in `SPEC-0009` `## Implementation`). |
