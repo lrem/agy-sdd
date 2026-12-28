@@ -284,6 +284,54 @@ governs: [SPEC-0001]
             self.assertIn("SC-2", msgs)
             self.assertNotIn("expired cards", msgs)
 
+    def test_shipped_prd_placeholder_evidence_and_spare_line_spillover(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "docs/openspec/specs/billing/spec.md", "# SPEC-0001: Billing\n")
+            _write(root, "docs/openspec/specs/billing/design.md", "# Design\n")
+            _write(
+                root,
+                "docs/prds/PRD-0020-placeholders.md",
+                """---
+status: shipped
+governs: [SPEC-0001]
+---
+# PRD-0020: Placeholders
+
+## Success criteria
+- The system shall charge renewals (Test: TBD).
+- The system shall retry declines (Tests: pending).
+- The system shall email receipts (Evidence: none).
+- The system shall enforce quotas (Verified: no).
+""",
+            )
+            # Duplicate CSV evidence lines (and inline + section) must NOT spill over to PDF.
+            _write(
+                root,
+                "docs/prds/PRD-0021-spillover.md",
+                """---
+status: shipped
+governs: [SPEC-0001]
+---
+# PRD-0021: Spillover
+
+## Success criteria
+- The system shall export invoices as CSV (Verified: PR #10).
+- The system shall export invoices as PDF.
+
+## Evidence
+- Verified in PR #11: export invoices as CSV.
+- Verified in PR #12: export invoices as CSV.
+""",
+            )
+            res = static_checks.run_checks(root)
+            unmet = _findings_for(res, "prd-shipped-unmet-criteria")
+            p20 = [f for f in unmet if f["source"] == "PRD-0020"]
+            p21 = [f for f in unmet if f["source"] == "PRD-0021"]
+            self.assertEqual(len(p20), 4)
+            self.assertEqual(len(p21), 1)
+            self.assertIn("PDF", p21[0]["message"])
+
     def test_misplaced_prd_without_prd_dir_sets_has_prd_findings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -607,6 +655,7 @@ app.get('/x', auth, listUsers);
 app.get('/y', auth(), listUsers);
 app.get('/z', isAuthenticated, listUsers);
 app.get('/w', verifyToken, listUsers);
+app.get('/body-auth', (req, res) => { db.auth(); res.send('ok'); });
 """,
             )
             _write(
@@ -618,8 +667,10 @@ func routes() {
     http.HandleFunc("/authors", listAuthors)
     http.HandleFunc("/sessions", deleteSession)
     http.HandleFunc("/auth/login", listUsers)
+    http.HandleFunc("/pkg-handler", auth.ListUsers)
     http.HandleFunc("/ok1", AuthRequired(handler))
     http.HandleFunc("/ok2", RequireLogin(handler))
+    http.HandleFunc("/ok3", auth.Require(handler))
     http.HandleFunc(
         "/admin",
         requireAuth(adminHandler),
@@ -630,12 +681,14 @@ func routes() {
             res = static_checks.run_checks(root)
             self.assertEqual(len(_findings_for(res, "security-unbounded-body")), 2)
             auth = _findings_for(res, "security-missing-auth")
-            self.assertEqual(len(auth), 4)
+            self.assertEqual(len(auth), 6)
             locs = " ".join(str(f["location"]) for f in auth)
             self.assertIn("routes.js:7", locs)
+            self.assertIn("routes.js:13", locs)
             self.assertIn("routes.go:4", locs)
             self.assertIn("routes.go:5", locs)
             self.assertIn("routes.go:6", locs)
+            self.assertIn("routes.go:7", locs)
 
     def test_missing_git_binary_falls_back_to_walk(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -653,7 +706,11 @@ func routes() {
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             _write(root, "build/app.js", "function f(el, x) { el.innerHTML = x; }\n")
             _write(root, "target/app.js", "function f(el, x) { el.innerHTML = x; }\n")
-            subprocess.run(["git", "-C", str(root), "add", "build/app.js", "target/app.js"], check=True)
+            _write(root, "vendor/dep/bad.js", "function f(el, x) { el.innerHTML = x; }\n")
+            subprocess.run(
+                ["git", "-C", str(root), "add", "build/app.js", "target/app.js", "vendor/dep/bad.js"],
+                check=True,
+            )
             res = static_checks.run_checks(root)
             locs = sorted(str(f["location"]) for f in _findings_for(res, "security-dom-injection"))
             self.assertEqual(locs, ["build/app.js:1", "target/app.js:1"])

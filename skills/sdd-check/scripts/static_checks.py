@@ -64,6 +64,7 @@ _GIT_EXCLUDED_DIRS: frozenset[str] = frozenset({
     ".git",
     ".sdd",
     "node_modules",
+    "vendor",
     "__pycache__",
     ".docusaurus",
     "docs-generated",
@@ -80,7 +81,6 @@ _FALLBACK_EXCLUDED_DIRS: frozenset[str] = _GIT_EXCLUDED_DIRS | frozenset({
     "build",
     "dist",
     "target",
-    "vendor",
 })
 
 _TEMPLATE_EXTS: frozenset[str] = frozenset({
@@ -130,17 +130,22 @@ _CRITERION_STOPWORDS: frozenset[str] = frozenset({
     "also", "both", "very", "allow", "users", "user", "verified", "waived", "waiver",
     "evidence", "passed", "commit",
 })
-_WAIVED_OR_MET_RE = re.compile(
-    r"(?:\b(?:verified|waived|waiver|passed|test|tests|run)\s*:\s*\S+"
-    r"|\b(?:verified|waived)\s+(?:in|by|on|via)\b"
-    r"|\bevidence\s*:"
-    r"|https?://"
+_EVIDENCE_COLON_RE = re.compile(
+    r"\b(?:verified|waived|waiver|passed|evidence|test|tests|run)\s*:\s*([^\n.;)]+)",
+    re.IGNORECASE,
+)
+_EVIDENCE_DIRECT_RE = re.compile(
+    r"(?:\b(?:verified|waived)\s+(?:in|by|on|via)\s+(?!(?:none|no|tbd|todo|pending|missing|unverified|false|n/?a)\b)\S+"
+    r"|https?://\S+"
     r"|\bPR\s*#\d+"
     r"|\bcommit\s+[0-9a-f]{7,40}\b"
     r"|\b[a-zA-Z0-9_./-]+::[a-zA-Z0-9_]+)",
     re.IGNORECASE,
 )
-_PLACEHOLDER_EVIDENCE_RE = re.compile(r"^(?:tbd|todo|n/?a|none|placeholder|\.\.\.)\.?$", re.IGNORECASE)
+_PLACEHOLDER_EVIDENCE_RE = re.compile(
+    r"^(?:tbd|todo|n/?a|na|none|no|pending|missing|unverified|false|placeholder|\.\.\.|[-—–])\.?$",
+    re.IGNORECASE,
+)
 
 # EARS patterns (case-insensitive)
 _EARS_UBIQUITOUS_RE = re.compile(r"\b(?:the\s+\S.*|system)\b.*\bshall\b", re.IGNORECASE)
@@ -179,13 +184,14 @@ _GO_ROUTE_RE = re.compile(
     r"\b(?:http\.HandleFunc|mux\.Handle(?:Func)?|\brouter\.(?:GET|POST|PUT|DELETE|PATCH))\s*\("
 )
 _AUTH_MIDDLEWARE_RE = re.compile(
-    r"\b(?:"
-    r"auth|requireAuth|requireLogin|authRequired|loginRequired|authMiddleware|withAuth|"
+    r"(?:"
+    r"(?<!\.)\bauth\b(?!\.)"
+    r"|\b(?:requireAuth|requireLogin|authRequired|loginRequired|authMiddleware|withAuth|"
     r"authenticate|authenticated|isAuthenticated|verifyToken|verifyJwt|verifySession|"
-    r"jwtAuth|jwtMiddleware|sessionAuth|protectedRoute|ensureAuth|mustAuth|checkAuth|"
-    r"auth\.\w+|"
-    r"middleware\.(?:Auth|Require|JWT|Session|Login)\w*"
-    r")\b",
+    r"jwtAuth|jwtMiddleware|sessionAuth|protectedRoute|ensureAuth|mustAuth|checkAuth)\b"
+    r"|\bauth\.(?:Require\w*|Middleware\w*|Wrap\w*|Protect\w*|Guard\w*|Check\w*|Verify\w*)\b"
+    r"|\bmiddleware\.(?:Auth|Require|JWT|Session|Login)\w*\b"
+    r")",
     re.IGNORECASE,
 )
 _JS_ROUTE_RE = re.compile(
@@ -358,6 +364,19 @@ def _extract_criterion_labels(text: str) -> set[str]:
     return {re.sub(r"[\s-]+", "", m.group(0)).upper() for m in _CRITERION_LABEL_RE.finditer(text)}
 
 
+def _has_concrete_evidence(text: str) -> bool:
+    """Return True if `text` contains a real evidence/waiver reference (rejecting placeholders)."""
+    for m in _EVIDENCE_COLON_RE.finditer(text):
+        val = m.group(1).strip().strip("`'\"[]")
+        if not val:
+            continue
+        first_word = val.split()[0].rstrip(".,;:")
+        if _PLACEHOLDER_EVIDENCE_RE.match(val) or _PLACEHOLDER_EVIDENCE_RE.match(first_word):
+            continue
+        return True
+    return bool(_EVIDENCE_DIRECT_RE.search(text))
+
+
 def _match_evidence_to_criteria(criteria: list[str], evidence_lines: list[str]) -> set[int]:
     """Return 0-based indices of criteria covered by inline or `## Evidence` references.
 
@@ -365,15 +384,16 @@ def _match_evidence_to_criteria(criteria: list[str], evidence_lines: list[str]) 
     - Inline evidence/waiver always covers that criterion.
     - Labeled criteria (e.g., `SC-1`) ONLY match evidence carrying the same label.
     - Labeled evidence lines ONLY apply to criteria carrying that same label.
-    - Unlabeled criteria match unlabeled evidence greedily 1-to-1 by best overlap score,
-      so one evidence line clears at most one criterion (its best match).
+    - Unlabeled evidence lines score against ALL unlabeled criteria (including already-covered
+      ones) and apply ONLY to their single best match — if that best match is already covered,
+      the spare line is discarded rather than spilling over onto another criterion.
     """
     covered: set[int] = set()
     crit_labels = [_extract_criterion_labels(c) for c in criteria]
     ev_labels = [_extract_criterion_labels(e) for e in evidence_lines]
 
     for ci, criterion in enumerate(criteria):
-        if _WAIVED_OR_MET_RE.search(criterion):
+        if _has_concrete_evidence(criterion):
             covered.add(ci)
 
     # Pass 1: strict label-to-label matching.
@@ -385,34 +405,30 @@ def _match_evidence_to_criteria(criteria: list[str], evidence_lines: list[str]) 
                 covered.add(ci)
                 break
 
-    # Pass 2: unlabeled criteria <-> unlabeled evidence, 1-to-1 greedy best match.
-    candidates: list[tuple[float, int, int, int]] = []
-    for ci, criterion in enumerate(criteria):
-        if ci in covered or crit_labels[ci]:
+    # Pass 2: each unlabeled evidence line maps strictly to its single best-matching unlabeled criterion.
+    crit_tokens = [_criterion_tokens(c) for c in criteria]
+    for ei, ev_line in enumerate(evidence_lines):
+        if ev_labels[ei]:
             continue
-        c_tokens = _criterion_tokens(criterion)
-        if not c_tokens:
+        e_tokens = _criterion_tokens(ev_line)
+        if not e_tokens:
             continue
-        for ei, ev_line in enumerate(evidence_lines):
-            if ev_labels[ei]:
+        best_score: tuple[float, int, int] | None = None
+        best_ci: int | None = None
+        for ci in range(len(criteria)):
+            if crit_labels[ci]:
                 continue
-            e_tokens = _criterion_tokens(ev_line)
-            if not e_tokens:
+            c_tokens = crit_tokens[ci]
+            if not c_tokens:
                 continue
             shared = len(c_tokens & e_tokens)
             if shared >= 3 or (len(c_tokens) >= 2 and shared * 2 >= len(c_tokens)):
-                ratio = shared / len(c_tokens)
-                candidates.append((ratio, shared, -ei, -ci))
-
-    candidates.sort(reverse=True)
-    used_evidence: set[int] = set()
-    for _, _, neg_ei, neg_ci in candidates:
-        ei = -neg_ei
-        ci = -neg_ci
-        if ci in covered or ei in used_evidence:
-            continue
-        covered.add(ci)
-        used_evidence.add(ei)
+                score = (shared / len(c_tokens), shared, -ci)
+                if best_score is None or score > best_score:
+                    best_score = score
+                    best_ci = ci
+        if best_ci is not None:
+            covered.add(best_ci)
 
     return covered
 
@@ -699,7 +715,7 @@ def check_prds(
                     for ln in evidence_section.splitlines()
                     if (cleaned := re.sub(r"^\s*(?:[-*+]|\d+[.)])\s*", "", ln).strip())
                     and not _PLACEHOLDER_EVIDENCE_RE.match(cleaned)
-                    and bool(_WAIVED_OR_MET_RE.search(cleaned))
+                    and _has_concrete_evidence(cleaned)
                 ]
                 covered_indices = _match_evidence_to_criteria(criteria, evidence_lines)
                 for ci, criterion in enumerate(criteria):
@@ -1275,7 +1291,9 @@ def check_security_lint(
                     if js_route:
                         open_paren = line.find("(", js_route.start())
                         handler_part = _collect_call_handler_part(lines, idx0, open_paren) if open_paren >= 0 else ""
-                        if not _AUTH_MIDDLEWARE_RE.search(handler_part) and not _has_public_comment(lines, idx0):
+                        # Strip inline callback body so references like `db.auth()` inside the handler do not exempt it.
+                        sig_part = handler_part.split("{", 1)[0]
+                        if not _AUTH_MIDDLEWARE_RE.search(sig_part) and not _has_public_comment(lines, idx0):
                             findings.append(Finding(
                                 severity="WARNING",
                                 category="Security Lint",
