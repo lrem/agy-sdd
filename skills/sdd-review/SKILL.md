@@ -5,6 +5,7 @@ description: Review and merge pull requests produced by sdd-work using reviewer-
 
 <!-- Governing: ADR-0017, SPEC-0015 REQ "Conflict-Marker CI Gate" -->
 <!-- Governing: ADR-0015 (Markdown-Native Configuration), SPEC-0014 REQ "Config Resolution Pattern" -->
+<!-- Governing: ADR-0039 (Two-Stage PR Review), SPEC-0009 -->
 
 # Review and Merge PRs
 
@@ -24,7 +25,7 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
    <!-- Governing: ADR-0037 (SDD Constitution), ADR-0015 (Markdown-Native Configuration) -->
 
-   0a. **Resolve the project constitution**: Follow `{plugin-root}/references/shared-patterns.md` § "Constitution Resolution" once for the run; resolved rules become `{constitution}` and go to every reviewer with their assigned PRs. Reviewers verify citations; they never apply rules to decide a PR. No constitution means every constitution step below is skipped silently, with no prompt and no mention in the review (Governing: ADR-0037).
+   0a. **Resolve the project constitution**: Follow `{plugin-root}/references/shared-patterns.md` § "Constitution Resolution" once for the run; resolved rules become `{constitution}` and are passed **strictly to Stage 1** (never Stage 2, keeping Stage 2 SDD-free). Stage 1 verifies citations; it never applies rules to decide a PR. No constitution means every constitution step below is skipped silently, with no prompt and no mention in the review (Governing: ADR-0037).
 
 1. **Parse arguments**: Extract targets and flags from the user's request.
 
@@ -34,7 +35,11 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
    - If no target is provided (ignoring flags), list available specs via `run_command` (`find {spec-dir} -mindepth 2 -maxdepth 2 -name spec.md`), read the title from each with `read_file`, and use `ask_question` to ask which spec's PRs to review.
 
    **Flag parsing:**
-   - `--pairs N`: Number of reviewer-responder pairs. Default: 2 (or project memory file `Review > Max Pairs`).
+   - `--pairs N`: Number of reviewer-responder pairs. Default: `2` (or `Review > Max Pairs`).
+   - `--backend {claude-code|carbon|inherit}`: Stage 2 Adversarial Bug Catcher backend. Default: `claude-code` (or `Review > Bug Catcher Backend`).
+   - `--max-rounds N`: Per-stage round cap before prompting the user. Default: `10` (or `Review > Max Rounds`).
+   - `--bug-catcher-timeout N`: Per-invocation wall-clock timeout in minutes for `claude -p`. Default: `15` (or `Review > Bug Catcher Timeout Minutes`).
+   - `--ci-wait-minutes N`: Bounded wait ceiling for pending CI checks before returning `blocked-ci`. Default: `10` (or `Review > CI Wait Minutes`).
    - `--no-merge`: Approve PRs but do not merge them. Default: off.
    - `--dry-run`: Preview which PRs would be reviewed without taking any action. Default: off.
    - `--module <name>`: Resolve artifact paths relative to the named module. Default: none.
@@ -63,28 +68,28 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
    2. Scan every line of the diff deterministically with `python3 {plugin-root}/scripts/sdd-check-conflicts.py --diff -` (e.g., `gh pr diff {number} | python3 {plugin-root}/scripts/sdd-check-conflicts.py --diff -`; exit `0` = clean, `1` = conflict markers found, rendering the Markdown file/line table, `2` = error/no diff). Do not improvise inline Python one-liners. The script flags any line beginning with `<<<<<<<` or `>>>>>>>`, and flags `=======` **only when it appears between a `<<<<<<<` line and a `>>>>>>>` line in the same file** — standalone seven-equals lines (e.g., Markdown setext H1 underlines) are never flagged.
 
-   3. **If ANY conflict markers are found:**
-      - Collect all offending file paths and line numbers.
-      - Submit a `REQUEST_CHANGES` review immediately (on GitHub, resolve viewer identity once per run via `gh api user --jq .login` — `HTTP 403` indicates a GitHub App installation token — and fetch `pr.author` via `gh pr view {number} --json author`; treat the PR as **same-author / bot-authored** when `viewer == pr.author.login` OR (`gh api user` returned `HTTP 403` AND (`pr.author.is_bot == true` or `pr.author.login` matches `app/*` / `*[bot]`)), submitting `event=COMMENT` **directly** with `## SDD Review Verdict: REQUEST_CHANGES` as line 1 to avoid HTTP 422; never try `event=REQUEST_CHANGES` first on same-author / bot PRs):
-        - **GitHub (other author)**: `gh api repos/{owner}/{repo}/pulls/{number}/reviews -f event=REQUEST_CHANGES -f body="..."` with the rejection message below.
-        - **GitHub (same author / bot)**: `gh api repos/{owner}/{repo}/pulls/{number}/reviews -f event=COMMENT -f body="..."` with `## SDD Review Verdict: REQUEST_CHANGES` followed by the rejection message below.
-        - **Gitea**: `tea pulls reject --login {login} --repo {owner}/{repo} {number} "..."`, or `tea api -X POST .../pulls/{number}/reviews` with `{"event":"REQUEST_CHANGES","body":"..."}`.
-        - **GitLab**: post the rejection message below as a resolvable thread with `glab mr note create {number} -R {owner}/{repo} -m "..."`, and `glab mr revoke {number}` if this reviewer approved earlier (GitLab has no request-changes verdict; see `{plugin-root}/references/tracker-gitlab.md`).
-      - Rejection message:
-        ```
-        ## Conflict Markers Detected
+   3. **Exit `1` (conflict markers found):** Collect offending paths/lines. Under `--dry-run`, record `"Conflict markers"` for Step 6 without posting. Otherwise submit `REQUEST_CHANGES` immediately (on GitHub, resolve viewer identity once via `gh api user --jq .login` — `HTTP 403` means a GitHub App token — and fetch `pr.author` via `gh pr view {number} --json author`; treat as **same-author / bot** when `viewer == pr.author.login` OR (`HTTP 403` AND (`pr.author.is_bot == true` or `pr.author.login` matches `app/*` / `*[bot]`)), sending `event=COMMENT` **directly** with `## SDD Review Verdict: REQUEST_CHANGES` on line 1 to avoid HTTP 422):
+      - **GitHub (other)**: `gh api repos/{owner}/{repo}/pulls/{number}/reviews -f event=REQUEST_CHANGES -f body="..."`
+      - **GitHub (same-author/bot)**: `gh api repos/{owner}/{repo}/pulls/{number}/reviews -f event=COMMENT -f body="..."` (first line `## SDD Review Verdict: REQUEST_CHANGES`)
+      - **Gitea**: `tea pulls reject --login {login} --repo {owner}/{repo} {number} "..."` (or `POST .../pulls/{number}/reviews` with `event:"REQUEST_CHANGES"`)
+      - **GitLab**: `glab mr note create {number} -R {owner}/{repo} -m "..."`, plus `glab mr revoke {number}` if approved earlier (see `tracker-gitlab.md`).
+      - Body: `## Conflict Markers Detected`, table `| File | Line(s) |` listing `{file-path}` and `{line-numbers}`, and `"Please resolve all conflicts and push again."`
+      - Skip Stage 1, Stage 2, and Responder; record `review_outcome: "changes-requested"` (`ritual_rounds: 0`, `bug_catcher_rounds: 0`, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`) and report `"Rejected: conflict markers"`.
 
-        This PR contains unresolved merge conflict markers and cannot be reviewed.
+   4. **Exit `2` (empty/malformed diff stream):** Report a diff-fetch/input error — **never** treat exit `2` as clean. Under `--dry-run`, note `"Error (diff)"` for Step 6. Otherwise apply `chain-failed-pre-autofix` (when reachable; try-then-create per `shared-patterns.md` § "Try-Then-Create Label Pattern"), skip Stage 1/2/Responder, and halt with `review_outcome: "errored"` (zeroed counters, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`).
 
-        | File | Line(s) |
-        |------|---------|
-        | {file-path} | {line-numbers} |
+   5. **Post-Responder-push rescan:** Re-run `sdd-check-conflicts.py --diff -` after **every Responder push** before the next Stage 1/2/ripple round or merge (within the 2-attempt post-push fix cap; markers block approval/merge).
 
-        Please resolve all conflicts and push again.
-        ```
-      - **Skip this PR entirely** — do not proceed to architecture context loading or review for this PR. Report it as "Rejected: conflict markers" in the final summary.
+   6. **Exit `0` (clean):** Proceed to step 3b.
 
-   4. **If no conflict markers are found**, proceed to step 3c for this PR.
+3b. **Entry CI gate** (lead-owned; Governing: ADR-0039, SPEC-0009): Runs before Step 6a and Stage 1, using `Review > CI Wait Minutes` (Step 5; default `10`, `--ci-wait-minutes N`).
+
+   - **Check**: GitHub `gh pr checks {number}` / `statusCheckRollup`; Gitea `repos/{owner}/{repo}/commits/{sha}/status` (`.state`); GitLab `glab mr view {number} -R {owner}/{repo} --output json` (`.head_pipeline.status`).
+   - **Under `--dry-run`**: Read current CI status non-blockingly for Step 6 without polling, waiting, or halting early.
+   - **Empty checks list**: Check for CI workflows (`.github/workflows/*.{yml,yaml}`, `.gitlab-ci.yml`, `.gitea/workflows/*.{yml,yaml}`) or required branch-protection checks. If **none** exist, treat as passing immediately. If they **do** exist, poll ~every `5s` up to a **30-second check-registration grace window** (within `CI Wait Minutes`); zero registered checks after 30s counts as non-triggered/passing.
+   - **Pending/queued/in-progress**: Wait up to `CI Wait Minutes` (no unbounded sleep).
+   - **Failing on entry OR still pending after `CI Wait Minutes`**: Stop without spawning Stage 1, Stage 2, or internal Responder; record `review_outcome: "blocked-ci"` (`ritual_rounds: 0`, `bug_catcher_rounds: 0`, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`).
+   - **Passing** (or non-triggered after grace window): Proceed to step 3c.
 
 3c. **Tier 4 issues sync** (v5.0.0+):
 
@@ -124,9 +129,26 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
    4. On qmd unreachable / timeout per `qmd-helpers.md` § "Error Handling", surface the error and stop. Per ADR-0024, no fallback in v5.
 
-5. **Read review config from project memory file**: Follow the "Config Resolution" pattern in `{plugin-root}/references/shared-patterns.md` § "Config Resolution". Resolve the active project memory file (`AGENTS.md`, `GEMINI.md`, then `CLAUDE.md`) per `{plugin-root}/references/antigravity-runtime.md` § "Project Memory File", and read the `#### Review` subsection from `### SDD Configuration`. Defaults: `Max Pairs`=2, `Merge Strategy`="squash", `Auto Cleanup`=false. CLI flags override: `--pairs N` overrides `Max Pairs`, `--no-merge` prevents merging.
+5. **Read review config from project memory file** (consumer-only; Governing: SPEC-0009 REQ "Configuration Resolution"): Follow `{plugin-root}/references/shared-patterns.md` § "Config Resolution" against the active project memory file (`AGENTS.md`, then `GEMINI.md`, then `CLAUDE.md`) and read `### SDD Configuration` → `#### Review`. **Never** write to the project memory file and **never** read `.claude-plugin-design.json`.
 
-6. **Dry-run gate**: If `--dry-run` is set, output a preview table and stop:
+   | Key | Default | Values / CLI Override |
+   |-----|---------|-----------------------|
+   | `Max Pairs` | `2` | Max concurrent pairs (`--pairs N`) |
+   | `Merge Strategy` | `squash` | `squash`, `merge`, or `rebase` |
+   | `Auto Cleanup` | `false` | Auto-remove merged worktrees and branch refs when `true` |
+   | `Ritual Model` | `flash` | Antigravity subagent tier for Stage 1 SDD Ritual Reviewer |
+   | `Bug Catcher Backend` | `claude-code` | `claude-code`, `carbon`, or `inherit` (`--backend`) |
+   | `Bug Catcher Model` | `opus` | Model passed to `claude -p --model` |
+   | `Bug Catcher Effort` | `high` | Effort passed to `claude -p --effort` |
+   | `Bug Catcher Fallback` | `ask-on-error` | `ask-on-error`, `always`, or `never` (`errored`) |
+   | `Bug Catcher Timeout Minutes` | `15` | Per-invocation `claude -p` timeout (`--bug-catcher-timeout N`) |
+   | `CI Wait Minutes` | `10` | Pending CI wait ceiling (`--ci-wait-minutes N`) |
+   | `Passive Doc Globs` | `docs/**, README.md, CHANGELOG.md, LICENSE*` | Passive-doc allowlist exempt from Stage 2 re-run after ripple fix |
+   | `Max Rounds` | `10` | Per-stage round cap before prompting (`--max-rounds N`) |
+
+   `--no-merge` overrides merge behavior to approve without merging.
+
+6. **Dry-run gate**: If `--dry-run` is set, output a preview table (columns `#, PR, Title, Branch, CI, Pair`, assigned round-robin) and **exit before Step 6a worktree resolution** — creating no worktrees, spawning zero subagents and zero `claude -p` processes, submitting no reviews, and merging nothing:
 
    ```
    ## Dry Run: sdd-review SPEC-0003
@@ -141,6 +163,17 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
    No reviews submitted. No merges performed.
    ```
+
+6a. **Pre-Stage-1 worktree resolution (`{pr-worktree-path}`)** (after Step 6; Governing: ADR-0039, SPEC-0009):
+
+    Fetch (`+` handles force-pushes): `git fetch origin +refs/heads/{branch-name}:refs/remotes/origin/{branch-name}`, `remote_head_sha=$(git rev-parse refs/remotes/origin/{branch-name})`, and `git worktree list --porcelain`. Set `target_path = {lead-workspace}/.sdd/worktrees/{branch-name}`:
+
+    - **Case 1 (`{lead-workspace}` on `refs/heads/{branch-name}`, e.g. `sdd-work` `N == 1` in-place)**: Guard `git -C {lead-workspace} status --porcelain` empty AND `rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0`. Sync to `{remote_head_sha}` (`merge --ff-only` / `reset --hard`); never call `git worktree add`; `{pr-worktree-path} = {lead-workspace}`.
+    - **Case 2 (`target_path` exists in `git worktree list --porcelain`, attached or `detached`)**: Guard `git -C {target_path} status --porcelain` empty AND `rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0`. Attached: `git -C {target_path} reset --hard {remote_head_sha}`; detached: `git -C {target_path} checkout --detach {remote_head_sha}` (never re-run `git worktree add`). `{pr-worktree-path} = {target_path}`.
+    - **Case 3 (branch not checked out anywhere, `target_path` absent)**: If local `refs/heads/{branch-name}` exists (`git show-ref --verify --quiet refs/heads/{branch-name}`), guard `rev-list --count refs/remotes/origin/{branch-name}..refs/heads/{branch-name} == 0`. Run `git worktree add -B {branch-name} {target_path} {remote_head_sha}`.
+    - **Case 4 (branch checked out in external worktree outside `{lead-workspace}`, `target_path` absent)**: Guard `rev-list --count refs/remotes/origin/{branch-name}..refs/heads/{branch-name} == 0`. Run `git worktree add --detach {target_path} {remote_head_sha}` (Responder pushes `HEAD:refs/heads/{branch-name}`).
+
+    **Guard failure (all 4 cases):** If dirty or `rev-list --count != 0`, **never** run `merge --ff-only`, `reset --hard`, `checkout --detach`, `git worktree add -B`, or `clean`. Preserve untouched, report path and dirty files or unpushed count/SHAs, apply `needs-human-follow-up` when reachable, and halt with `review_outcome: "needs-human"` (`ritual_rounds: 0`, `bug_catcher_rounds: 0`, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`).
 
 7. **Spawn reviewer-responder pairs** (Governing: SPEC-0009 REQ "Team Formation"):
 

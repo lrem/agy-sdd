@@ -34,13 +34,13 @@ Paths are relative to the module root (or project root for single-module project
 
 ### Step 3: Apply Defaults
 
-If the project memory file does not declare a path for ADRs, specs, or PRDs, fall back to these defaults:
+Missing keys default to:
 
 - **ADR directory**: `docs/adrs/`
 - **Spec directory**: `docs/openspec/specs/`
 - **PRD directory**: `docs/prds/`
 
-**PRDs are optional** (ADR-0036). Resolving `{prd-dir}` never implies the directory exists: most repositories have no PRDs at all, and a skill MUST treat an absent `{prd-dir}` as the normal case — skip PRD work silently rather than reporting a missing directory, and never flag an ADR or spec for having no upstream PRD.
+**PRDs are optional** (ADR-0036). Most repositories have no PRDs; treat an absent `{prd-dir}` as normal — skip silently, never report it missing, and never flag an ADR or spec for having no upstream PRD.
 
 ### Step 4: Resolve Absolute Paths
 
@@ -68,8 +68,8 @@ Each module MAY have its own project memory file (`AGENTS.md`, `GEMINI.md`, or `
 ### Examples
 
 - **Single-module**: `docs/adrs/`, `docs/openspec/specs/` (or memory-file override).
-- **Workspace `--module api`**: resolve module root `services/api/` from `### Workspace Modules`, read `services/api/AGENTS.md` (→ `GEMINI.md` → `CLAUDE.md`), use module-declared paths.
-- **Workspace aggregate (no `--module`)**: iterate all modules, resolve per module, prefix output with module name.
+- **`--module api`**: read `services/api/AGENTS.md` (→ `GEMINI.md` → `CLAUDE.md`) from `### Workspace Modules`.
+- **Aggregate (no `--module`)**: resolve per module, prefix output with module name.
 
 ## Workspace Detection
 
@@ -160,7 +160,7 @@ For any keys not found in either project memory file, apply these defaults:
 - **Tracker**: (none — fall through to auto-detection)
 - **Branch Conventions**: `prefix`=`feature`, `epic_prefix`=`epic`, `slug_max_length`=50, `enabled`=true
 - **PR Conventions**: `close_keyword`=(tracker-specific default), `ref_keyword`="Part of", `include_spec_reference`=true, `enabled`=true
-- **Review**: `max_pairs`=2, `merge_strategy`="squash", `auto_cleanup`=false
+- **Review**: `max_pairs`=2, `merge_strategy`="squash", `auto_cleanup`=false, `ritual_model`="flash", `bug_catcher_backend`="claude-code", `bug_catcher_model`="opus", `bug_catcher_effort`="high", `bug_catcher_fallback`="ask-on-error", `bug_catcher_timeout_minutes`=15, `ci_wait_minutes`=10, `passive_doc_globs`=`docs/**, README.md, CHANGELOG.md, LICENSE*`, `max_rounds`=10
 - **Worktrees**: `base_dir`=`.sdd/worktrees/`, `max_agents`=3, `auto_cleanup`=false, `pr_mode`="ready", `assign_issues`=true
 - **Projects**: `default_mode`="per-epic", `views`=["All Work", "Board", "Roadmap"], `columns`=["Todo", "In Progress", "In Review", "Done"], `iteration_weeks`=2
 - **Sizing**: `enabled`=true, anchors per `skills/sdd-triage/SKILL.md` § "The size ladder"
@@ -198,6 +198,15 @@ The `### SDD Configuration` section in the active project memory file (`AGENTS.m
 - **Max Pairs**: 2
 - **Merge Strategy**: squash
 - **Auto Cleanup**: false
+- **Ritual Model**: flash
+- **Bug Catcher Backend**: claude-code
+- **Bug Catcher Model**: opus
+- **Bug Catcher Effort**: high
+- **Bug Catcher Fallback**: ask-on-error
+- **Bug Catcher Timeout Minutes**: 15
+- **CI Wait Minutes**: 10
+- **Passive Doc Globs**: docs/**, README.md, CHANGELOG.md, LICENSE*
+- **Max Rounds**: 10
 
 #### Worktrees
 - **Base Dir**: .sdd/worktrees/
@@ -389,20 +398,17 @@ When multiple worker agents operate in parallel (e.g., `sdd-work`, `sdd-review`)
 
 Skills use different team structures depending on the task:
 
-### Parent-Drafter + Architect Reviewer (used by: adr, spec)
-- Parent drafts directly from Step 0 grill + confirmed `qmd` edges (no separate drafter dropping Q&A)
-- Spawns 1 lean `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`; reuse if already defined) architect reviewer (`Workspace: "inherit"`, `Model: "inherit"`); max 2 revision rounds via `send_message`
+### Parent-Drafter + Architect Reviewer (adr, spec)
+- Parent drafts from Step 0 grill + confirmed `qmd` edges; spawns 1 lean architect reviewer (`EnableWriteTools`/`EnableMCPTools`/`EnableSubagentTools: false`, reuse if defined, `Workspace: "inherit"`, `Model: "inherit"`); max 2 rounds via `send_message`.
 
-### Grooming Ceremony (used by: plan --scrum)
-- 5 personas: Product Owner, Scrum Master, Engineer A, Engineer B ("Grumpy"), Architect
-- Register lean persona type (`sdd-scrum-persona`, reuse if defined) and run via `run_workflow` `parallel(personas, lambda p: agent(..., schema={"type": "string"}, type_name="sdd-scrum-persona", model="flash"))` or `invoke_subagent`; inline `design.md` + size ladder in payload; Engineer B challenges vague requirements
+### Grooming Ceremony (plan --scrum)
+- 5 personas (Product Owner, Scrum Master, Engineer A, Engineer B "Grumpy", Architect) via `sdd-scrum-persona` (`run_workflow` `parallel(...)` or `invoke_subagent`, `Model: "flash"`); inline `design.md` + size ladder; Engineer B challenges vague requirements.
 
-### Triage Ceremony (used by: audit --scrum)
-- 5 personas (same roles, triage responsibilities) via the same lean `run_workflow` `parallel(items, fn)` or `invoke_subagent` pattern
-- Engineer B challenges drift vs intentional evolution; Architect decides source-of-truth disputes
+### Triage Ceremony (audit --scrum)
+- Same 5 personas and dispatch pattern; Engineer B challenges drift vs intentional evolution; Architect decides source-of-truth disputes.
 
-### Worker Coordination (used by: work, review)
-- 1 lead + N workers via Worker Communication Protocol (above); lead manages queue, bundles, and labels
+### Worker Coordination (work, review)
+- 1 lead + N workers via Worker Communication Protocol above; lead manages queue, bundles, and labels.
 
 ### Subagent Coordination (`TypeName`, `define_subagent`, `run_workflow`)
 
@@ -413,7 +419,7 @@ Always pass a valid `TypeName` to `invoke_subagent` (`"self"`, `"research"`, or 
 - **Read-only CLI verification** (`sdd-triage`, `sdd-audit --review` auditor): `TypeName: "self"` with explicit read-only instructions when `run_command` (`gh`/`glab`/`tea`/`qmd` CLI) is needed; use `define_subagent(EnableWriteTools: false, EnableMCPTools: true, EnableSubagentTools: false)` only when connected MCP tools cover all queries (never `"research"`).
 - **Single-reviewer review** (`sdd-adr --review`, `sdd-spec --review`): parent drafts + 1 lean `define_subagent` (`EnableWriteTools: false`, `EnableMCPTools: false`, `EnableSubagentTools: false`; reuse if defined), `Workspace: "inherit"`, `Model: "inherit"`.
 - **Editing workers** (`sdd-work`, `sdd-review` responder): `TypeName: "self"` with `Workspace: "share"` / `"branch"` (or `.sdd/worktrees/`), managed via `manage_subagents`.
-- **Model routing** (`antigravity-runtime.md` § "Subagent Model Selection"): `"flash"` for mechanical/read-only/scoring/`size/S`; `"inherit"` for `size/M`–`size/L` and contested architectural reviews; optional `"pro"` escalation.
+- **Model routing** (`antigravity-runtime.md` § "Subagent Model Selection"): `"flash"` for mechanical/read-only/scoring/`size/S` and `sdd-review` Stage 1; `claude -p` (or `Gemini Carbon (High)` fallback) for `sdd-review` Stage 2; `"inherit"` for `size/M`–`size/L` and contested architectural reviews; optional `"pro"` escalation.
 - Relay file claims, created types, and conflicts via `send_message` (`conversationId`). Do **not** invoke `swarm` unless the user explicitly invoked `/swarm`.
 - In sequential fallback mode, follow `references/antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene".
 
@@ -444,9 +450,7 @@ Every issue a skill creates or touches gets **exactly one** `size/S`, `size/M`, 
 
 Used by: `sdd-work` step 12.2, `sdd-review` step 12.2.
 
-`git worktree remove {worktree-path}` alone is not full cleanup — it only detaches the working directory. The branch ref itself (created via `git worktree add -b {branch-name}`) is untouched and, if not also deleted, accumulates as permanent local-repo clutter: every finished issue or PR leaves one behind, forever, with nothing to prune it later.
-
-`git branch -d` checks whether the branch is merged into its upstream (or HEAD if unset), **not** into `main`: pushed branches delete even when unmerged (safe — commits are on remote), while squash/rebase-merged branches are refused by `-d`. Always confirm merge state via the tracker before running `-D`.
+`git worktree remove` alone leaves the local branch ref behind forever. `git branch -d` checks upstream (or `HEAD`), **not** `main` — pushed branches delete even if unmerged, while squash/rebase-merged branches are refused by `-d`. Always confirm merge state via the tracker before `-D`.
 
 **Procedure**, per finished worktree/branch:
 1. `git worktree remove {worktree-path}` (`Worktrees > Base Dir`, default `.sdd/worktrees/` + branch name). On dirty-tree failure, keep **both** worktree and branch, log a one-line note, and skip steps 2–3. Never pass `--force`.
