@@ -1,4 +1,4 @@
-<!-- Governing: ADR-0028 (/loop Autonomous Mode), SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Resume Contract", SPEC-0020 REQ "Resume Contract Reconciliation", SPEC-0020 REQ "Chain Outcome Telemetry" -->
+<!-- Governing: ADR-0028 (/loop Autonomous Mode), ADR-0030 (Post-PR Chain Pattern), ADR-0039 (Two-Stage PR Review Ritual and Bug Catcher), SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Resume Contract", SPEC-0020 REQ "Resume Contract Reconciliation", SPEC-0020 REQ "Chain Outcome Telemetry" -->
 
 # Loop Telemetry and Resume Contract
 
@@ -74,11 +74,11 @@ These are emitted by `sdd-work --loop` per ADR-0030. They are part of the `histo
 | Field | Type | Presence rule |
 |-------|------|---------------|
 | `chain_invoked` | bool | Always present in `sdd-work` lines (`true` unless `--no-chain` or `--dry-run` skipped the chain) |
-| `review_outcome` | string | Present only when `chain_invoked == true`. One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"errored"` |
-| `respond_invoked` | bool | Present only when `chain_invoked == true` |
-| `respond_invocation_status` | string | Present only when `chain_invoked == true` and `review_outcome != "errored"`. One of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"`. Omitted when `sdd-review` errored (`respond_invoked: false` per SPEC-0020 REQ "Post-PR Chain Invocation") |
+| `review_outcome` | string | Present only when `chain_invoked == true`. One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"` |
+| `respond_invoked` | bool | Present only when `chain_invoked == true`. MUST be `false` when `review_outcome` is `"errored"`, `"needs-human"`, or `"interrupted"` |
+| `respond_invocation_status` | string | Present only when `chain_invoked == true` and `review_outcome != "errored"`. One of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"`. MUST be `"skipped"` (when present) when `review_outcome` is `"needs-human"` or `"interrupted"`. Omitted when `sdd-review` errored (`respond_invoked: false` per SPEC-0020 REQ "Post-PR Chain Invocation") |
 
-When `--no-chain` is set, the line MUST record `chain_invoked: false` and MUST OMIT `review_outcome`, `respond_invoked`, and `respond_invocation_status` (per SPEC-0020 REQ "Chain Outcome Telemetry"). Deprecated `autofix_*` aliases are rejected by `scripts/sdd-telemetry.py`.
+When `--no-chain` is set, the line MUST record `chain_invoked: false` and MUST OMIT `review_outcome`, `respond_invoked`, `respond_invocation_status`, and the six ADR-0039 per-PR fields inside `tracked_prs[]` (per SPEC-0020 REQ "Chain Outcome Telemetry"). Deprecated `autofix_*` aliases are rejected by `scripts/sdd-telemetry.py`.
 
 ### `gates[]` schema
 
@@ -95,12 +95,12 @@ Every `ask_question` invocation in the iteration MUST be captured **verbatim**:
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `name` | string | One of: `backlog-drift`, `ambiguous-criteria`, `budget-escalation`, `post-feedback-merge`, `force-unlock`, `repeated-failure`, `resume-divergence`. Stable identifier across iterations. |
+| `name` | string | One of: `backlog-drift`, `ambiguous-criteria`, `budget-escalation`, `post-feedback-merge`, `force-unlock`, `repeated-failure`, `resume-divergence`, `max-rounds-reached`, `bug-catcher-runtime-error`. Stable identifier across iterations. |
 | `question` | string | The exact prompt text shown to the user, with all interpolations resolved |
-| `answer` | string | The user's option choice or free-text response (e.g., `"continue"`, `"raise"`, `"stop"`, `"42"`) |
+| `answer` | string | The user's option choice or free-text response (e.g., `"continue"`, `"raise"`, `"hold"`, `"stop"`, `"42"`). Per-PR hold-only gates (`max-rounds-reached`, `bug-catcher-runtime-error`) MUST use `"hold"` — never `"stop"` (`scripts/sdd-telemetry.py` rejects `"stop"` on those two gates). |
 | `at` | string (ISO 8601 UTC) | When the gate was answered |
 
-The `gates[]` array is the **most important debug surface** for "why did the loop stop?". A post-mortem can reconstruct exactly which gates fired and what the user answered.
+The `gates[]` array is the **most important debug surface** for "why did the loop stop?". A post-mortem can reconstruct exactly which gates fired and what the user answered. `answer: "hold"` holds **only that PR** without triggering Condition #10 or halting subsequent loop ticks; only `answer: "stop"` halts the loop.
 
 ### `tracked_prs[]` schema
 
@@ -112,19 +112,36 @@ One entry per PR the iteration interacted with. These are the **typed inputs for
   "branch": "feature/123-foo",
   "head_sha_at_iteration_start": "abc1234",
   "head_sha_at_iteration_end": "def5678",
-  "state_at_end": "open"
+  "state_at_end": "open",
+  "review_outcome": "approve",
+  "ritual_rounds": 1,
+  "bug_catcher_rounds": 1,
+  "bug_catcher_backend": "claude-code-opus-high",
+  "fallback_reason": null,
+  "post_stage2_ripple_checked": false
 }
 ```
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `number` | int | PR number |
+| `number` | int | PR number (`>= 1`) |
 | `branch` | string | Head branch name (used for `git ls-remote` on resume) |
 | `head_sha_at_iteration_start` | string | Full or short SHA observed at iteration entry |
 | `head_sha_at_iteration_end` | string | Full or short SHA observed at iteration exit (after any pushes by the loop) |
 | `state_at_end` | string | One of `"open"`, `"merged"`, `"closed"` |
 
-The `head_sha_at_iteration_end` field is also the input for `sdd-review --loop`'s "no new commits since prior iteration" check (per SPEC-0020 REQ "Concurrency Invariants for sdd-review"): SHA equality with the live remote HEAD means no new commits, defer review.
+For every PR reviewed by `sdd-review` (required during `sdd-review --loop`, whenever `chain_invoked == true`, or if any of these fields is present on an entry; **MUST be omitted** when `chain_invoked == false`, e.g. `--no-chain`), the `tracked_prs[]` entry MUST additionally include the six ADR-0039 review telemetry fields:
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `review_outcome` | string | One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"` |
+| `ritual_rounds` | int | Stage 1 SDD Ritual Reviewer rounds executed (`>= 0`) |
+| `bug_catcher_rounds` | int | Stage 2 Adversarial Bug Catcher rounds executed (`>= 0`) |
+| `bug_catcher_backend` | string | One of `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` |
+| `fallback_reason` | string \| null | Non-empty reason when Stage 2 fell back (e.g., `"claude-cli-absent"`), else `null` |
+| `post_stage2_ripple_checked` | bool | `true` if a final cold Stage 1 ripple check ran after Stage 2 pushed commits, else `false` |
+
+The `head_sha_at_iteration_end` field is also the input for `sdd-review --loop`'s "no new commits since prior iteration" check (per SPEC-0020 REQ "Concurrency Invariants for sdd-review"): SHA equality with the live remote HEAD means no new commits, defer review (unless prior `review_outcome` is `"blocked-ci"` / `"interrupted"`, or a hold label was removed on `"needs-human"` / `"errored"`).
 
 ### `active_worktrees[]` schema
 
@@ -132,7 +149,7 @@ One entry per worktree the iteration left on disk (whether successful or **faile
 
 ```json
 {
-  "path": ".sdd/worktrees/feature-123-foo",
+  "path": ".sdd/worktrees/feature/123-foo",
   "branch": "feature/123-foo",
   "head_sha": "def5678"
 }
@@ -174,15 +191,15 @@ A complete `history.jsonl` line from a successful `sdd-work --loop` iteration th
     "rate_table_source": "AGENTS.md SDD config"
   },
   "tracked_prs": [
-    {"number": 142, "branch": "feature/123-foo", "head_sha_at_iteration_start": "abc1234", "head_sha_at_iteration_end": "def5678", "state_at_end": "open"}
+    {"number": 142, "branch": "feature/123-foo", "head_sha_at_iteration_start": "abc1234", "head_sha_at_iteration_end": "def5678", "state_at_end": "open", "review_outcome": "approve", "ritual_rounds": 1, "bug_catcher_rounds": 1, "bug_catcher_backend": "claude-code-opus-high", "fallback_reason": null, "post_stage2_ripple_checked": false}
   ],
   "active_worktrees": [
-    {"path": ".sdd/worktrees/feature-123-foo", "branch": "feature/123-foo", "head_sha": "def5678"}
+    {"path": ".sdd/worktrees/feature/123-foo", "branch": "feature/123-foo", "head_sha": "def5678"}
   ],
   "chain_invoked": true,
   "review_outcome": "approve",
-  "respond_invoked": true,
-  "respond_invocation_status": "accepted",
+  "respond_invoked": false,
+  "respond_invocation_status": "skipped",
   "gates": [],
   "stop_conditions_fired": []
 }

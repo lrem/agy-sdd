@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Governing: ADR-0017, ADR-0025, ADR-0026, ADR-0028, ADR-0030, ADR-0038, SPEC-0015, SPEC-0019, SPEC-0020
+# Governing: ADR-0017, ADR-0025, ADR-0026, ADR-0028, ADR-0030, ADR-0038, ADR-0039, SPEC-0015, SPEC-0019, SPEC-0020
 """Unit tests for bundled stdlib helper scripts under scripts/."""
 
 from __future__ import annotations
@@ -459,6 +459,434 @@ class TestTelemetry(unittest.TestCase):
             )
             self.assertEqual(res3.returncode, 1)
             self.assertIn("review_outcome", res3.stderr)
+
+    def _valid_adr0039_pr(self, **overrides: object) -> dict[str, object]:
+        entry: dict[str, object] = {
+            "number": 142,
+            "branch": "feature/123-foo",
+            "head_sha_at_iteration_start": "abc1234",
+            "head_sha_at_iteration_end": "def5678",
+            "state_at_end": "open",
+            "review_outcome": "approve",
+            "ritual_rounds": 1,
+            "bug_catcher_rounds": 1,
+            "bug_catcher_backend": "claude-code-opus-high",
+            "fallback_reason": None,
+            "post_stage2_ripple_checked": False,
+        }
+        entry.update(overrides)
+        return entry
+
+    def _valid_loop_record(self, **overrides: object) -> dict[str, object]:
+        rec: dict[str, object] = {
+            "started_at": "2026-12-28T20:00:00Z",
+            "ended_at": "2026-12-28T20:05:00Z",
+            "skill": "work",
+            "mode": "loop",
+            "iteration": 1,
+            "outcome": "ok",
+            "gates": [],
+            "stop_conditions_fired": [],
+            "tracked_prs": [self._valid_adr0039_pr()],
+            "active_worktrees": [
+                {
+                    "path": ".sdd/worktrees/feature/123-foo",
+                    "branch": "feature/123-foo",
+                    "head_sha": "def5678",
+                }
+            ],
+            "chain_invoked": True,
+            "review_outcome": "approve",
+            "respond_invoked": False,
+            "respond_invocation_status": "skipped",
+        }
+        rec.update(overrides)
+        return rec
+
+    def test_valid_adr0039_tracked_prs_primary_and_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            primary = self._valid_loop_record()
+            res_primary = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(primary),
+            )
+            self.assertEqual(res_primary.returncode, 0, res_primary.stderr)
+
+            fallback = self._valid_loop_record(
+                iteration=2,
+                tracked_prs=[
+                    self._valid_adr0039_pr(
+                        bug_catcher_backend="gemini-carbon-high",
+                        fallback_reason="claude-cli-absent",
+                        post_stage2_ripple_checked=True,
+                        ritual_rounds=2,
+                        bug_catcher_rounds=3,
+                    )
+                ],
+            )
+            res_fallback = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(fallback),
+            )
+            self.assertEqual(res_fallback.returncode, 0, res_fallback.stderr)
+
+            review_loop = {
+                "started_at": "2026-12-28T20:10:00Z",
+                "ended_at": "2026-12-28T20:15:00Z",
+                "skill": "review",
+                "mode": "loop",
+                "iteration": 1,
+                "outcome": "ok",
+                "gates": [],
+                "stop_conditions_fired": [],
+                "tracked_prs": [self._valid_adr0039_pr()],
+                "active_worktrees": [],
+            }
+            res_review = run_script(
+                TELEMETRY, "append", "--skill", "review", "--root", tmp,
+                "--record-json", json.dumps(review_loop),
+            )
+            self.assertEqual(res_review.returncode, 0, res_review.stderr)
+
+    def test_rejects_invalid_adr0039_tracked_prs_entries(self) -> None:
+        cases: list[tuple[str, dict[str, object], str]] = [
+            (
+                "missing_field",
+                {
+                    k: v
+                    for k, v in self._valid_adr0039_pr().items()
+                    if k != "post_stage2_ripple_checked"
+                },
+                "post_stage2_ripple_checked",
+            ),
+            ("negative_ritual_rounds", self._valid_adr0039_pr(ritual_rounds=-1), "ritual_rounds"),
+            ("bool_ritual_rounds", self._valid_adr0039_pr(ritual_rounds=True), "ritual_rounds"),
+            (
+                "negative_bug_catcher_rounds",
+                self._valid_adr0039_pr(bug_catcher_rounds=-2),
+                "bug_catcher_rounds",
+            ),
+            (
+                "bool_bug_catcher_rounds",
+                self._valid_adr0039_pr(bug_catcher_rounds=False),
+                "bug_catcher_rounds",
+            ),
+            (
+                "invalid_backend",
+                self._valid_adr0039_pr(bug_catcher_backend="gpt-unknown"),
+                "bug_catcher_backend",
+            ),
+            ("invalid_state_at_end", self._valid_adr0039_pr(state_at_end="draft"), "state_at_end"),
+            ("empty_branch", self._valid_adr0039_pr(branch="  "), "branch"),
+            (
+                "empty_head_sha_start",
+                self._valid_adr0039_pr(head_sha_at_iteration_start=""),
+                "head_sha_at_iteration_start",
+            ),
+            (
+                "empty_head_sha_end",
+                self._valid_adr0039_pr(head_sha_at_iteration_end=""),
+                "head_sha_at_iteration_end",
+            ),
+            ("bool_number", self._valid_adr0039_pr(number=True), "number"),
+            ("zero_number", self._valid_adr0039_pr(number=0), "number"),
+            (
+                "empty_fallback_reason",
+                self._valid_adr0039_pr(fallback_reason="   "),
+                "fallback_reason",
+            ),
+            (
+                "non_bool_ripple",
+                self._valid_adr0039_pr(post_stage2_ripple_checked="false"),
+                "post_stage2_ripple_checked",
+            ),
+            (
+                "invalid_pr_review_outcome",
+                self._valid_adr0039_pr(review_outcome="merged"),
+                "review_outcome",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, bad_pr, expected in cases:
+                with self.subTest(label=label):
+                    rec = self._valid_loop_record(tracked_prs=[bad_pr])
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(rec),
+                    )
+                    self.assertEqual(res.returncode, 1, f"{label}: {res.stdout} {res.stderr}")
+                    self.assertIn(expected, res.stderr)
+
+            # review loop without chain_invoked must still include all 6 ADR-0039 fields
+            bare_pr = {
+                "number": 142,
+                "branch": "feature/123-foo",
+                "head_sha_at_iteration_start": "abc1234",
+                "head_sha_at_iteration_end": "def5678",
+                "state_at_end": "open",
+            }
+            review_missing = {
+                "started_at": "2026-12-28T20:10:00Z",
+                "ended_at": "2026-12-28T20:15:00Z",
+                "skill": "review",
+                "mode": "loop",
+                "iteration": 1,
+                "outcome": "ok",
+                "gates": [],
+                "stop_conditions_fired": [],
+                "tracked_prs": [bare_pr],
+                "active_worktrees": [],
+            }
+            res_missing = run_script(
+                TELEMETRY, "append", "--skill", "review", "--root", tmp,
+                "--record-json", json.dumps(review_missing),
+            )
+            self.assertEqual(res_missing.returncode, 1)
+            self.assertIn("missing required ADR-0039 review field", res_missing.stderr)
+
+            # Non-dict tracked_prs entry
+            res_non_dict = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(self._valid_loop_record(tracked_prs=["#142"])),
+            )
+            self.assertEqual(res_non_dict.returncode, 1)
+            self.assertIn("tracked_prs[0] must be an object", res_non_dict.stderr)
+
+    def test_blocked_ci_interrupted_and_needs_human_outcomes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # blocked-ci allowed top-level and per-PR
+            blocked = self._valid_loop_record(
+                review_outcome="blocked-ci",
+                respond_invoked=True,
+                respond_invocation_status="completed",
+                tracked_prs=[self._valid_adr0039_pr(review_outcome="blocked-ci")],
+            )
+            res_blocked = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(blocked),
+            )
+            self.assertEqual(res_blocked.returncode, 0, res_blocked.stderr)
+
+            # CLI defaults for needs-human and interrupted set respond_invoked=false, status=skipped
+            for ro in ("needs-human", "interrupted"):
+                with self.subTest(cli_outcome=ro):
+                    res_cli = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--chain-invoked", "true",
+                        "--review-outcome", ro,
+                    )
+                    self.assertEqual(res_cli.returncode, 0, res_cli.stderr)
+                    rec = json.loads(res_cli.stdout)
+                    self.assertIs(rec["respond_invoked"], False)
+                    self.assertEqual(rec["respond_invocation_status"], "skipped")
+
+                    # Explicit override to true must be rejected
+                    res_bad_inv = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--chain-invoked", "true",
+                        "--review-outcome", ro,
+                        "--respond-invoked", "true",
+                    )
+                    self.assertEqual(res_bad_inv.returncode, 1)
+                    self.assertIn("respond_invoked MUST be false", res_bad_inv.stderr)
+
+                    # Explicit override status != skipped must be rejected
+                    res_bad_status = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--chain-invoked", "true",
+                        "--review-outcome", ro,
+                        "--respond-invoked", "false",
+                        "--respond-invocation-status", "accepted",
+                    )
+                    self.assertEqual(res_bad_status.returncode, 1)
+                    self.assertIn("respond_invocation_status MUST be 'skipped'", res_bad_status.stderr)
+
+            # Per-PR interrupted without respond_invocation_status also valid
+            interrupted = self._valid_loop_record(
+                review_outcome="interrupted",
+                respond_invoked=False,
+                tracked_prs=[self._valid_adr0039_pr(review_outcome="interrupted")],
+            )
+            del interrupted["respond_invocation_status"]
+            res_int = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(interrupted),
+            )
+            self.assertEqual(res_int.returncode, 0, res_int.stderr)
+
+    def test_gates_hold_vs_stop_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for gate_name in ("max-rounds-reached", "bug-catcher-runtime-error"):
+                with self.subTest(gate_name=gate_name):
+                    ok_rec = self._valid_loop_record(
+                        gates=[
+                            {
+                                "name": gate_name,
+                                "question": f"PR #142 hit {gate_name}.",
+                                "answer": "hold",
+                                "at": "2026-12-28T20:04:00Z",
+                            }
+                        ]
+                    )
+                    res_ok = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(ok_rec),
+                    )
+                    self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+                    bad_rec = self._valid_loop_record(
+                        gates=[
+                            {
+                                "name": gate_name,
+                                "question": f"PR #142 hit {gate_name}.",
+                                "answer": "stop",
+                                "at": "2026-12-28T20:04:00Z",
+                            }
+                        ]
+                    )
+                    res_bad = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(bad_rec),
+                    )
+                    self.assertEqual(res_bad.returncode, 1)
+                    self.assertIn("MUST NOT be 'stop'", res_bad.stderr)
+
+            # Non-hold-only gate may still use 'stop'
+            stop_ok = self._valid_loop_record(
+                gates=[
+                    {
+                        "name": "budget-escalation",
+                        "question": "Approaching iterations (4/5). Continue, raise, or stop?",
+                        "answer": "stop",
+                        "at": "2026-12-28T20:04:00Z",
+                    }
+                ]
+            )
+            res_stop_ok = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(stop_ok),
+            )
+            self.assertEqual(res_stop_ok.returncode, 0, res_stop_ok.stderr)
+
+            # Invalid gate name and timestamp rejected
+            bad_gate = self._valid_loop_record(
+                gates=[
+                    {
+                        "name": "made-up-gate",
+                        "question": "?",
+                        "answer": "hold",
+                        "at": "not-a-timestamp",
+                    }
+                ]
+            )
+            res_bad_gate = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(bad_gate),
+            )
+            self.assertEqual(res_bad_gate.returncode, 1)
+            self.assertIn("gates[0].name", res_bad_gate.stderr)
+            self.assertIn("gates[0].at", res_bad_gate.stderr)
+
+    def test_budget_snapshot_rate_table_source_validation(self) -> None:
+        valid_sources = [
+            "none",
+            "claude-cli-json",
+            "AGENTS.md SDD config",
+            "AGENTS.md SDD config + claude-cli-json",
+            "GEMINI.md SDD config",
+        ]
+        invalid_sources = [
+            "",
+            "unknown",
+            " SDD config",
+            " SDD config + claude-cli-json",
+            "hardcoded-vendor-table",
+            123,
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for src in valid_sources:
+                with self.subTest(valid_source=src):
+                    rec = self._valid_loop_record(budget_snapshot={"rate_table_source": src})
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(rec),
+                    )
+                    self.assertEqual(res.returncode, 0, res.stderr)
+
+            for src in invalid_sources:
+                with self.subTest(invalid_source=src):
+                    rec = self._valid_loop_record(budget_snapshot={"rate_table_source": src})
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(rec),
+                    )
+                    self.assertEqual(res.returncode, 1)
+                    self.assertIn("rate_table_source", res.stderr)
+
+            res_non_dict = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(self._valid_loop_record(budget_snapshot="bad")),
+            )
+            self.assertEqual(res_non_dict.returncode, 1)
+            self.assertIn("budget_snapshot must be an object", res_non_dict.stderr)
+
+    def test_no_chain_forbids_adr0039_per_pr_fields(self) -> None:
+        bare_pr = {
+            "number": 142,
+            "branch": "feature/123-foo",
+            "head_sha_at_iteration_start": "abc1234",
+            "head_sha_at_iteration_end": "def5678",
+            "state_at_end": "open",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            ok_no_chain = self._valid_loop_record(chain_invoked=False, tracked_prs=[bare_pr])
+            for key in ("review_outcome", "respond_invoked", "respond_invocation_status"):
+                ok_no_chain.pop(key, None)
+            res_ok = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(ok_no_chain),
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+            bad_no_chain = dict(ok_no_chain, tracked_prs=[self._valid_adr0039_pr()])
+            res_bad = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(bad_no_chain),
+            )
+            self.assertEqual(res_bad.returncode, 1)
+            self.assertIn("MUST be omitted when chain_invoked is false", res_bad.stderr)
+
+    def test_active_worktrees_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ok = self._valid_loop_record(
+                active_worktrees=[
+                    {
+                        "path": ".sdd/worktrees/feature/123-foo",
+                        "branch": "feature/123-foo",
+                        "head_sha": "def5678",
+                    }
+                ]
+            )
+            res_ok = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(ok),
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+            for field in ("path", "branch", "head_sha"):
+                with self.subTest(missing=field):
+                    wt = {
+                        "path": ".sdd/worktrees/feature/123-foo",
+                        "branch": "feature/123-foo",
+                        "head_sha": "def5678",
+                    }
+                    del wt[field]
+                    res_bad = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(self._valid_loop_record(active_worktrees=[wt])),
+                    )
+                    self.assertEqual(res_bad.returncode, 1)
+                    self.assertIn(f"active_worktrees[0].{field}", res_bad.stderr)
 
 
 class TestStashGuard(unittest.TestCase):

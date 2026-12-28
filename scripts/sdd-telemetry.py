@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Governing: ADR-0028 (/loop Autonomous Mode), ADR-0030 (Post-PR Chain Pattern), ADR-0038 (Antigravity-Native Port), SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Chain Outcome Telemetry"
+# Governing: ADR-0028 (/loop Autonomous Mode), ADR-0030 (Post-PR Chain Pattern), ADR-0038 (Antigravity-Native Port), ADR-0039 (Two-Stage PR Review Ritual and Bug Catcher), SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Chain Outcome Telemetry"
 """Validate and append canonical .sdd/loop/{skill}.history.jsonl records.
 
 Enforces:
@@ -15,9 +15,16 @@ Enforces:
 - Unavailable token/dollar metrics outside `run_workflow` are recorded as JSON
   `null`, never fake `0`.
 - When `chain_invoked == false`, omits `review_outcome`, `respond_invoked`,
-  and `respond_invocation_status`.
+  `respond_invocation_status`, and the six ADR-0039 per-PR fields inside
+  `tracked_prs[]`.
 - When `review_outcome == "errored"`, requires `respond_invoked == false` and
   omits `respond_invocation_status`.
+- When `review_outcome` is `"needs-human"` or `"interrupted"`, requires
+  `respond_invoked == false` and (if present) `respond_invocation_status ==
+  "skipped"`.
+- Validates `tracked_prs[]` (including the six ADR-0039 fields when required or
+  present), `active_worktrees[]`, `gates[]` (enforcing non-halting `answer` on
+  hold-only gates), and `budget_snapshot.rate_table_source`.
 """
 
 from __future__ import annotations
@@ -34,8 +41,43 @@ STALE_KEYS = {"autofix_pr_invoked", "autofix_pr_invocation_status"}
 VALID_SKILLS = {"work", "review"}
 VALID_OUTCOMES = {"ok", "halted", "skipped_lock", "errored"}
 VALID_MODES = {"loop", "single-shot"}
-VALID_REVIEW_OUTCOMES = {"approve", "changes-requested", "needs-human", "errored"}
+VALID_REVIEW_OUTCOMES = {
+    "approve",
+    "changes-requested",
+    "needs-human",
+    "blocked-ci",
+    "interrupted",
+    "errored",
+}
 VALID_RESPOND_STATUSES = {"accepted", "completed", "skipped", "unavailable", "errored"}
+VALID_BUG_CATCHER_BACKENDS = {
+    "claude-code-opus-high",
+    "claude-code",
+    "gemini-carbon-high",
+    "inherit",
+    "skipped",
+}
+VALID_PR_STATES = {"open", "merged", "closed"}
+VALID_GATE_NAMES = {
+    "backlog-drift",
+    "ambiguous-criteria",
+    "budget-escalation",
+    "post-feedback-merge",
+    "force-unlock",
+    "repeated-failure",
+    "resume-divergence",
+    "max-rounds-reached",
+    "bug-catcher-runtime-error",
+}
+HOLD_ONLY_GATE_NAMES = {"max-rounds-reached", "bug-catcher-runtime-error"}
+ADR0039_TRACKED_PR_KEYS = (
+    "review_outcome",
+    "ritual_rounds",
+    "bug_catcher_rounds",
+    "bug_catcher_backend",
+    "fallback_reason",
+    "post_stage2_ripple_checked",
+)
 
 
 def resolve_sdd_root(explicit_root: str | None = None) -> Path:
@@ -117,6 +159,29 @@ def _parse_opt_float(value: str | None) -> float | None:
     return float(value)
 
 
+def _is_non_empty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _is_non_negative_int(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value >= 0
+
+
+def _is_positive_int(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int) and value >= 1
+
+
+def _is_valid_rate_table_source(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    if value in {"none", "claude-cli-json"}:
+        return True
+    for suffix in (" SDD config + claude-cli-json", " SDD config"):
+        if value.endswith(suffix):
+            return bool(value[: -len(suffix)].strip())
+    return False
+
+
 def _infer_skill_from_path(path: Path) -> str | None:
     if path.name == "work.history.jsonl":
         return "work"
@@ -192,13 +257,138 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
                     errors.append(
                         "respond_invocation_status MUST be omitted when review_outcome is 'errored'"
                     )
-            elif "respond_invocation_status" in record:
-                rs = record["respond_invocation_status"]
-                if rs not in VALID_RESPOND_STATUSES:
+            else:
+                if ro in {"needs-human", "interrupted"}:
+                    if record.get("respond_invoked") is not False:
+                        errors.append(
+                            f"respond_invoked MUST be false when review_outcome is {ro!r}"
+                        )
+                    if (
+                        "respond_invocation_status" in record
+                        and record["respond_invocation_status"] != "skipped"
+                    ):
+                        errors.append(
+                            f"respond_invocation_status MUST be 'skipped' when review_outcome is {ro!r}"
+                        )
+                if "respond_invocation_status" in record:
+                    rs = record["respond_invocation_status"]
+                    if rs not in VALID_RESPOND_STATUSES:
+                        errors.append(
+                            f"invalid respond_invocation_status: {rs!r} "
+                            f"(expected one of {sorted(VALID_RESPOND_STATUSES)})"
+                        )
+
+    if "tracked_prs" in record:
+        tracked_prs = record["tracked_prs"]
+        if isinstance(tracked_prs, list):
+            chain_invoked_val = record.get("chain_invoked")
+            require_adr0039 = (
+                chain_invoked_val is True
+                or (skill == "review" and record.get("mode") != "single-shot")
+            )
+            for idx, entry in enumerate(tracked_prs):
+                prefix = f"tracked_prs[{idx}]"
+                if not isinstance(entry, dict):
+                    errors.append(f"{prefix} must be an object")
+                    continue
+                if not _is_positive_int(entry.get("number")):
+                    errors.append(f"{prefix}.number must be an integer >= 1")
+                for str_field in ("branch", "head_sha_at_iteration_start", "head_sha_at_iteration_end"):
+                    if not _is_non_empty_str(entry.get(str_field)):
+                        errors.append(f"{prefix}.{str_field} must be a non-empty string")
+                state = entry.get("state_at_end")
+                if state not in VALID_PR_STATES:
                     errors.append(
-                        f"invalid respond_invocation_status: {rs!r} "
-                        f"(expected one of {sorted(VALID_RESPOND_STATUSES)})"
+                        f"{prefix}.state_at_end must be one of {sorted(VALID_PR_STATES)}, got {state!r}"
                     )
+                present_adr0039 = [k for k in ADR0039_TRACKED_PR_KEYS if k in entry]
+                if chain_invoked_val is False:
+                    for key in present_adr0039:
+                        errors.append(f"{prefix}.{key} MUST be omitted when chain_invoked is false")
+                elif require_adr0039 or present_adr0039:
+                    missing = [k for k in ADR0039_TRACKED_PR_KEYS if k not in entry]
+                    if missing:
+                        errors.append(
+                            f"{prefix} missing required ADR-0039 review field(s): {', '.join(missing)}"
+                        )
+                    if "review_outcome" in entry and entry["review_outcome"] not in VALID_REVIEW_OUTCOMES:
+                        errors.append(
+                            f"{prefix}.review_outcome must be one of "
+                            f"{sorted(VALID_REVIEW_OUTCOMES)}, got {entry['review_outcome']!r}"
+                        )
+                    for rnd_field in ("ritual_rounds", "bug_catcher_rounds"):
+                        if rnd_field in entry and not _is_non_negative_int(entry[rnd_field]):
+                            errors.append(f"{prefix}.{rnd_field} must be an integer >= 0")
+                    if (
+                        "bug_catcher_backend" in entry
+                        and entry["bug_catcher_backend"] not in VALID_BUG_CATCHER_BACKENDS
+                    ):
+                        errors.append(
+                            f"{prefix}.bug_catcher_backend must be one of "
+                            f"{sorted(VALID_BUG_CATCHER_BACKENDS)}, got {entry['bug_catcher_backend']!r}"
+                        )
+                    if "fallback_reason" in entry:
+                        fr = entry["fallback_reason"]
+                        if fr is not None and not _is_non_empty_str(fr):
+                            errors.append(f"{prefix}.fallback_reason must be null or a non-empty string")
+                    if "post_stage2_ripple_checked" in entry and not isinstance(
+                        entry["post_stage2_ripple_checked"], bool
+                    ):
+                        errors.append(f"{prefix}.post_stage2_ripple_checked must be a boolean")
+        elif record.get("mode") == "single-shot":
+            errors.append("tracked_prs must be a list when present")
+
+    if "active_worktrees" in record:
+        active_worktrees = record["active_worktrees"]
+        if isinstance(active_worktrees, list):
+            for idx, entry in enumerate(active_worktrees):
+                prefix = f"active_worktrees[{idx}]"
+                if not isinstance(entry, dict):
+                    errors.append(f"{prefix} must be an object")
+                    continue
+                for str_field in ("path", "branch", "head_sha"):
+                    if not _is_non_empty_str(entry.get(str_field)):
+                        errors.append(f"{prefix}.{str_field} must be a non-empty string")
+        elif record.get("mode") == "single-shot":
+            errors.append("active_worktrees must be a list when present")
+
+    if "gates" in record:
+        gates = record["gates"]
+        if isinstance(gates, list):
+            for idx, entry in enumerate(gates):
+                prefix = f"gates[{idx}]"
+                if not isinstance(entry, dict):
+                    errors.append(f"{prefix} must be an object")
+                    continue
+                name = entry.get("name")
+                if name not in VALID_GATE_NAMES:
+                    errors.append(
+                        f"{prefix}.name must be one of {sorted(VALID_GATE_NAMES)}, got {name!r}"
+                    )
+                if not _is_non_empty_str(entry.get("question")):
+                    errors.append(f"{prefix}.question must be a non-empty string")
+                answer = entry.get("answer")
+                if not _is_non_empty_str(answer):
+                    errors.append(f"{prefix}.answer must be a non-empty string")
+                elif name in HOLD_ONLY_GATE_NAMES and answer.strip().lower() == "stop":
+                    errors.append(
+                        f"{prefix}.answer MUST NOT be 'stop' for hold-only gate {name!r} (use 'hold')"
+                    )
+                if not _is_valid_iso(entry.get("at")):
+                    errors.append(f"{prefix}.at must be a valid ISO-8601 timestamp: {entry.get('at')!r}")
+        elif record.get("mode") == "single-shot":
+            errors.append("gates must be a list when present")
+
+    if "budget_snapshot" in record:
+        bs = record["budget_snapshot"]
+        if not isinstance(bs, dict):
+            errors.append("budget_snapshot must be an object")
+        elif "rate_table_source" in bs and not _is_valid_rate_table_source(bs["rate_table_source"]):
+            errors.append(
+                f"budget_snapshot.rate_table_source invalid: {bs['rate_table_source']!r} "
+                "(expected 'none', 'claude-cli-json', '{memory-file} SDD config', "
+                "or '{memory-file} SDD config + claude-cli-json')"
+            )
 
     return errors
 
@@ -245,10 +435,13 @@ def _build_record_from_args(args: argparse.Namespace) -> dict[str, Any]:
                 record["review_outcome"] = args.review_outcome
             if args.respond_invoked is not None:
                 record["respond_invoked"] = _parse_bool(args.respond_invoked)
-            elif args.review_outcome == "errored":
+            elif args.review_outcome in {"errored", "needs-human", "interrupted"}:
                 record["respond_invoked"] = False
-            if args.review_outcome != "errored" and args.respond_invocation_status:
-                record["respond_invocation_status"] = args.respond_invocation_status
+            if args.review_outcome != "errored":
+                if args.respond_invocation_status:
+                    record["respond_invocation_status"] = args.respond_invocation_status
+                elif args.review_outcome in {"needs-human", "interrupted"}:
+                    record["respond_invocation_status"] = "skipped"
 
     if args.gates_json is not None:
         record["gates"] = json.loads(args.gates_json)

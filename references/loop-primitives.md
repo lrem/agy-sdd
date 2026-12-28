@@ -1,4 +1,4 @@
-<!-- Governing: ADR-0028 (/loop Autonomous Mode), ADR-0038 (Antigravity-Native Port), SPEC-0020 REQ "Lockfile Schema and Acquisition", SPEC-0020 REQ "Lockfile Contention Skip", SPEC-0020 REQ "Budget Schema and Persistence", SPEC-0020 REQ "Cost Budget Stop", SPEC-0020 REQ "Budget Schema — comments_pushed Definition" -->
+<!-- Governing: ADR-0028 (/loop Autonomous Mode), ADR-0038 (Antigravity-Native Port), ADR-0039 (Two-Stage PR Review Ritual and Bug Catcher), SPEC-0020 REQ "Lockfile Schema and Acquisition", SPEC-0020 REQ "Lockfile Contention Skip", SPEC-0020 REQ "Wall-Clock Budget Stop (Condition #5)", SPEC-0020 REQ "Budget Schema and Persistence", SPEC-0020 REQ "Cost Budget Stop (Condition #12)", SPEC-0020 REQ "Budget Schema — comments_pushed Definition" -->
 
 # Loop Primitives (Antigravity-Native)
 
@@ -98,11 +98,13 @@ with with_budget(max_tokens=200_000, max_agents=4, max_seconds=3600):
 
 ### Standalone `/schedule` Ticks (Outside `run_workflow`)
 
-Normal single-turn and `/schedule` sessions cannot reliably introspect exact token counts. Therefore:
+Normal single-turn and `/schedule` sessions cannot reliably introspect exact Antigravity subagent token counts. Enforce `max_iterations`, `max_prs`, and `max_minutes` directly from `{sdd-root}/.sdd/loop/{skill}.budget.json` (anchored at `started_at`), and record `tokens_in_this_iter`, `tokens_out_this_iter`, and `dollars_this_iter` as JSON **`null`** (never fake `0`) when neither `run_workflow` `tokens_used()` nor `claude -p` JSON spend is available.
 
-- Enforce `max_iterations`, `max_prs`, and `max_minutes` directly from `{sdd-root}/.sdd/loop/{skill}.budget.json` (anchored at `started_at`).
-- Record `tokens_in_this_iter`, `tokens_out_this_iter`, and `dollars_this_iter` as JSON **`null`** (never fake `0`) when exact counts are unavailable outside `run_workflow`.
-- **Condition #12 (`--max-dollars N`)** activates only when token counts are available (e.g., via `run_workflow` `tokens_used()`) **and** the project explicitly defines a `#### Loop Cost Rates` table in its active memory file (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`) under `### SDD Configuration`:
+### Dual Cost Sourcing & `rate_table_source`
+
+`dollars_estimate` accumulates spend from two verified sources:
+
+1. **Antigravity subagent / `run_workflow` cost**: `Σ(tokens_in × rate_in + tokens_out × rate_out)` ONLY when exact token counts are available AND the active project memory file (`AGENTS.md` / `GEMINI.md` / `CLAUDE.md`) explicitly defines a `#### Loop Cost Rates` table under `### SDD Configuration`:
 
 ```markdown
 #### Loop Cost Rates
@@ -111,7 +113,43 @@ Normal single-turn and `/schedule` sessions cannot reliably introspect exact tok
 | your-model-id | 0.00 | 0.00 |
 ```
 
-When `#### Loop Cost Rates` is absent, set `rate_table_source = "none"` and leave `dollars_estimate` as `null` — the plugin does **not** ship hardcoded vendor dollar tables that silently rot to `$0.00`.
+2. **`claude -p --output-format json` spend (`claude-cli-json`)**: Parse `total_cost_usd` directly from the headless Stage 2 Claude Code JSON result envelope (or `usage.input_tokens` / `usage.output_tokens` × `#### Loop Cost Rates` when `total_cost_usd` is absent) and add it to `dollars_estimate`.
+
+The plugin does **not** ship hardcoded vendor dollar tables that silently rot to `$0.00`. Record the active source in `budget.json` `rate_table_source`:
+
+| Value | Meaning |
+|-------|---------|
+| `"{memory-file} SDD config"` | Exact `run_workflow` token counts × `#### Loop Cost Rates` only |
+| `"claude-cli-json"` | Headless `claude -p` JSON `total_cost_usd` only |
+| `"{memory-file} SDD config + claude-cli-json"` | Both sources active |
+| `"none"` | Neither source available (`dollars_estimate` remains `null`) |
+
+Outside `run_workflow`, when `claude -p` reports `total_cost_usd`, `dollars_estimate` records at least the cumulative `claude -p` USD spend while uninstrumented Antigravity subagent `tokens_in` / `tokens_out` remain JSON `null`. When neither source is available, record `tokens_in`, `tokens_out`, and `dollars_estimate` as JSON **`null`** (never fake `0`) and keep Condition #12 inactive.
+
+### Single-Writer Ownership & Per-Run Share Reservation
+
+Under any active `--loop` budget (standalone `sdd-review --loop` and `sdd-work --loop`'s Post-PR Chain):
+
+- **Single-writer top-level lead**: Only the top-level loop lead (`sdd-work` lead for `work.{lock,budget.json,history.jsonl}`; standalone `sdd-review --loop` lead for `review.{lock,budget.json,history.jsonl}`) MAY write `budget.json`, append `history.jsonl`, or acquire/renew/release `.sdd/loop/*.lock`. Workers, reviewers, responders, and nested Post-PR Chain `sdd-review` invocations MUST return structured cost, counter, and telemetry deltas and MUST NOT write `budget.json` or release `.sdd/loop/*.lock`.
+- **Wall-clock & dollar checks before every round**: Re-evaluate `minutes_elapsed >= max_minutes` (Condition #5) and `dollars_estimate >= max_dollars` (Condition #12, when `max_dollars > 0` and `dollars_estimate != null`) on tick entry AND immediately before launching each Stage 1 or Stage 2 review round.
+- **Per-run share reservation**: When `max_dollars > 0` and `dollars_estimate` is known, the top-level lead tracks `spent_dollars` and `in_flight_reserved_dollars`:
+  - `available_dollars = max_dollars - spent_dollars - in_flight_reserved_dollars` (maintaining `spent_dollars + sum(in_flight_reserved_dollars) <= max_dollars`).
+  - Before launching `k` concurrent runs (overlapping Stage 2 pairs up to `Max Pairs`, or parallel per-PR Post-PR Chains up to `Max Agents`), reserve `reserved_share_usd = available_dollars / k` per run and initialize cumulative `chain_spent_usd = 0.0`.
+  - Add each round's `claude -p` `total_cost_usd` (or `usage` × `#### Loop Cost Rates`) plus any tracked `run_workflow` subagent spend in that pipeline to `chain_spent_usd`.
+  - Before **every** Stage 1 or Stage 2 round, compute `remaining_share_usd = reserved_share_usd - chain_spent_usd`:
+    - If `remaining_share_usd <= 0`, do **NOT** launch the round — halt immediately and return `review_outcome: "interrupted"` (with `chain_spent_usd` and counter deltas).
+    - Otherwise pass `--max-budget-usd <remaining_share_usd>` to `claude -p` so cumulative spend across all rounds of that chain/pipeline cannot exceed `reserved_share_usd`.
+  - Reclaim unspent reservations when each run completes and fold actual deltas into `budget.json`.
+
+### Handling `error_max_budget_usd` and Mid-Pipeline Interrupts
+
+- If `claude -p --output-format json` returns `subtype == "error_max_budget_usd"`, return cumulative `chain_spent_usd` / `total_cost_usd` and `review_outcome: "interrupted"` to the top-level lead.
+  - MUST NOT classify `error_max_budget_usd` as a runtime CLI failure.
+  - MUST NOT fall back to `Gemini Carbon (High)` (even under `Bug Catcher Fallback: always`).
+  - MUST NOT prompt to retry.
+  - Nested `sdd-review` MUST NOT write `work.budget.json` or release `work.lock`.
+- **Global breach or solo (`k == 1`) cap**: When global `dollars_estimate >= max_dollars`, `minutes_elapsed >= max_minutes`, or a solo (`k == 1`) run hit `error_max_budget_usd` / `remaining_share_usd <= 0`, the top-level lead stops new dispatches, drains all in-flight siblings, records `stop_conditions_fired` (`["cost_budget"]` or `["wall_clock_budget"]`), emits the final report, and releases its lockfile.
+- **Concurrent partial-slice breach (`k > 1`)**: If a concurrent run hit only its partial `1/k` slice and unspent budget remains after siblings settle (`dollars_estimate < max_dollars` and `minutes_elapsed < max_minutes`), the top-level lead MAY run one solo retry with `--max-budget-usd (max_dollars - dollars_estimate)` or leave the PR `"interrupted"` for next-tick drain.
 
 ### Budget schema (`{sdd-root}/.sdd/loop/{skill}.budget.json`)
 
@@ -124,12 +162,12 @@ When `#### Loop Cost Rates` is absent, set `rate_table_source = "none"` and leav
 | `prs_touched` | string[] | Deduplicated set (e.g., `["#14", "#15"]`) |
 | `minutes_elapsed` | number | Wall-clock elapsed since `started_at` |
 | `tokens_in`, `tokens_out` | int \| null | Exact from `run_workflow` `tokens_used()`, else `null` |
-| `dollars_estimate` | number \| null | Computed from `#### Loop Cost Rates` when configured, else `null` |
+| `dollars_estimate` | number \| null | Computed from `#### Loop Cost Rates` and/or `claude -p` JSON `total_cost_usd`, else `null` |
 | `comments_pushed` | int | Top-level + reply comments pushed (`sdd-review`) |
 | `merges_attempted` | int | Merge calls attempted (`sdd-review`) |
 | `agents_dispatched` | int | Subagents spawned across the run |
 | `qmd_failures_consecutive` | int | Resets to `0` on any successful iteration; trips #11 at `2` |
-| `rate_table_source` | string | `"{memory-file} SDD config"` or `"none"` |
+| `rate_table_source` | string | `"{memory-file} SDD config"`, `"claude-cli-json"`, `"{memory-file} SDD config + claude-cli-json"`, or `"none"` |
 
 ### First-write rule & `--resume`
 
@@ -141,7 +179,10 @@ On first write, record all active ceilings (`max_iterations`, `max_prs`, `max_mi
 - `renew_lease(skill, owner_id, lease_minutes=30)` — atomic heartbeat renewal immediately before and after blocking steps (or between `run_workflow` stages)
 - `release_lock(skill, owner_id)` — owner-checked unlink after final report & telemetry (warns and leaves the lock alone if `lock.owner_id != owner_id`)
 - `check_lease_expiry(lock) -> {ACTIVE, EXPIRED, AMBIGUOUS}`
-- `read_budget(path)` / `write_budget_atomic(path, budget)` / `init_budget(path, ceilings, started_at)`
+- `read_budget(path)` / `write_budget_atomic(path, budget)` / `init_budget(path, ceilings, started_at)` — called **only** by the top-level loop lead
+- `reserve_dollar_shares(budget, in_flight_reserved_dollars, k) -> reserved_share_usd` / `reclaim_dollar_share(reserved_share_usd, chain_spent_usd)` — disjoint per-run share reservation and reclamation
+- `remaining_share_usd(reserved_share_usd, chain_spent_usd) -> float` — checked before every Stage 1 and Stage 2 round; halts returning `review_outcome: "interrupted"` when `<= 0` without launching `claude -p`
+- `record_claude_cli_cost(envelope, rate_table) -> float | None` — parses `total_cost_usd` (or `usage.input_tokens` / `usage.output_tokens` × `#### Loop Cost Rates`); maps `subtype == "error_max_budget_usd"` to `review_outcome: "interrupted"` without Carbon fallback or retry
 - `dedup_pr(budget, pr_id)` / `record_comment_pushed(budget)` / `record_merge_attempt(budget)`
-- `evaluate_cost_stop(budget) -> bool` — active only when `dollars_estimate != null`, `max_dollars > 0`, and `dollars_estimate >= max_dollars`
+- `evaluate_cost_stop(budget) -> bool` — active only when `dollars_estimate != null`, `max_dollars > 0`, and `dollars_estimate >= max_dollars` (also triggers on solo `k == 1` `error_max_budget_usd` / `remaining_share_usd <= 0`)
 - Telemetry writer/validator: `python3 {plugin-root}/scripts/sdd-telemetry.py`
