@@ -94,6 +94,9 @@ class BuildPreviewTests(unittest.TestCase):
             )
             (root / "third_party/lib").mkdir(parents=True)
             (root / "third_party/lib/README.md").write_text("# Lib\n", encoding="utf-8")
+            (root / "third_party/lib/helper.py").write_text("def helper(): return 1\n", encoding="utf-8")
+            (root / "src").mkdir(parents=True)
+            (root / "src/app.py").write_text("def app(): return 2\n", encoding="utf-8")
             (root / "docs/adrs").mkdir(parents=True)
             (root / "docs/adrs/ADR-0001-one.md").write_text(
                 "---\nstatus: accepted\n---\n# ADR-0001: One\n", encoding="utf-8"
@@ -101,9 +104,13 @@ class BuildPreviewTests(unittest.TestCase):
             (root / "docs/adrs/ADR-0002-two.md").write_text(
                 "---\nstatus: accepted\nrelated: [ADR-0001]\n---\n# ADR-0002: Two\n", encoding="utf-8"
             )
-            data = build_preview.build_preview_data(root)
-            self.assertEqual(data["counts"]["adrs"], 2)  # type: ignore[index]
-            self.assertGreater(data["counts"]["edges"], 0)  # type: ignore[index]
+            for mod_filter in (None, "root"):
+                data = build_preview.build_preview_data(root, module_filter=mod_filter)
+                self.assertEqual(data["counts"]["adrs"], 2)  # type: ignore[index]
+                self.assertGreater(data["counts"]["edges"], 0)  # type: ignore[index]
+                code_orphans = data["orphans"]["code_files_without_governing"]  # type: ignore[index]
+                self.assertIn("src/app.py", code_orphans)
+                self.assertNotIn("third_party/lib/helper.py", code_orphans)
 
     def test_cli_html_json_output_and_bad_root(self) -> None:
         script = SCRIPT_DIR / "build_preview.py"

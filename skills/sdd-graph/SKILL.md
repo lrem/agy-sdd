@@ -73,9 +73,11 @@ Per SPEC-0014 § "Workspace Detection," the helper auto-detects workspace mode:
 
 For each discovered module, the helper resolves ADR/spec paths via the **Artifact Path Resolution** pattern (reads the module's memory file — `AGENTS.md`, `GEMINI.md`, then `CLAUDE.md` — for declarations, falls back to `docs/adrs/` and `docs/openspec/specs/`).
 
-**Aggregate mode** (no `--module` in a workspace): the helper builds each module's graph independently, prefixes every node ID with `[module]/`, and merges into a single graph. Cross-module edges authored as `requires: ["[shared]/SPEC-0001"]` resolve against the merged graph; cycle detection and ID resolution operate over the full aggregate so cross-module cycles are caught.
+**Aggregate mode** (no `--module` in a workspace): the helper builds each module's graph independently, prefixes every node ID with `[module]/`, and merges into a single graph. Cross-module edges authored as `requires: ["[shared]/SPEC-0001"]` resolve against the merged graph; cycle detection and ID resolution operate over the full aggregate so cross-module cycles are caught. When the project root also holds its own ADRs/specs/PRDs alongside workspace modules:
+- If submodules carry no design artifacts (e.g., third-party libraries in `.gitmodules`), root artifacts keep unprefixed IDs (`ADR-0001`) and those third-party submodule files are excluded from orphan code scans.
+- If a module/submodule also carries its own design artifacts, aggregate mode prefixes root nodes as `[root]/ADR-XXXX` (preventing collisions with `[module]/ADR-XXXX`); pass `--module root` to query root with unprefixed IDs.
 
-**Module-scoped mode** (`--module foo`): the helper builds only that module's graph with unprefixed IDs. Cross-module references in that module's frontmatter become unresolved-ID hard errors — this is intentional (use aggregate mode if you want cross-module behavior).
+**Module-scoped mode** (`--module foo`, or `--module root` when root has artifacts alongside modules): the helper builds only that module's graph with unprefixed IDs. Cross-module references in that module's frontmatter become unresolved-ID hard errors — this is intentional (use aggregate mode if you want cross-module behavior).
 
 **Single-module mode** (no workspace detected): the helper operates on the project root with unprefixed IDs, identical to pre-Story-5 behavior.
 

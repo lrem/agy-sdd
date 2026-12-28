@@ -59,17 +59,19 @@ def build_preview_data(
     modules = graph.detect_workspace(project_root)
 
     orphan_root = project_root
+    orphan_excludes: tuple[Path, ...] = ()
     if modules and module_filter:
         if module_filter == "root":
             root_paths = graph._read_module_artifact_paths(project_root)
             r_adr, r_spec, r_prd = summary._root_non_overlapping_paths(root_paths, modules)
+            orphan_excludes = tuple(m.root.resolve() for m in modules)
             g = graph.build_graph(
                 project_root,
                 r_adr,
                 r_spec,
                 r_prd,
                 module_name=None,
-                excluded_subtrees=tuple(m.root.resolve() for m in modules),
+                excluded_subtrees=orphan_excludes,
             )
             if not any(n.kind in ("prd", "adr", "spec") for n in g.nodes.values()):
                 available = ", ".join(sorted(m.name for m in modules))
@@ -84,6 +86,12 @@ def build_preview_data(
             g = graph.build_graph(mod.root, mod.adr_dir, mod.spec_dir, mod.prd_dir, module_name=None)
     elif modules:
         g = graph.build_aggregate_graph(project_root, modules)
+        modules_with_design = {
+            n.module for n in g.nodes.values() if n.kind in ("prd", "adr", "spec") and n.module
+        }
+        orphan_excludes = tuple(
+            m.root.resolve() for m in modules if m.name not in modules_with_design
+        )
     else:
         adr_dir, spec_dir, prd_dir = graph._read_module_artifact_paths(project_root)
         g = graph.build_graph(project_root, adr_dir, spec_dir, prd_dir, module_name=None)
@@ -167,9 +175,14 @@ def build_preview_data(
         }
     else:
         orphans_out = {
-            "code_files_without_governing": graph._orphan_code(g, orphan_root, None),
+            "code_files_without_governing": graph._orphan_code(
+                g, orphan_root, None, excluded_subtrees=orphan_excludes
+            ),
             "code_files_with_unrecognized_governing": [
-                {"path": p, "raw": raw} for p, raw in graph._unrecognized_code(g, orphan_root, None)
+                {"path": p, "raw": raw}
+                for p, raw in graph._unrecognized_code(
+                    g, orphan_root, None, excluded_subtrees=orphan_excludes
+                )
             ],
             "specs_without_implementing_code": graph._orphan_specs(g),
             "adrs_without_implementing_spec": graph._orphan_adrs(g),

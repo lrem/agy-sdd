@@ -412,7 +412,9 @@ def discover_code_edges(root: Path, excludes: frozenset[str] = _DEFAULT_CODE_EXC
 
 
 def discover_orphan_code(
-    root: Path, excludes: frozenset[str] = _DEFAULT_CODE_EXCLUDES
+    root: Path,
+    excludes: frozenset[str] = _DEFAULT_CODE_EXCLUDES,
+    excluded_subtrees: tuple[Path, ...] = (),
 ) -> list[Path]:
     """Walk `root` and return code files with NO governing-comment block.
 
@@ -428,12 +430,14 @@ def discover_orphan_code(
     Files that carry a `Governing:` marker the parser cannot use are NOT
     in this list — see `discover_unrecognized_governing`.
     """
-    _, orphans, _ = _walk_code_files(root, excludes)
+    _, orphans, _ = _walk_code_files(root, excludes, excluded_subtrees=excluded_subtrees)
     return orphans
 
 
 def discover_unrecognized_governing(
-    root: Path, excludes: frozenset[str] = _DEFAULT_CODE_EXCLUDES
+    root: Path,
+    excludes: frozenset[str] = _DEFAULT_CODE_EXCLUDES,
+    excluded_subtrees: tuple[Path, ...] = (),
 ) -> list[tuple[Path, str]]:
     """Walk `root` and return (path, reason) for code files whose head
     contains a `Governing:` marker that yields no artifact IDs.
@@ -442,7 +446,7 @@ def discover_unrecognized_governing(
     (the author did attempt traceability). Reporting them as orphans told
     the operator to add a comment the file already has.
     """
-    _, _, unrecognized = _walk_code_files(root, excludes)
+    _, _, unrecognized = _walk_code_files(root, excludes, excluded_subtrees=excluded_subtrees)
     return unrecognized
 
 
@@ -867,6 +871,28 @@ def _maybe_prefix_target(target: str, prefix: str) -> str:
     return prefix + target
 
 
+def _root_non_overlapping_artifact_dirs(
+    project_root: Path, modules: list[Module]
+) -> tuple[Path | None, Path | None, Path | None]:
+    """Return root artifact dirs that do not resolve inside any discovered module root."""
+    r_adr, r_spec, r_prd = _read_module_artifact_paths(project_root)
+    return (
+        r_adr if not any(_is_inside(r_adr, m.root) for m in modules) else None,
+        r_spec if not any(_is_inside(r_spec, m.root) for m in modules) else None,
+        r_prd if not any(_is_inside(r_prd, m.root) for m in modules) else None,
+    )
+
+
+def _has_design_artifacts(
+    adr_dir: Path | None, spec_dir: Path | None, prd_dir: Path | None
+) -> bool:
+    return bool(
+        (discover_adrs(adr_dir) if adr_dir is not None else [])
+        or (discover_specs(spec_dir) if spec_dir is not None else [])
+        or (discover_prds(prd_dir) if prd_dir is not None else [])
+    )
+
+
 def build_aggregate_graph(project_root: Path, modules: list[Module]) -> Graph:
     """Build per-module graphs and merge them with `[module]/ID` prefixes.
 
@@ -892,16 +918,8 @@ def build_aggregate_graph(project_root: Path, modules: list[Module]) -> Graph:
 
     # Include root artifacts when they live outside every discovered module (so a
     # third-party submodule never hides the main repository's own ADRs/specs/PRDs).
-    r_adr, r_spec, r_prd = _read_module_artifact_paths(project_root)
-    root_adr = r_adr if not any(_is_inside(r_adr, m.root) for m in modules) else None
-    root_spec = r_spec if not any(_is_inside(r_spec, m.root) for m in modules) else None
-    root_prd = r_prd if not any(_is_inside(r_prd, m.root) for m in modules) else None
-    root_has_artifacts = bool(
-        (discover_adrs(root_adr) if root_adr is not None else [])
-        or (discover_specs(root_spec) if root_spec is not None else [])
-        or (discover_prds(root_prd) if root_prd is not None else [])
-    )
-    if root_has_artifacts:
+    root_adr, root_spec, root_prd = _root_non_overlapping_artifact_dirs(project_root, modules)
+    if _has_design_artifacts(root_adr, root_spec, root_prd):
         modules_have_design = any(
             n.kind in ("prd", "adr", "spec") for s in mod_subs for n in s.nodes.values()
         )
@@ -1925,15 +1943,24 @@ def _traversal_table(graph: Graph, verb: str, target_id: str) -> str:
 # --- Diagnostic JSON renderers ---
 
 
-def _orphans_json(graph: Graph, root: Path, scope: str | None) -> str:
+def _orphans_json(
+    graph: Graph,
+    root: Path,
+    scope: str | None,
+    excluded_subtrees: tuple[Path, ...] = (),
+) -> str:
     payload = {
         "schema_version": JSON_SCHEMA_VERSION,
         "query": {"verb": "orphans", "scope": scope} if scope else {"verb": "orphans"},
         "results": {
-            "code_files_without_governing": _orphan_code(graph, root, scope),
+            "code_files_without_governing": _orphan_code(
+                graph, root, scope, excluded_subtrees=excluded_subtrees
+            ),
             "code_files_with_unrecognized_governing": [
                 {"file": rel, "reason": reason}
-                for rel, reason in _unrecognized_code(graph, root, scope)
+                for rel, reason in _unrecognized_code(
+                    graph, root, scope, excluded_subtrees=excluded_subtrees
+                )
             ],
             "specs_without_implementing_code": _orphan_specs(graph),
             "adrs_without_implementing_spec": _orphan_adrs(graph),
@@ -1990,7 +2017,12 @@ def _validate_json(graph: Graph) -> str:
 # ---------------------------------------------------------------------------
 
 
-def cmd_orphans(graph: Graph, root: Path, scope: str | None = None) -> str:
+def cmd_orphans(
+    graph: Graph,
+    root: Path,
+    scope: str | None = None,
+    excluded_subtrees: tuple[Path, ...] = (),
+) -> str:
     """Render orphan diagnostic per SPEC-0018 REQ "Diagnostic Query Verbs".
 
     Four orphan categories:
@@ -2023,8 +2055,8 @@ def cmd_orphans(graph: Graph, root: Path, scope: str | None = None) -> str:
     """
     out: list[str] = ["# sdd-graph orphans", ""]
 
-    code_orphans = _orphan_code(graph, root, scope)
-    code_unrecognized = _unrecognized_code(graph, root, scope)
+    code_orphans = _orphan_code(graph, root, scope, excluded_subtrees=excluded_subtrees)
+    code_unrecognized = _unrecognized_code(graph, root, scope, excluded_subtrees=excluded_subtrees)
     spec_orphans = _orphan_specs(graph)
     adr_orphans = _orphan_adrs(graph)
     prd_orphans = _orphan_prds(graph)
@@ -2111,7 +2143,12 @@ def _md_escape(s: str) -> str:
     return s.replace("\\", "\\\\").replace("|", "\\|")
 
 
-def _orphan_code(graph: Graph, root: Path, scope: str | None) -> list[str]:
+def _orphan_code(
+    graph: Graph,
+    root: Path,
+    scope: str | None,
+    excluded_subtrees: tuple[Path, ...] = (),
+) -> list[str]:
     """Code files without a governing comment block, per SPEC-0018.
 
     These files are NOT graph nodes (the builder skips files with no
@@ -2123,20 +2160,25 @@ def _orphan_code(graph: Graph, root: Path, scope: str | None) -> list[str]:
     `./` are all normalized to "include everything."
     """
     rel_paths: list[str] = []
-    for p in discover_orphan_code(root):
+    for p in discover_orphan_code(root, excluded_subtrees=excluded_subtrees):
         rel = _rel_path(root, p)
         if _in_scope(rel, scope):
             rel_paths.append(rel)
     return rel_paths
 
 
-def _unrecognized_code(graph: Graph, root: Path, scope: str | None) -> list[tuple[str, str]]:
+def _unrecognized_code(
+    graph: Graph,
+    root: Path,
+    scope: str | None,
+    excluded_subtrees: tuple[Path, ...] = (),
+) -> list[tuple[str, str]]:
     """Code files with a `Governing:` marker the parser could not use, as
     (relative path, reason) pairs. Same walk, exclusions, and scope
     semantics as `_orphan_code`.
     """
     out: list[tuple[str, str]] = []
-    for p, reason in discover_unrecognized_governing(root):
+    for p, reason in discover_unrecognized_governing(root, excluded_subtrees=excluded_subtrees):
         rel = _rel_path(root, p)
         if _in_scope(rel, scope):
             out.append((rel, reason))
@@ -2789,6 +2831,7 @@ def main(argv: list[str] | None = None) -> int:
     modules = detect_workspace(root)
     explicit_paths = bool(args.adr_dir or args.spec_dir or args.prd_dir)
 
+    orphan_excludes: tuple[Path, ...] = ()
     if args.module:
         # --module scopes to a single module with unprefixed IDs.
         # Per SPEC-0018 § Workspace Mode Aggregation Scenario "Single-module
@@ -2800,10 +2843,30 @@ def main(argv: list[str] | None = None) -> int:
             spec_dir = Path(args.spec_dir).resolve() if args.spec_dir else root / "docs" / "openspec" / "specs"
             prd_dir = Path(args.prd_dir).resolve() if args.prd_dir else root / "docs" / "prds"
             g = build_graph(root, adr_dir, spec_dir, prd_dir)
+        elif args.module == "root":
+            r_adr, r_spec, r_prd = _root_non_overlapping_artifact_dirs(root, modules)
+            adr_dir = Path(args.adr_dir).resolve() if args.adr_dir else r_adr
+            spec_dir = Path(args.spec_dir).resolve() if args.spec_dir else r_spec
+            prd_dir = Path(args.prd_dir).resolve() if args.prd_dir else r_prd
+            if not _has_design_artifacts(adr_dir, spec_dir, prd_dir):
+                available = ", ".join(m.name for m in modules)
+                print(
+                    f"error: unknown module `{args.module}`. Available: {available}",
+                    file=sys.stderr,
+                )
+                return 2
+            orphan_excludes = tuple(m.root.resolve() for m in modules)
+            g = build_graph(
+                root, adr_dir, spec_dir, prd_dir, excluded_subtrees=orphan_excludes
+            )
         else:
             chosen = next((m for m in modules if m.name == args.module), None)
             if chosen is None:
-                available = ", ".join(m.name for m in modules)
+                r_adr, r_spec, r_prd = _root_non_overlapping_artifact_dirs(root, modules)
+                names = [m.name for m in modules]
+                if _has_design_artifacts(r_adr, r_spec, r_prd):
+                    names = ["root", *names]
+                available = ", ".join(names)
                 print(
                     f"error: unknown module `{args.module}`. Available: {available}",
                     file=sys.stderr,
@@ -2816,6 +2879,12 @@ def main(argv: list[str] | None = None) -> int:
     elif modules and not explicit_paths:
         # Aggregate mode: build per-module and merge with [module]/ID prefixes.
         g = build_aggregate_graph(root, modules)
+        modules_with_design = {
+            n.module for n in g.nodes.values() if n.kind in ("prd", "adr", "spec") and n.module
+        }
+        orphan_excludes = tuple(
+            m.root.resolve() for m in modules if m.name not in modules_with_design
+        )
     else:
         # Single-module: explicit paths or no workspace detected.
         adr_dir = Path(args.adr_dir).resolve() if args.adr_dir else root / "docs" / "adrs"
@@ -2871,10 +2940,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verb == "orphans":
         if fmt == "json":
-            print(_orphans_json(g, root, args.scope), end="")
+            print(_orphans_json(g, root, args.scope, excluded_subtrees=orphan_excludes), end="")
         else:
             # Markdown table is default for flat results; --table is a no-op.
-            print(cmd_orphans(g, root=root, scope=args.scope), end="")
+            print(cmd_orphans(g, root=root, scope=args.scope, excluded_subtrees=orphan_excludes), end="")
         return 0
     if args.verb == "cycles":
         if fmt == "json":
