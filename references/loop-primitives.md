@@ -16,7 +16,7 @@ Choose the native Antigravity execution primitive that matches the task:
 |-----------|----------|--------------------|
 | **`/goal`** | Single-session thorough execution until done (no cross-session ticks) | Runs in one session without lockfiles or cron ticks |
 | **`/schedule` (`automation` skill)** | Cross-session recurring PR watching or backlog polling | Pairs ticks with `.sdd/loop/{skill}.lock` lease locking and `scripts/sdd-telemetry.py` |
-| **`run_workflow`** | Bounded multi-iteration or multi-item fan-out inside Python | Native hard caps via `with_budget(max_tokens=..., max_agents=..., max_seconds=...)` and exact `tokens_used()` introspection |
+| **`run_workflow`** | Bounded multi-iteration or multi-item fan-out inside Python | Native hard caps via `await with_budget(fn, max_tokens=..., max_agents=..., max_seconds=...)` and exact `tokens_used(scope)` introspection |
 
 ## Lockfile (Lease + Heartbeat)
 
@@ -89,12 +89,17 @@ Worktree presence and subagent state MUST NOT be consulted as staleness signals.
 For bounded multi-iteration or parallel fan-out runs, wrap work inside Antigravity's `run_workflow`:
 
 ```python
-with with_budget(max_tokens=200_000, max_agents=4, max_seconds=3600):
+async def run(scope):
     # Dispatch independent stories / PRs via parallel(...) or pipeline(...)
-    used = tokens_used()
+    return tokens_used(scope)
+
+try:
+    used = await with_budget(run, max_tokens=200_000, max_agents=4, max_seconds=3600)
+except BudgetExceeded as e:
+    log("stopped by budget:", e)
 ```
 
-`run_workflow` enforces `max_tokens`, `max_agents`, and `max_seconds` natively at the runtime layer and exposes exact `tokens_used()` counts for `history.jsonl` telemetry.
+`run_workflow` enforces `max_tokens`, `max_agents`, and `max_seconds` natively at the runtime layer via the awaited `with_budget(awaitable, max_tokens=None, max_agents=None, max_seconds=None, *, timeout=None)` coroutine, and exposes exact `tokens_used(scope)` counts for `history.jsonl` telemetry (returning a dict with keys `"input_tokens"`, `"output_tokens"`, `"cache_read_tokens"`, and `"total_tokens"`, where `"total_tokens"` includes `"cache_read_tokens"`).
 
 ### Standalone `/schedule` Ticks (Outside `run_workflow`)
 
