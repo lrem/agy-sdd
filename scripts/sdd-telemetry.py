@@ -90,8 +90,15 @@ def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"non-standard JSON numeric constant not allowed: {token!r}")
 
 
+def _parse_strict_float(token: str) -> float:
+    val = float(token)
+    if not math.isfinite(val):
+        raise ValueError(f"non-finite JSON float: {token!r}")
+    return val
+
+
 def _loads_strict_json(raw: str) -> Any:
-    return json.loads(raw, parse_constant=_reject_json_constant)
+    return json.loads(raw, parse_constant=_reject_json_constant, parse_float=_parse_strict_float)
 
 
 def _read_repo_config(common_dir: Path, key: str, *, bool_mode: bool = False) -> str | None:
@@ -267,11 +274,11 @@ def _parse_iso_utc(value: Any) -> datetime.datetime | None:
     )
     try:
         dt = datetime.datetime.fromisoformat(candidate)
-    except ValueError:
+        if dt.tzinfo is None:
+            return None
+        return dt.astimezone(datetime.timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    if dt.tzinfo is None:
-        return None
-    return dt.astimezone(datetime.timezone.utc)
 
 
 def _parse_bool(value: str) -> bool:
@@ -299,12 +306,12 @@ def _parse_opt_float(value: str | None) -> float | None:
 
 
 def _is_finite_non_negative_number(value: Any) -> bool:
-    return (
-        not isinstance(value, bool)
-        and isinstance(value, (int, float))
-        and math.isfinite(value)
-        and value >= 0
-    )
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
 
 
 def _is_non_empty_str(value: Any) -> bool:
@@ -707,6 +714,7 @@ def cmd_append(args: argparse.Namespace) -> int:
             print(f"error: {err}", file=sys.stderr)
         return 1
 
+    line = json.dumps(record, separators=(",", ":"), allow_nan=False)
     sdd_root = resolve_sdd_root(args.root)
     history_path = sdd_root / ".sdd" / "loop" / f"{args.skill}.history.jsonl"
     history_path.parent.mkdir(parents=True, exist_ok=True)
@@ -715,7 +723,6 @@ def cmd_append(args: argparse.Namespace) -> int:
         with history_path.open("rb") as rf:
             rf.seek(-1, os.SEEK_END)
             needs_leading_nl = rf.read(1) != b"\n"
-    line = json.dumps(record, separators=(",", ":"), allow_nan=False)
     with history_path.open("a", encoding="utf-8") as fh:
         if needs_leading_nl:
             fh.write("\n")

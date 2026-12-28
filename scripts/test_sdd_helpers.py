@@ -954,6 +954,53 @@ class TestTelemetry(unittest.TestCase):
                     )
                     self.assertEqual(res.returncode, 2, res.stderr)
 
+            # Overflowing float literals (1e400 / -1e400) rejected without creating .sdd/
+            for bad_float in ("1e400", "-1e400"):
+                with self.subTest(overflow_float=bad_float):
+                    no_sdd_root = Path(tmp) / f"no-sdd-{bad_float}"
+                    no_sdd_root.mkdir()
+                    raw_json = (
+                        '{"started_at":"2026-12-28T20:00:00Z","ended_at":"2026-12-28T20:05:00Z",'
+                        '"skill":"work","mode":"single-shot","outcome":"ok",'
+                        f'"dollars_this_iter":{bad_float}}}'
+                    )
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", str(no_sdd_root),
+                        "--record-json", raw_json,
+                    )
+                    self.assertEqual(res.returncode, 2, res.stderr)
+                    self.assertIn("non-finite JSON float", res.stderr)
+                    self.assertFalse((no_sdd_root / ".sdd").exists())
+
+                    hist = Path(tmp) / f"overflow-{bad_float}.history.jsonl"
+                    hist.write_text(raw_json + "\n", encoding="utf-8")
+                    val = run_script(TELEMETRY, "validate", str(hist), "--skill", "work")
+                    self.assertEqual(val.returncode, 1, val.stderr)
+                    self.assertIn("non-finite JSON float", val.stderr)
+
+            # Huge JSON integers >= 10**309 in dollar fields yield clean validation errors
+            huge_int = 10**400
+            for label, bad_rec, expected in (
+                (
+                    "huge_int_dollars_this_iter",
+                    self._valid_loop_record(dollars_this_iter=huge_int),
+                    "dollars_this_iter",
+                ),
+                (
+                    "huge_int_dollars_estimate",
+                    self._valid_loop_record(budget_snapshot={"dollars_estimate": huge_int}),
+                    "budget_snapshot.dollars_estimate",
+                ),
+            ):
+                with self.subTest(label=label):
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(bad_rec),
+                    )
+                    self.assertEqual(res.returncode, 1, f"{label}: {res.stdout} {res.stderr}")
+                    self.assertIn(expected, res.stderr)
+                    self.assertNotIn("Traceback", res.stderr)
+
             # Negative tokens, float tokens, negative dollars, and budget_snapshot equivalents
             bad_records: list[tuple[str, dict[str, object], str]] = [
                 (
@@ -1304,8 +1351,14 @@ class TestTelemetry(unittest.TestCase):
             )
             self.assertEqual(res_subsec.returncode, 0, res_subsec.stderr)
 
-            # Bare dates and naive timestamps rejected
-            for bad_ts in ("20261228", "2026-12-28", "2026-12-28T20:00:00"):
+            # Bare dates, naive timestamps, and out-of-range UTC conversions rejected
+            for bad_ts in (
+                "20261228",
+                "2026-12-28",
+                "2026-12-28T20:00:00",
+                "0001-01-01T00:00:00+02:00",
+                "9999-12-31T23:59:59-02:00",
+            ):
                 with self.subTest(bad_ts=bad_ts):
                     rec = self._valid_loop_record(started_at=bad_ts, ended_at="2026-12-28T20:05:00Z")
                     res = run_script(
@@ -1314,6 +1367,7 @@ class TestTelemetry(unittest.TestCase):
                     )
                     self.assertEqual(res.returncode, 1, f"{bad_ts}: {res.stdout}")
                     self.assertIn("started_at", res.stderr)
+                    self.assertNotIn("Traceback", res.stderr)
 
             # ended_at < started_at rejected (including across timezone offsets)
             for started, ended in (
