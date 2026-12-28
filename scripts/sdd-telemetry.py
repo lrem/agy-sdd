@@ -34,6 +34,7 @@ import argparse
 import datetime
 import json
 import math
+import os
 import re
 import subprocess
 import sys
@@ -93,14 +94,33 @@ def _loads_strict_json(raw: str) -> Any:
     return json.loads(raw, parse_constant=_reject_json_constant)
 
 
-def _is_bare_repo(common_dir: Path) -> bool:
-    bare = subprocess.run(
-        ["git", "config", "--file", str(common_dir / "config"), "--bool", "--get", "core.bare"],
+def _read_repo_config(common_dir: Path, key: str, *, bool_mode: bool = False) -> str | None:
+    base_cfg = common_dir / "config"
+    wt_cfg = common_dir / "config.worktree"
+    ext = subprocess.run(
+        ["git", "config", "--file", str(base_cfg), "--bool", "--get", "extensions.worktreeConfig"],
         capture_output=True,
         text=True,
         check=False,
     )
-    return bare.returncode == 0 and bare.stdout.strip().lower() == "true"
+    cfg_files: list[Path] = []
+    if ext.returncode == 0 and ext.stdout.strip().lower() == "true" and wt_cfg.is_file():
+        cfg_files.append(wt_cfg)
+    cfg_files.append(base_cfg)
+    for cfg in cfg_files:
+        cmd = ["git", "config", "--file", str(cfg)]
+        if bool_mode:
+            cmd.append("--bool")
+        cmd.extend(["--get", key])
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    return None
+
+
+def _is_bare_repo(common_dir: Path) -> bool:
+    val = _read_repo_config(common_dir, "core.bare", bool_mode=True)
+    return val is not None and val.lower() == "true"
 
 
 def _first_non_bare_worktree(common_dir: Path) -> Path | None:
@@ -140,12 +160,18 @@ def _first_non_bare_worktree(common_dir: Path) -> Path | None:
             branch = None
     if not candidates:
         return None
-    for wt_path, _ in candidates:
-        if (wt_path / ".sdd" / "loop").is_dir():
-            return wt_path
-    for wt_path, _ in candidates:
-        if (wt_path / ".sdd").exists():
-            return wt_path
+
+    # Exclude worktrees nested inside another candidate's .sdd/worktrees/ directory.
+    nested_bases = [wt_path / ".sdd" / "worktrees" for wt_path, _ in candidates]
+    candidates = [
+        (wt_path, wt_branch)
+        for wt_path, wt_branch in candidates
+        if not any(wt_path.is_relative_to(base) for base in nested_bases)
+    ]
+    if not candidates:
+        return None
+
+    default_branch: str | None = None
     head_ref = subprocess.run(
         ["git", "--git-dir", str(common_dir), "symbolic-ref", "--quiet", "HEAD"],
         capture_output=True,
@@ -154,10 +180,25 @@ def _first_non_bare_worktree(common_dir: Path) -> Path | None:
     )
     if head_ref.returncode == 0 and head_ref.stdout.strip():
         default_branch = head_ref.stdout.strip()
-        for wt_path, wt_branch in candidates:
-            if wt_branch == default_branch:
-                return wt_path
-    return candidates[0][0]
+
+    def _pick(tier: list[tuple[Path, str | None]]) -> Path | None:
+        if not tier:
+            return None
+        if default_branch is not None:
+            for wt_path, wt_branch in tier:
+                if wt_branch == default_branch:
+                    return wt_path
+        return tier[0][0]
+
+    loop_tier = [(p, b) for p, b in candidates if (p / ".sdd" / "loop").is_dir()]
+    picked = _pick(loop_tier)
+    if picked is not None:
+        return picked
+    sdd_tier = [(p, b) for p, b in candidates if (p / ".sdd").exists()]
+    picked = _pick(sdd_tier)
+    if picked is not None:
+        return picked
+    return _pick(candidates)
 
 
 def resolve_sdd_root(explicit_root: str | None = None) -> Path:
@@ -185,14 +226,9 @@ def resolve_sdd_root(explicit_root: str | None = None) -> Path:
         elif git_dir != common_dir:
             if common_dir.name == ".git":
                 return common_dir.parent.resolve()
-            cw = subprocess.run(
-                ["git", "config", "--get", "core.worktree"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if cw.returncode == 0 and cw.stdout.strip():
-                cw_path = Path(cw.stdout.strip())
+            cw_val = _read_repo_config(common_dir, "core.worktree")
+            if cw_val:
+                cw_path = Path(cw_val)
                 return cw_path.resolve() if cw_path.is_absolute() else (common_dir / cw_path).resolve()
     top = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
@@ -210,6 +246,8 @@ def _iso_utc() -> str:
 
 
 _ISO_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}")
+_FRAC_SECONDS_RE = re.compile(r"\.(\d+)(?=[+-]\d{2}:?\d{2}$|$)")
+_COMPACT_TZ_RE = re.compile(r"([+-]\d{2})(\d{2})$")
 
 
 def _parse_iso_utc(value: Any) -> datetime.datetime | None:
@@ -218,8 +256,15 @@ def _parse_iso_utc(value: Any) -> datetime.datetime | None:
     candidate = value.strip()
     if not _ISO_DATETIME_RE.match(candidate):
         return None
+    if candidate[10] == "t":
+        candidate = candidate[:10] + "T" + candidate[11:]
     if candidate.endswith(("Z", "z")):
         candidate = candidate[:-1] + "+00:00"
+    candidate = _COMPACT_TZ_RE.sub(r"\1:\2", candidate)
+    candidate = _FRAC_SECONDS_RE.sub(
+        lambda m: "." + m.group(1)[:6].ljust(6, "0"),
+        candidate,
+    )
     try:
         dt = datetime.datetime.fromisoformat(candidate)
     except ValueError:
@@ -557,9 +602,23 @@ def _build_record_from_args(args: argparse.Namespace) -> dict[str, Any]:
             record["skill"] = args.skill
         return record
 
-    now = _iso_utc()
-    started_at = args.started_at or now
-    ended_at = args.ended_at or now
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    now = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    started_at = args.started_at if args.started_at is not None else now
+    if args.ended_at is not None:
+        ended_at = args.ended_at
+    else:
+        started_dt = _parse_iso_utc(started_at)
+        now_whole = now_dt.replace(microsecond=0)
+        if started_dt is not None and (now_whole < started_dt or started_dt.microsecond != 0):
+            end_dt = max(now_dt, started_dt)
+            ended_at = (
+                end_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+                if end_dt.microsecond != 0
+                else end_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            )
+        else:
+            ended_at = now
     record: dict[str, Any] = {
         "started_at": started_at,
         "ended_at": ended_at,
@@ -651,8 +710,15 @@ def cmd_append(args: argparse.Namespace) -> int:
     sdd_root = resolve_sdd_root(args.root)
     history_path = sdd_root / ".sdd" / "loop" / f"{args.skill}.history.jsonl"
     history_path.parent.mkdir(parents=True, exist_ok=True)
+    needs_leading_nl = False
+    if history_path.exists() and history_path.stat().st_size > 0:
+        with history_path.open("rb") as rf:
+            rf.seek(-1, os.SEEK_END)
+            needs_leading_nl = rf.read(1) != b"\n"
     line = json.dumps(record, separators=(",", ":"), allow_nan=False)
     with history_path.open("a", encoding="utf-8") as fh:
+        if needs_leading_nl:
+            fh.write("\n")
         fh.write(line + "\n")
     print(line)
     return 0

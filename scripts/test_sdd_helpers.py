@@ -1158,6 +1158,7 @@ class TestTelemetry(unittest.TestCase):
             wt_prunable = base / "wt-aaa-deleted"
             wt_main = base / "wt-main"
             wt_feat = base / "wt-feat"
+            wt_zzz = base / "wt-zzz"
             _init_repo(seed)
             _git(base, "clone", "--bare", str(seed), str(bare))
             # Add a worktree that sorts alphabetically first, then delete it so git marks it prunable.
@@ -1165,9 +1166,15 @@ class TestTelemetry(unittest.TestCase):
             shutil.rmtree(wt_prunable)
             _git(bare, "worktree", "add", str(wt_main), "main")
             _git(bare, "worktree", "add", "-b", "feature/bare-wt", str(wt_feat), "main")
-            # Enable worktreeConfig and override core.bare=false on wt_feat to verify common config is read.
+            # Configure core.bare=true in bare/config.worktree (with extensions.worktreeConfig=true)
+            # and unset core.bare in bare/config while verifying git -C wt_main status succeeds.
             _git(bare, "config", "extensions.worktreeConfig", "true")
+            _git(bare, "config", "--file", str(bare / "config.worktree"), "core.bare", "true")
+            _git(bare, "config", "--unset", "core.bare")
             _git(wt_feat, "config", "--worktree", "core.bare", "false")
+            _git(wt_main, "config", "--worktree", "core.bare", "false")
+            status_res = _git(wt_main, "status")
+            self.assertEqual(status_res.returncode, 0)
 
             for wt in (wt_main, wt_feat):
                 res = run_script(
@@ -1186,15 +1193,48 @@ class TestTelemetry(unittest.TestCase):
             self.assertFalse(wt_prunable.exists())
             self.assertFalse((bare / ".sdd").exists())
 
-            # Once another live worktree contains .sdd/loop, it takes precedence.
+            # An empty wt_feat/.sdd/loop MUST NOT hijack an active wt_main/.sdd/loop.
             (wt_feat / ".sdd" / "loop").mkdir(parents=True, exist_ok=True)
-            res_pref = run_script(
+            res_no_hijack = run_script(
                 TELEMETRY, "append", "--skill", "work",
                 "--chain-invoked", "false",
                 cwd=wt_main,
             )
-            self.assertEqual(res_pref.returncode, 0, res_pref.stderr)
-            self.assertTrue((wt_feat / ".sdd" / "loop" / "work.history.jsonl").is_file())
+            self.assertEqual(res_no_hijack.returncode, 0, res_no_hijack.stderr)
+            self.assertEqual(len(shared_history.read_text(encoding="utf-8").splitlines()), 3)
+            self.assertFalse((wt_feat / ".sdd" / "loop" / "work.history.jsonl").exists())
+
+            # When wt_main/.sdd is absent, a non-default worktree (wt-zzz) with .sdd/loop wins.
+            shutil.rmtree(wt_main / ".sdd")
+            shutil.rmtree(wt_feat / ".sdd")
+            _git(bare, "worktree", "add", "-b", "feature/zzz", str(wt_zzz), "main")
+            _git(wt_zzz, "config", "--worktree", "core.bare", "false")
+            (wt_zzz / ".sdd" / "loop").mkdir(parents=True, exist_ok=True)
+            res_zzz = run_script(
+                TELEMETRY, "append", "--skill", "work",
+                "--chain-invoked", "false",
+                cwd=wt_main,
+            )
+            self.assertEqual(res_zzz.returncode, 0, res_zzz.stderr)
+            self.assertTrue((wt_zzz / ".sdd" / "loop" / "work.history.jsonl").is_file())
+            self.assertFalse((wt_main / ".sdd" / "loop" / "work.history.jsonl").exists())
+
+            # Nested worktree inside wt_zzz/.sdd/worktrees/ must be excluded even if it has .sdd/loop.
+            nested_wt = wt_zzz / ".sdd" / "worktrees" / "feature" / "nested"
+            _git(bare, "worktree", "add", "-b", "feature/nested", str(nested_wt), "main")
+            _git(nested_wt, "config", "--worktree", "core.bare", "false")
+            (nested_wt / ".sdd" / "loop").mkdir(parents=True, exist_ok=True)
+            res_nested = run_script(
+                TELEMETRY, "append", "--skill", "work",
+                "--chain-invoked", "false",
+                cwd=nested_wt,
+            )
+            self.assertEqual(res_nested.returncode, 0, res_nested.stderr)
+            self.assertEqual(
+                len((wt_zzz / ".sdd" / "loop" / "work.history.jsonl").read_text(encoding="utf-8").splitlines()),
+                2,
+            )
+            self.assertFalse((nested_wt / ".sdd" / "loop" / "work.history.jsonl").exists())
 
     def test_validate_unicode_separator_empty_and_invalid_utf8(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1233,16 +1273,36 @@ class TestTelemetry(unittest.TestCase):
 
     def test_strict_iso_utc_and_ended_at_ordering(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            # Lowercase 'z' accepted
-            lower_z = self._valid_loop_record(
-                started_at="2026-12-28T20:00:00z",
-                ended_at="2026-12-28T20:05:00z",
-            )
-            res_z = run_script(
+            # Lowercase 'z' accepted, plus fractional seconds & compact offsets (Py 3.9+ compat)
+            for started, ended in (
+                ("2026-12-28T20:00:00z", "2026-12-28T20:05:00z"),
+                ("2026-12-28T20:00:00.1Z", "2026-12-28T20:00:00.123456789Z"),
+                ("2026-12-28t20:00:00.5+0200", "2026-12-28T18:00:01-0000"),
+            ):
+                with self.subTest(valid_ts=(started, ended)):
+                    rec = self._valid_loop_record(started_at=started, ended_at=ended)
+                    res_ok = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(rec),
+                    )
+                    self.assertEqual(res_ok.returncode, 0, f"{started}/{ended}: {res_ok.stderr}")
+
+            # Explicit empty --started-at / --ended-at fail validation with exit 1
+            for flag in ("--started-at", "--ended-at"):
+                with self.subTest(empty_flag=flag):
+                    res_empty = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        flag, "",
+                    )
+                    self.assertEqual(res_empty.returncode, 1, f"{flag}: {res_empty.stdout} {res_empty.stderr}")
+
+            # Sub-second --started-at with omitted --ended-at never truncates ended_at < started_at
+            now_subsec = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=999000)
+            res_subsec = run_script(
                 TELEMETRY, "append", "--skill", "work", "--root", tmp,
-                "--record-json", json.dumps(lower_z),
+                "--started-at", now_subsec.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
             )
-            self.assertEqual(res_z.returncode, 0, res_z.stderr)
+            self.assertEqual(res_subsec.returncode, 0, res_subsec.stderr)
 
             # Bare dates and naive timestamps rejected
             for bad_ts in ("20261228", "2026-12-28", "2026-12-28T20:00:00"):
@@ -1268,6 +1328,21 @@ class TestTelemetry(unittest.TestCase):
                     )
                     self.assertEqual(res.returncode, 1, f"{started}/{ended}: {res.stdout}")
                     self.assertIn("must be >= started_at", res.stderr)
+
+    def test_append_inserts_newline_when_existing_file_lacks_trailing_newline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            history = Path(tmp) / ".sdd" / "loop" / "work.history.jsonl"
+            history.parent.mkdir(parents=True, exist_ok=True)
+            first = json.dumps(self._valid_loop_record(iteration=1), separators=(",", ":"))
+            history.write_text(first, encoding="utf-8")  # intentionally no trailing newline
+            res = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(self._valid_loop_record(iteration=2)),
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            val = run_script(TELEMETRY, "validate", str(history))
+            self.assertEqual(val.returncode, 0, val.stderr)
+            self.assertEqual(len(history.read_text(encoding="utf-8").split("\n")[:-1]), 2)
 
 
 class TestStashGuard(unittest.TestCase):
