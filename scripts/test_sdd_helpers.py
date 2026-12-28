@@ -50,6 +50,7 @@ def _init_repo(repo_dir: Path) -> None:
     _git(repo_dir, "init", "-b", "main")
     _git(repo_dir, "config", "user.email", "test@example.com")
     _git(repo_dir, "config", "user.name", "Test User")
+    _git(repo_dir, "config", "commit.gpgsign", "false")
     (repo_dir / "README.md").write_text("hello\n", encoding="utf-8")
     _git(repo_dir, "add", "README.md")
     _git(repo_dir, "commit", "-m", "initial")
@@ -887,6 +888,274 @@ class TestTelemetry(unittest.TestCase):
                     )
                     self.assertEqual(res_bad.returncode, 1)
                     self.assertIn(f"active_worktrees[0].{field}", res_bad.stderr)
+
+    def test_empty_record_json_exits_2_without_writing_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for raw in ("", "   "):
+                with self.subTest(raw=raw):
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", raw,
+                    )
+                    self.assertEqual(res.returncode, 2, f"{res.stdout} {res.stderr}")
+                    history = Path(tmp) / ".sdd" / "loop" / "work.history.jsonl"
+                    self.assertFalse(history.exists())
+
+    def test_rejects_nan_infinity_negatives_float_tokens_and_fake_zero_cost(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # NaN / Infinity / -Infinity rejected via strict JSON parser
+            for bad_const in ("NaN", "Infinity", "-Infinity"):
+                with self.subTest(const=bad_const):
+                    raw_json = (
+                        '{"started_at":"2026-12-28T20:00:00Z","ended_at":"2026-12-28T20:05:00Z",'
+                        '"skill":"work","mode":"single-shot","outcome":"ok",'
+                        f'"dollars_this_iter":{bad_const}}}'
+                    )
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", raw_json,
+                    )
+                    self.assertEqual(res.returncode, 2, res.stderr)
+
+                    hist = Path(tmp) / f"bad-{bad_const}.history.jsonl"
+                    hist.write_text(raw_json + "\n", encoding="utf-8")
+                    val = run_script(TELEMETRY, "validate", str(hist), "--skill", "work")
+                    self.assertEqual(val.returncode, 1, val.stderr)
+                    self.assertIn("non-standard JSON numeric constant", val.stderr)
+
+            # --dollars NaN / inf / -inf rejected with exit 2
+            for bad_dollar in ("NaN", "inf", "-inf"):
+                with self.subTest(cli_dollar=bad_dollar):
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--dollars", bad_dollar,
+                    )
+                    self.assertEqual(res.returncode, 2, res.stderr)
+
+            # Negative tokens, float tokens, negative dollars, and budget_snapshot equivalents
+            bad_records: list[tuple[str, dict[str, object], str]] = [
+                (
+                    "neg_tokens_in",
+                    self._valid_loop_record(tokens_in_this_iter=-1),
+                    "tokens_in_this_iter",
+                ),
+                (
+                    "float_tokens_in",
+                    self._valid_loop_record(tokens_in_this_iter=12.5),
+                    "tokens_in_this_iter",
+                ),
+                (
+                    "bool_tokens_out",
+                    self._valid_loop_record(tokens_out_this_iter=True),
+                    "tokens_out_this_iter",
+                ),
+                (
+                    "float_tokens_out",
+                    self._valid_loop_record(tokens_out_this_iter=3.0),
+                    "tokens_out_this_iter",
+                ),
+                (
+                    "neg_dollars",
+                    self._valid_loop_record(dollars_this_iter=-0.01),
+                    "dollars_this_iter",
+                ),
+                (
+                    "bs_neg_tokens_in",
+                    self._valid_loop_record(budget_snapshot={"tokens_in": -5}),
+                    "budget_snapshot.tokens_in",
+                ),
+                (
+                    "bs_float_tokens_out",
+                    self._valid_loop_record(budget_snapshot={"tokens_out": 1.5}),
+                    "budget_snapshot.tokens_out",
+                ),
+                (
+                    "bs_neg_dollars",
+                    self._valid_loop_record(budget_snapshot={"dollars_estimate": -1.0}),
+                    "budget_snapshot.dollars_estimate",
+                ),
+                (
+                    "none_fake_zero_estimate",
+                    self._valid_loop_record(
+                        budget_snapshot={"rate_table_source": "none", "dollars_estimate": 0}
+                    ),
+                    "dollars_estimate MUST be null",
+                ),
+                (
+                    "none_fake_zero_iter_dollars",
+                    self._valid_loop_record(
+                        dollars_this_iter=0.0,
+                        budget_snapshot={"rate_table_source": "none", "dollars_estimate": None},
+                    ),
+                    "dollars_this_iter MUST be null",
+                ),
+            ]
+            for label, bad_rec, expected in bad_records:
+                with self.subTest(label=label):
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(bad_rec),
+                    )
+                    self.assertEqual(res.returncode, 1, f"{label}: {res.stdout} {res.stderr}")
+                    self.assertIn(expected, res.stderr)
+
+            # Valid rate_table_source: "none" with null dollars passes
+            valid_none = self._valid_loop_record(
+                tokens_in_this_iter=None,
+                tokens_out_this_iter=None,
+                dollars_this_iter=None,
+                budget_snapshot={
+                    "rate_table_source": "none",
+                    "tokens_in": None,
+                    "tokens_out": None,
+                    "dollars_estimate": None,
+                },
+            )
+            res_ok = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(valid_none),
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+    def test_chain_field_ownership_contradictions_and_cli_passthrough(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # skill=review forbids all top-level chain fields
+            for key, val in (
+                ("chain_invoked", False),
+                ("review_outcome", "approve"),
+                ("respond_invoked", False),
+                ("respond_invocation_status", "skipped"),
+            ):
+                with self.subTest(review_forbidden=key):
+                    rec = {
+                        "started_at": "2026-12-28T20:00:00Z",
+                        "ended_at": "2026-12-28T20:05:00Z",
+                        "skill": "review",
+                        "mode": "loop",
+                        "iteration": 1,
+                        "outcome": "ok",
+                        "gates": [],
+                        "stop_conditions_fired": [],
+                        "tracked_prs": [],
+                        "active_worktrees": [],
+                        key: val,
+                    }
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "review", "--root", tmp,
+                        "--record-json", json.dumps(rec),
+                    )
+                    self.assertEqual(res.returncode, 1, f"{key}: {res.stdout} {res.stderr}")
+                    self.assertIn("forbidden on skill='review'", res.stderr)
+
+            # skill=work without chain_invoked forbids review_outcome / respond_*
+            for key, val in (
+                ("review_outcome", "approve"),
+                ("respond_invoked", False),
+                ("respond_invocation_status", "skipped"),
+            ):
+                with self.subTest(work_missing_chain_key=key):
+                    rec = {
+                        "started_at": "2026-12-28T20:00:00Z",
+                        "ended_at": "2026-12-28T20:05:00Z",
+                        "skill": "work",
+                        "mode": "single-shot",
+                        "outcome": "ok",
+                        key: val,
+                    }
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(rec),
+                    )
+                    self.assertEqual(res.returncode, 1, f"{key}: {res.stdout} {res.stderr}")
+                    self.assertIn("MUST be omitted unless chain_invoked is true", res.stderr)
+
+            # Contradictory respond_invoked vs respond_invocation_status pairs
+            bad_true_skipped = self._valid_loop_record(
+                review_outcome="approve",
+                respond_invoked=True,
+                respond_invocation_status="skipped",
+            )
+            res_ts = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(bad_true_skipped),
+            )
+            self.assertEqual(res_ts.returncode, 1)
+            self.assertIn("MUST NOT be 'skipped' when respond_invoked is true", res_ts.stderr)
+
+            bad_false_accepted = self._valid_loop_record(
+                review_outcome="approve",
+                respond_invoked=False,
+                respond_invocation_status="accepted",
+            )
+            res_fa = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(bad_false_accepted),
+            )
+            self.assertEqual(res_fa.returncode, 1)
+            self.assertIn("MUST be 'skipped' when respond_invoked is false", res_fa.stderr)
+
+            # Explicitly passed CLI flags are never silently dropped
+            cli_errored_with_status = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--chain-invoked", "true",
+                "--review-outcome", "errored",
+                "--respond-invocation-status", "skipped",
+            )
+            self.assertEqual(cli_errored_with_status.returncode, 1)
+            self.assertIn("respond_invocation_status", cli_errored_with_status.stderr)
+
+            cli_no_chain_with_outcome = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--chain-invoked", "false",
+                "--review-outcome", "approve",
+            )
+            self.assertEqual(cli_no_chain_with_outcome.returncode, 1)
+            self.assertIn("review_outcome", cli_no_chain_with_outcome.stderr)
+
+            cli_bad_bool = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--chain-invoked", "true",
+                "--review-outcome", "approve",
+                "--respond-invoked", "maybe",
+            )
+            self.assertEqual(cli_bad_bool.returncode, 2)
+
+            cli_review_with_chain = run_script(
+                TELEMETRY, "append", "--skill", "review", "--root", tmp,
+                "--chain-invoked", "true",
+                "--review-outcome", "approve",
+            )
+            self.assertEqual(cli_review_with_chain.returncode, 1)
+            self.assertIn("forbidden on skill='review'", cli_review_with_chain.stderr)
+
+    def test_bare_repo_linked_worktrees_share_first_non_bare_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            seed = base / "seed"
+            bare = base / "repo.git"
+            wt1 = base / "wt-main"
+            wt2 = base / "wt-feat"
+            _init_repo(seed)
+            _git(base, "clone", "--bare", str(seed), str(bare))
+            _git(bare, "worktree", "add", str(wt1), "main")
+            _git(bare, "worktree", "add", "-b", "feature/bare-wt", str(wt2), "main")
+
+            for wt in (wt1, wt2):
+                res = run_script(
+                    TELEMETRY, "append", "--skill", "work",
+                    "--chain-invoked", "false",
+                    cwd=wt,
+                )
+                self.assertEqual(res.returncode, 0, f"{wt}: {res.stderr}")
+
+            # Both worktrees write to the first non-bare worktree from `git worktree list --porcelain`
+            # (git sorts linked worktrees alphabetically, so wt-feat precedes wt-main).
+            shared_history = wt2 / ".sdd" / "loop" / "work.history.jsonl"
+            self.assertTrue(shared_history.is_file())
+            lines = shared_history.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertFalse((wt1 / ".sdd" / "loop" / "work.history.jsonl").exists())
+            self.assertFalse((bare / ".sdd").exists())
 
 
 class TestStashGuard(unittest.TestCase):

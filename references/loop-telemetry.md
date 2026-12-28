@@ -2,7 +2,7 @@
 
 # Loop Telemetry and Resume Contract
 
-This reference defines the **per-iteration telemetry record** (`{sdd-root}/.sdd/loop/{skill}.history.jsonl`, resolved via `$(git rev-parse --path-format=absolute --git-common-dir)/..`), the **stdout status block** every iteration emits, and the **`--resume` reconciliation contract**. Use the bundled stdlib helper `python3 {plugin-root}/scripts/sdd-telemetry.py` (`append` / `validate`) rather than improvising inline JSON scripts. It complements `references/loop-primitives.md` (lease lockfile + `run_workflow` budget).
+This reference defines the **per-iteration telemetry record** (`{sdd-root}/.sdd/loop/{skill}.history.jsonl`, where `{sdd-root}` is resolved via `resolve_sdd_root` in `scripts/sdd-telemetry.py` — the primary non-bare worktree root, using `core.bare` + `git worktree list --porcelain` for bare-repo linked worktrees and `core.worktree` for linked worktrees of git submodules, falling back to `git rev-parse --show-toplevel`), the **stdout status block** every iteration emits, and the **`--resume` reconciliation contract**. Use the bundled stdlib helper `python3 {plugin-root}/scripts/sdd-telemetry.py` (`append` / `validate`) rather than improvising inline JSON scripts. It complements `references/loop-primitives.md` (lease lockfile + `run_workflow` budget).
 
 This is the implementation contract for SPEC-0020 story #140 and feeds the wiring stories #144, #145, and #148.
 

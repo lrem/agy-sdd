@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -78,6 +79,51 @@ ADR0039_TRACKED_PR_KEYS = (
     "fallback_reason",
     "post_stage2_ripple_checked",
 )
+NON_CHAIN_OUTCOME_KEYS = ("review_outcome", "respond_invoked", "respond_invocation_status")
+CHAIN_OUTCOME_KEYS = ("chain_invoked", *NON_CHAIN_OUTCOME_KEYS)
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-standard JSON numeric constant not allowed: {token!r}")
+
+
+def _loads_strict_json(raw: str) -> Any:
+    return json.loads(raw, parse_constant=_reject_json_constant)
+
+
+def _is_bare_repo() -> bool:
+    bare = subprocess.run(
+        ["git", "config", "--bool", "--get", "core.bare"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return bare.returncode == 0 and bare.stdout.strip().lower() == "true"
+
+
+def _first_non_bare_worktree() -> Path | None:
+    wt_list = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if wt_list.returncode != 0:
+        return None
+    current_wt: str | None = None
+    is_bare = False
+    for line in wt_list.stdout.splitlines() + [""]:
+        if line.startswith("worktree "):
+            current_wt = line[len("worktree "):].strip()
+            is_bare = False
+        elif line.strip() == "bare":
+            is_bare = True
+        elif not line.strip() and current_wt is not None:
+            if not is_bare:
+                return Path(current_wt).resolve()
+            current_wt = None
+            is_bare = False
+    return None
 
 
 def resolve_sdd_root(explicit_root: str | None = None) -> Path:
@@ -98,7 +144,11 @@ def resolve_sdd_root(explicit_root: str | None = None) -> Path:
     if gd.returncode == 0 and gcd.returncode == 0 and gd.stdout.strip() and gcd.stdout.strip():
         git_dir = Path(gd.stdout.strip()).resolve()
         common_dir = Path(gcd.stdout.strip()).resolve()
-        if git_dir != common_dir:
+        if _is_bare_repo():
+            first_wt = _first_non_bare_worktree()
+            if first_wt is not None:
+                return first_wt
+        elif git_dir != common_dir:
             if common_dir.name == ".git":
                 return common_dir.parent.resolve()
             cw = subprocess.run(
@@ -156,7 +206,19 @@ def _parse_opt_int(value: str | None) -> int | None:
 def _parse_opt_float(value: str | None) -> float | None:
     if value is None or value.strip().lower() in {"", "null", "none"}:
         return None
-    return float(value)
+    parsed = float(value)
+    if not math.isfinite(parsed):
+        raise ValueError(f"float value must be finite, got {value!r}")
+    return parsed
+
+
+def _is_finite_non_negative_number(value: Any) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+        and value >= 0
+    )
 
 
 def _is_non_empty_str(value: Any) -> bool:
@@ -229,17 +291,26 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
             if not isinstance(record.get(list_field), list):
                 errors.append(f"loop record requires list field {list_field!r}")
 
-    for key in ("tokens_in_this_iter", "tokens_out_this_iter", "dollars_this_iter"):
-        if key in record and record[key] is not None:
-            if isinstance(record[key], bool) or not isinstance(record[key], (int, float)):
-                errors.append(f"{key} must be number or null, got {type(record[key]).__name__}")
+    for key in ("tokens_in_this_iter", "tokens_out_this_iter"):
+        if key in record and record[key] is not None and not _is_non_negative_int(record[key]):
+            errors.append(f"{key} must be an integer >= 0 or null, got {record[key]!r}")
 
-    if "chain_invoked" in record:
+    if "dollars_this_iter" in record and record["dollars_this_iter"] is not None:
+        if not _is_finite_non_negative_number(record["dollars_this_iter"]):
+            errors.append(
+                f"dollars_this_iter must be a finite number >= 0 or null, got {record['dollars_this_iter']!r}"
+            )
+
+    if skill == "review":
+        for forbidden in CHAIN_OUTCOME_KEYS:
+            if forbidden in record:
+                errors.append(f"{forbidden} is forbidden on skill='review' records")
+    elif "chain_invoked" in record:
         chain_invoked = record["chain_invoked"]
         if not isinstance(chain_invoked, bool):
             errors.append("chain_invoked must be a boolean")
         elif not chain_invoked:
-            for forbidden in ("review_outcome", "respond_invoked", "respond_invocation_status"):
+            for forbidden in NON_CHAIN_OUTCOME_KEYS:
                 if forbidden in record:
                     errors.append(f"{forbidden} MUST be omitted when chain_invoked is false")
         else:
@@ -250,8 +321,9 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
                 )
             if "respond_invoked" not in record or not isinstance(record["respond_invoked"], bool):
                 errors.append("respond_invoked must be a boolean when chain_invoked is true")
+            ri = record.get("respond_invoked")
             if ro == "errored":
-                if record.get("respond_invoked") is not False:
+                if ri is not False:
                     errors.append("respond_invoked MUST be false when review_outcome is 'errored'")
                 if "respond_invocation_status" in record:
                     errors.append(
@@ -259,7 +331,7 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
                     )
             else:
                 if ro in {"needs-human", "interrupted"}:
-                    if record.get("respond_invoked") is not False:
+                    if ri is not False:
                         errors.append(
                             f"respond_invoked MUST be false when review_outcome is {ro!r}"
                         )
@@ -277,6 +349,18 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
                             f"invalid respond_invocation_status: {rs!r} "
                             f"(expected one of {sorted(VALID_RESPOND_STATUSES)})"
                         )
+                    elif ri is True and rs == "skipped":
+                        errors.append(
+                            "respond_invocation_status MUST NOT be 'skipped' when respond_invoked is true"
+                        )
+                    elif ri is False and rs != "skipped":
+                        errors.append(
+                            f"respond_invocation_status MUST be 'skipped' when respond_invoked is false (got {rs!r})"
+                        )
+    else:
+        for forbidden in NON_CHAIN_OUTCOME_KEYS:
+            if forbidden in record:
+                errors.append(f"{forbidden} MUST be omitted unless chain_invoked is true")
 
     if "tracked_prs" in record:
         tracked_prs = record["tracked_prs"]
@@ -383,20 +467,41 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
         bs = record["budget_snapshot"]
         if not isinstance(bs, dict):
             errors.append("budget_snapshot must be an object")
-        elif "rate_table_source" in bs and not _is_valid_rate_table_source(bs["rate_table_source"]):
-            errors.append(
-                f"budget_snapshot.rate_table_source invalid: {bs['rate_table_source']!r} "
-                "(expected 'none', 'claude-cli-json', '{memory-file} SDD config', "
-                "or '{memory-file} SDD config + claude-cli-json')"
-            )
+        else:
+            if "rate_table_source" in bs and not _is_valid_rate_table_source(bs["rate_table_source"]):
+                errors.append(
+                    f"budget_snapshot.rate_table_source invalid: {bs['rate_table_source']!r} "
+                    "(expected 'none', 'claude-cli-json', '{memory-file} SDD config', "
+                    "or '{memory-file} SDD config + claude-cli-json')"
+                )
+            for key in ("tokens_in", "tokens_out"):
+                if key in bs and bs[key] is not None and not _is_non_negative_int(bs[key]):
+                    errors.append(
+                        f"budget_snapshot.{key} must be an integer >= 0 or null, got {bs[key]!r}"
+                    )
+            if "dollars_estimate" in bs and bs["dollars_estimate"] is not None:
+                if not _is_finite_non_negative_number(bs["dollars_estimate"]):
+                    errors.append(
+                        "budget_snapshot.dollars_estimate must be a finite number >= 0 or null, "
+                        f"got {bs['dollars_estimate']!r}"
+                    )
+            if bs.get("rate_table_source") == "none":
+                if "dollars_estimate" in bs and bs["dollars_estimate"] is not None:
+                    errors.append(
+                        "budget_snapshot.dollars_estimate MUST be null when rate_table_source is 'none'"
+                    )
+                if "dollars_this_iter" in record and record["dollars_this_iter"] is not None:
+                    errors.append(
+                        "dollars_this_iter MUST be null when budget_snapshot.rate_table_source is 'none'"
+                    )
 
     return errors
 
 
 def _build_record_from_args(args: argparse.Namespace) -> dict[str, Any]:
-    if args.record_json:
+    if args.record_json is not None:
         raw = sys.stdin.read() if args.record_json == "-" else args.record_json
-        record = json.loads(raw)
+        record = _loads_strict_json(raw)
         if not isinstance(record, dict):
             raise ValueError("--record-json must decode to a JSON object")
         if "skill" not in record:
@@ -427,24 +532,26 @@ def _build_record_from_args(args: argparse.Namespace) -> dict[str, Any]:
     if args.head_sha:
         record["head_sha"] = args.head_sha
 
+    ci: bool | None = None
     if args.chain_invoked is not None:
         ci = _parse_bool(args.chain_invoked)
         record["chain_invoked"] = ci
-        if ci:
-            if args.review_outcome:
-                record["review_outcome"] = args.review_outcome
-            if args.respond_invoked is not None:
-                record["respond_invoked"] = _parse_bool(args.respond_invoked)
-            elif args.review_outcome in {"errored", "needs-human", "interrupted"}:
-                record["respond_invoked"] = False
-            if args.review_outcome != "errored":
-                if args.respond_invocation_status:
-                    record["respond_invocation_status"] = args.respond_invocation_status
-                elif args.review_outcome in {"needs-human", "interrupted"}:
-                    record["respond_invocation_status"] = "skipped"
+
+    if args.review_outcome is not None:
+        record["review_outcome"] = args.review_outcome
+
+    if args.respond_invoked is not None:
+        record["respond_invoked"] = _parse_bool(args.respond_invoked)
+    elif ci is True and args.review_outcome in {"errored", "needs-human", "interrupted"}:
+        record["respond_invoked"] = False
+
+    if args.respond_invocation_status is not None:
+        record["respond_invocation_status"] = args.respond_invocation_status
+    elif ci is True and args.review_outcome in {"needs-human", "interrupted"}:
+        record["respond_invocation_status"] = "skipped"
 
     if args.gates_json is not None:
-        record["gates"] = json.loads(args.gates_json)
+        record["gates"] = _loads_strict_json(args.gates_json)
     elif args.mode == "loop":
         record["gates"] = []
 
@@ -456,12 +563,12 @@ def _build_record_from_args(args: argparse.Namespace) -> dict[str, Any]:
         record["stop_conditions_fired"] = []
 
     if args.tracked_prs_json is not None:
-        record["tracked_prs"] = json.loads(args.tracked_prs_json)
+        record["tracked_prs"] = _loads_strict_json(args.tracked_prs_json)
     elif args.mode == "loop":
         record["tracked_prs"] = []
 
     if args.active_worktrees_json is not None:
-        record["active_worktrees"] = json.loads(args.active_worktrees_json)
+        record["active_worktrees"] = _loads_strict_json(args.active_worktrees_json)
     elif args.mode == "loop":
         record["active_worktrees"] = []
 
@@ -470,7 +577,7 @@ def _build_record_from_args(args: argparse.Namespace) -> dict[str, Any]:
         record.setdefault("agents_dispatched_this_iter", 0)
 
     if args.budget_snapshot_json is not None:
-        record["budget_snapshot"] = json.loads(args.budget_snapshot_json)
+        record["budget_snapshot"] = _loads_strict_json(args.budget_snapshot_json)
 
     return record
 
@@ -491,7 +598,7 @@ def cmd_append(args: argparse.Namespace) -> int:
     sdd_root = resolve_sdd_root(args.root)
     history_path = sdd_root / ".sdd" / "loop" / f"{args.skill}.history.jsonl"
     history_path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(record, separators=(",", ":"))
+    line = json.dumps(record, separators=(",", ":"), allow_nan=False)
     with history_path.open("a", encoding="utf-8") as fh:
         fh.write(line + "\n")
     print(line)
@@ -511,8 +618,8 @@ def cmd_validate(args: argparse.Namespace) -> int:
         if not raw.strip():
             continue
         try:
-            obj = json.loads(raw)
-        except json.JSONDecodeError as exc:
+            obj = _loads_strict_json(raw)
+        except (json.JSONDecodeError, ValueError) as exc:
             print(f"{path}:{line_no}: invalid JSON: {exc}", file=sys.stderr)
             failures += 1
             continue
