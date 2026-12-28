@@ -154,7 +154,7 @@ The line schema is enumerated normatively in spec.md ("Telemetry Schema"). Beyon
 
 - `tracked_prs[]` — one entry per PR the iteration interacted with, capturing `number`, `branch`, `head_sha_at_iteration_start`, `head_sha_at_iteration_end`, and `state_at_end`, plus (for PRs reviewed by `sdd-review`, omitted when `--no-chain` skipped review) the six ADR-0039 fields `review_outcome`, `ritual_rounds`, `bug_catcher_rounds`, `bug_catcher_backend`, `fallback_reason`, and `post_stage2_ripple_checked`. These fields exist so the resume contract can reconcile open PRs by SHA equality without external probing, so `sdd-review --loop` knows when to re-admit `"blocked-ci"` PRs or label-cleared holds on the same HEAD SHA, and so operators can audit Stage 1/Stage 2 convergence and backend fallbacks per PR.
 - `active_worktrees[]` — one entry per worktree left on disk (successful or failed), capturing `path`, `branch`, and `head_sha`. Failed-issue worktrees are preserved per `skills/work/SKILL.md` Rules; recording them in history lets resume report them without scanning the filesystem.
-- `chain_invoked` (bool), `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"errored"`), `respond_invoked` (bool), and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"`) — typed inputs for the post-PR chain pattern (per spec.md "Chain Outcome Telemetry"). When `--no-chain` is set, only `chain_invoked: false` is recorded; the other three fields are omitted. Deprecated `autofix_pr_*` keys are rejected by `scripts/sdd-telemetry.py`.
+- `chain_invoked` (bool), `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"`), `respond_invoked` (bool), and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"`) — typed inputs for the post-PR chain pattern (per spec.md "Chain Outcome Telemetry"). When `--no-chain` is set, only `chain_invoked: false` is recorded; the other three fields are omitted. Deprecated `autofix_pr_*` keys are rejected by `scripts/sdd-telemetry.py`.
 
 `comments_pushed` counts BOTH top-level review comments AND reply-to-comment messages — both consume tracker API rate limits and represent loop-driven activity, so a single counter that conflates the two is the faithful spend proxy in single-PR review mode (where `prs_touched` is informational and `comments_pushed`/`merges_attempted` carry the meaningful signal).
 
@@ -251,7 +251,7 @@ for wt in last_history_line.active_worktrees:
         emit_one_line_note(f"Worktree {wt.path} diverged or missing — leaving in place per worktree-preservation rule")
 ```
 
-The same SHA-equality check (refined by `tracked_prs[].review_outcome` and hold-label removal) covers `/sdd:review --loop`: if `remote_head_sha == head_sha_at_iteration_end`, `"blocked-ci"` PRs are re-checked once CI turns green, `"needs-human"` / `"errored"` PRs remain held only while their hold label (`needs-human-follow-up` / `chain-failed-pre-autofix`) is present, and `"changes-requested"` / `"approve"` PRs defer until new commits arrive.
+The same SHA-equality check (refined by the most recent `history.jsonl` record for PR `#N` and hold-label removal) covers `/sdd:review --loop` and `sdd-work --loop` PR draining: skipped/deferred open PRs carry forward their last `review_outcome`; if `remote_head_sha == head_sha_at_iteration_end`, `"blocked-ci"` and `"interrupted"` PRs are re-admitted, `"needs-human"` / `"errored"` PRs remain held only while their hold label (`needs-human-follow-up` / `chain-failed-pre-autofix`, applied directly by `sdd-review`) is present, and `"changes-requested"` / `"approve"` PRs defer until new commits arrive.
 
 Worktrees with no associated open PR are reported (one-line note per worktree) but never auto-cleaned, consistent with `skills/work/SKILL.md` Rules.
 
@@ -277,7 +277,7 @@ State machine: `qmd_failures_consecutive` is incremented when a tick exits with 
 | Force-Unlock | `--lock=force` and lockfile present | "Force-unlock previous iteration's lock? This may corrupt in-flight work." | `yes`, `no`, `stop` | `yes`: reap lock and continue. `no`: skip this tick. `stop`: halt. |
 | Repeated Failure | Same issue/PR failed in two consecutive iterations with the same root cause | "Issue/PR #N failed twice with: {root-cause}. Skip, retry once more, or stop the loop?" | `skip`, `retry`, `stop` | `skip`: defer #N for the rest of the run. `retry`: dispatch one more attempt. `stop`: halt. |
 
-All six gates are re-evaluated on every tick. There is no debounce.
+All six ADR-0028 iteration-entry gates are re-evaluated on every tick (no debounce). In addition, `--resume` uses the `resume-divergence` drift gate, and unattended `sdd-review` runs record per-PR holds with `name: "max-rounds-reached"` or `"bug-catcher-runtime-error"` and `answer: "hold"` (non-halting — only `"stop"` triggers Condition #10).
 
 ## Post-PR Chain Pattern
 
@@ -297,15 +297,17 @@ sequenceDiagram
     W-->>W: record chain_invoked=false and exit
   else chain enabled (default)
     W->>R: invoke sdd-review X (wait &lt;= CI Wait Min; Stage 1 + Stage 2 per ADR-0039)
-    R-->>W: review_outcome in {approve, changes-requested, needs-human, blocked-ci, errored}
+    R-->>W: review_outcome in {approve, changes-requested, needs-human, blocked-ci, interrupted, errored}
     alt review_outcome == errored
-      W->>GH: add chain-failed-pre-autofix label
+      W->>GH: ensure chain-failed-pre-autofix label
       W-->>W: record respond_invoked=false (omit status) and exit
     else review_outcome == needs-human
-      W->>GH: add needs-human-follow-up label
+      W->>GH: ensure needs-human-follow-up label
       W-->>W: record respond_invoked=false, status=skipped and exit (no unreviewed push)
+    else review_outcome == interrupted
+      W-->>W: record respond_invoked=false, status=skipped (drain on next tick / --resume)
     else review_outcome == blocked-ci (pending timeout)
-      W-->>W: record respond_invoked=false, status=skipped and exit
+      W-->>W: record respond_invoked=false, status=skipped (drain on next tick)
     else review_outcome == blocked-ci (initial CI failed)
       W->>A: bounded CI-fix pass (max 1)
       opt CI green within CI Wait Min
@@ -322,7 +324,7 @@ PR creation itself is never blocked by chain failures.
 
 ### Cost accounting
 
-Each chain invocation is metered by its own tool's cost surface. `sdd-work` does NOT double-count `sdd-review`'s or `sdd-respond`'s tokens against its own budget; those costs accrue under the invoked command's accounting. What `sdd-work` does record in `history.jsonl` is the *event* of invocation (`chain_invoked`, `review_outcome`, `respond_invoked`, `respond_invocation_status`) so users correlating cost spikes after the fact can map them back to the iteration that opened the PR. The chain is therefore visible in telemetry as an event but not as a token line item — consistent with how nested skill invocations are billed elsewhere in the plugin.
+Under `sdd-work --loop`, `sdd-review` and `sdd-respond` execute against the **active `work.budget.json`** (no separate `review.budget.json` is written, avoiding double-counting). `sdd-review` folds `claude -p --output-format json` `total_cost_usd` (or `usage` tokens × `#### Loop Cost Rates`) and any `run_workflow` subagent token costs directly into `work.budget.json`'s `dollars_estimate`, and enforces `minutes_elapsed` and `dollars_estimate` ceilings (passing `--max-budget-usd <remaining>`) before **every** Stage 1 and Stage 2 round. `sdd-work` also records the chain invocation events (`chain_invoked`, `review_outcome`, `respond_invoked`, `respond_invocation_status`) in `work.history.jsonl`.
 
 ### Interaction with --loop
 

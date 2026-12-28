@@ -44,7 +44,7 @@ ADR-0039 reshapes the reviewer half of `sdd-review` after four recurring classes
 
 ### 3. Headless Claude Code (Opus, High effort) primary with policy-gated `Gemini Carbon (High)` fallback
 
-**Choice**: Default Stage 2 to `claude -p --model opus --effort high --output-format json --json-schema '<verdict-schema>' --no-session-persistence --safe-mode --disallowedTools "Edit,Write,NotebookEdit"` (plus `--max-budget-usd <remaining>` when `--loop` has `max_dollars > 0`) via `run_command` (`BypassSandbox: true`, `cwd = {pr-worktree-path}`, enforced timeout `Bug Catcher Timeout Minutes = 15` via Python `subprocess.run`). Under `ask-on-error`, auto-fall back to `Gemini Carbon (High)` when `claude` is absent, prompt interactively (or hold with `review_outcome: "needs-human"` and `gates[]` `answer: "hold"` in unattended `--loop`) when installed `claude` fails; under `never`, return `review_outcome: "errored"`.
+**Choice**: Default Stage 2 to `claude -p --model opus --effort high --output-format json --json-schema '<verdict-schema>' --no-session-persistence --safe-mode --allowedTools "Read,Grep,Glob,Bash" --disallowedTools "Edit,Write,NotebookEdit"` (plus `--max-budget-usd <remaining>` under any active `--loop` budget when `max_dollars > 0`) via `run_command` (`BypassSandbox: true`, `cwd = {pr-worktree-path}`, enforced timeout `Bug Catcher Timeout Minutes = 15` via Python `subprocess.run`). Reject non-empty `permission_denials` / `is_error` / `subtype != "success"` (never accepting `"CLEAN"` on exit `0`); map `error_max_budget_usd` directly to `cost_budget` (`review_outcome: "interrupted"`). Under `ask-on-error`, auto-fall back to `Gemini Carbon (High)` when `claude` is absent, prompt interactively (or apply `needs-human-follow-up` with `gates[]` `answer: "hold"` in unattended `--loop`) when installed `claude` fails; under `never`, apply `chain-failed-pre-autofix` and return `review_outcome: "errored"`.
 **Rationale**: Antigravity's `invoke_subagent.Model` enum does not currently expose Claude models, so a Gemini or Orchestrator parent cannot cross-spawn an in-harness Claude Opus subagent. Invoking `claude -p` headlessly delivers cross-model and cross-harness diversity. Differentiating "not installed" (smooth auto-fallback) from "installed but broken" (explicit visibility) prevents silently masking auth expiry, quota exhaustion, or misconfiguration while keeping zero-config installs functional.
 **Alternatives considered**:
 - Always auto-fallback on any failure: Silently masks expired auth or exhausted Claude Code quota
@@ -52,7 +52,7 @@ ADR-0039 reshapes the reviewer half of `sdd-review` after four recurring classes
 
 ### 4. Multi-round convergence (`1..Max Rounds`), declined-item digest, and bounded ripple check
 
-**Choice**: Allow both Stage 1 and Stage 2 to iterate up to `Max Rounds` (default `10`, overridable via `--max-rounds N`) using a fresh cold reviewer instance each round. Pass a stage-scoped declined-item digest (`file:line` or artifact ID + 1–2 sentence factual rebuttal) on Round `k > 1` for **both** Stage 1 and Stage 2 (hard non-waivable checks excluded). Pause at Round `Max Rounds` (defaulting to `needs-human-follow-up` with `gates[]` `answer: "hold"` in unattended `--loop`). Track `stage1_approved_sha` and `stage2_approved_sha`: skip the post-Stage-2 ripple check whenever `current_head_sha == stage1_approved_sha`; when commits were pushed, run at most `2` post-Stage-2 `flash` ripple passes (verified doc/comment-only edits on pass `2` are exempt from re-running Stage 2) and at most `1` code-editing re-entry into Stage 2 continuing cumulative `bug_catcher_rounds`.
+**Choice**: Allow both Stage 1 and Stage 2 to iterate up to `Max Rounds` (default `10`, overridable via `--max-rounds N`) using a fresh cold reviewer instance each round. Pass a stage-scoped declined-item digest (`file:line` or artifact ID + 1–2 sentence factual rebuttal) on Round `k > 1` for **both** Stage 1 and Stage 2 (hard non-waivable checks excluded). Pause at Round `Max Rounds` (defaulting to `needs-human-follow-up` with `gates[]` `answer: "hold"` in unattended `--loop`). Track `stage1_approved_sha` and `stage2_approved_sha`: skip the post-Stage-2 ripple check whenever `current_head_sha == stage1_approved_sha`; when commits were pushed, run at most `2` post-Stage-2 `flash` ripple passes (only edits strictly matching `Passive Doc Globs` are exempt from re-running Stage 2 on pass `2`; edits to `skills/**`, `references/**`, or code/scripts/tests/config trigger at most `1` re-entry into Stage 2 continuing cumulative `bug_catcher_rounds`).
 **Rationale**: Fix commits pushed after a review frequently leave defects partially resolved or introduce new bugs; ADR-0010's 1-round cap stopped right when fresh verification mattered most. Starting each round cold avoids confirmation bias on the reviewer's prior narrative, while the declined-item digest prevents infinite loops over intentional spec-backed trade-offs. Skipping the post-Stage-2 ripple check when Stage 2 Round 1 made zero edits keeps the clean-PR fast path inexpensive.
 **Alternatives considered**:
 - Single round per ADR-0010: Leaves fix-commit regressions and secondary bugs uncaught
@@ -87,11 +87,12 @@ flowchart TD
     S1Gate -->|"Override"| BE{"Stage 2 Backend?"}
 
     S1Ok -->|"Yes"| BE
-    BE -->|"claude-code &amp; ready"| Opus["claude -p (Opus, High, JSON, timeout)"]
-    BE -->|"claude-code absent (never)"| Err["Return errored"]
+    BE -->|"claude-code &amp; ready"| Opus["claude -p (Opus, High, JSON, allowedTools, timeout)"]
+    BE -->|"claude-code absent (never)"| Err["Return errored (+ label)"]
     BE -->|"claude-code absent (fallback)"| FallWarn["Warn + fallback_reason: claude-cli-absent"]
-    BE -->|"claude-code error (never)"| Err
-    BE -->|"claude-code error (ask)"| ErrMode{"Interactive?"}
+    BE -->|"error_max_budget_usd"| CostStop["Return interrupted (cost_budget stop)"]
+    BE -->|"claude-code error / denials (never)"| Err
+    BE -->|"claude-code error / denials (ask)"| ErrMode{"Interactive?"}
     ErrMode -->|"No (--loop)"| Human
     ErrMode -->|"Yes"| AskErr["Ask User (Carbon / retry / hold)"]
     AskErr -->|"Retry"| Opus
@@ -117,8 +118,8 @@ flowchart TD
     Pushed -->|"Yes (pass &lt;= 2)"| Ripple["Final cold Stage 1 ripple check (flash)"]
     Ripple --> RipOk{"Ripple clean?"}
     RipOk -->|"Yes"| MergeGate
-    RipOk -->|"Doc-only fix (pass &lt; 2)"| Ripple
-    RipOk -->|"Code fix (re-entry &lt; 1 &amp; cum &lt; Max)"| BE
+    RipOk -->|"Passive doc only (pass &lt; 2)"| Ripple
+    RipOk -->|"Non-passive edit (re-entry &lt; 1 &amp; cum &lt; Max)"| BE
     RipOk -->|"Cap reached"| Human
 
     MergeGate -->|"Yes"| Manual["Approved, pending manual merge / BLOCKED handoff"]
@@ -164,9 +165,9 @@ sequenceDiagram
         end
     end
 
-    opt HEAD != stage1_approved_sha (max 2 passes, max 1 code re-entry)
+    opt HEAD != stage1_approved_sha (max 2 passes, max 1 non-passive re-entry)
         Lead->>Ritual: Final cold ripple check on final HEAD SHA
-        Ritual-->>Lead: CLEAN (or doc fix pass 2; code edit re-enters Stage 2 once)
+        Ritual-->>Lead: CLEAN (or Passive Doc Globs pass 2; non-passive edit re-enters Stage 2 once)
     end
 
     Lead->>Tracker: Submit APPROVE verdict, check mergeStateStatus, merge if allowed
@@ -189,6 +190,7 @@ sequenceDiagram
 - **Bug Catcher Fallback**: ask-on-error
 - **Bug Catcher Timeout Minutes**: 15
 - **CI Wait Minutes**: 10
+- **Passive Doc Globs**: docs/**, README.md, CHANGELOG.md, LICENSE*
 - **Max Rounds**: 10
 ```
 
@@ -199,7 +201,7 @@ sequenceDiagram
 - **Concurrent `claude -p` runs may trigger provider rate limits** → Users encountering throttling can reduce `Max Pairs` (or pass `--pairs 1`); errors follow the documented fallback policy cleanly rather than hanging or corrupting worktrees.
 - **Dynamic probes could accidentally leave files in the worktree** → Mandatory post-probe `git status --porcelain` check reverts tracked modifications and removes untracked probe files with a warning.
 - **Looping forever on disputed findings** → Defect-only threshold, declined-item digest on Round `k > 1`, and the Round-`Max Rounds` (`10`) user escalation valve bound every PR.
-- **Worktree drift or uncommitted state** → Responders `git pull` and verify branch identity; failed/unresolved PR worktrees are always preserved even when `Auto Cleanup = true`.
+- **Worktree drift or uncommitted state** → Lead and Responder sync via `git worktree list --porcelain` (`reset --hard` when attached, `checkout --detach` when detached, `-B` for stale local branches, never `git pull`) and push via `HEAD:refs/heads/{branch-name}`; failed/unresolved PR worktrees are always preserved even when `Auto Cleanup = true`.
 - **Tracker API rate limits and merge conflicts** → Per-pair sequential handling naturally paces API calls; single-PR failures and merge conflicts are isolated and reported without halting the batch.
 
 ## Migration Plan

@@ -46,11 +46,18 @@ Chosen option: **"Option 3 — Staged two-reviewer pipeline with cold-context su
 
 Both reviewers SHALL execute as separate subagents or processes with fresh cold context — never inline inside an `sdd-work` worker or lead turn (including `N == 1` single-issue runs) — **except** when subagent spawning itself fails at the harness level, triggering degraded **comment-only sequential fallback**. In degraded sequential fallback, `sdd-review` MUST warn that cold-context isolation was unavailable, inspect diffs via `--name-only` plus targeted excerpts, post findings strictly as `COMMENT` reviews (never `APPROVE`), MUST NOT auto-fix or merge, and MUST exit with `review_outcome: "needs-human"` (`needs-human-follow-up`, `bug_catcher_backend: "skipped"`).
 
-When subagents are available, reviewers receive zero author narrative or happy-path summaries — only diff, `{pr-worktree-path}`, and artifact pointers. Before Stage 1 Round 1, the lead resolves `{pr-worktree-path}` via `git worktree list --porcelain` (reusing the lead checkout on `sdd-work` `N == 1` in-place worktrees, reusing `.sdd/worktrees/{branch-name}`, adding a worktree if absent, or using `git worktree add --detach` if the branch is checked out in an external worktree outside the lead workspace). Because Antigravity `Workspace: "inherit"` starts in the lead workspace rather than `{pr-worktree-path}`, both Stage 1 and Stage 2 prompts MUST pass the absolute `{pr-worktree-path}` and target it on every read, search, and probe.
+When subagents are available, reviewers receive zero author narrative or happy-path summaries — only diff, `{pr-worktree-path}`, and artifact pointers. Before Stage 1 Round 1, the lead fetches `git fetch origin refs/heads/{branch-name}:refs/remotes/origin/{branch-name}` and resolves `{pr-worktree-path}` (`target_path = {lead-workspace}/.sdd/worktrees/{branch-name}`) via `git worktree list --porcelain`:
+
+1. `{lead-workspace}` has `refs/heads/{branch-name}` checked out (`sdd-work` `N == 1` in-place): verify clean `git status --porcelain`, sync to `remote_head_sha` (`merge --ff-only` / `reset --hard` when clean).
+2. `target_path` already exists in `git worktree list --porcelain` (whether attached to `refs/heads/{branch-name}` OR `detached`): verify clean `git status --porcelain`; run `git -C {target_path} reset --hard {remote_head_sha}` if attached, or `git -C {target_path} checkout --detach {remote_head_sha}` if detached (never re-run `git worktree add` on an existing `target_path`).
+3. `refs/heads/{branch-name}` is not checked out in any worktree: run `git worktree add -B {branch-name} {target_path} {remote_head_sha}` (`-B` advances any stale local branch ref to `remote_head_sha`).
+4. `refs/heads/{branch-name}` is checked out in an external worktree outside `{lead-workspace}`: run `git worktree add --detach {target_path} {remote_head_sha}`.
+
+Because Antigravity `Workspace: "inherit"` starts in the lead workspace rather than `{pr-worktree-path}`, both Stage 1 and Stage 2 prompts MUST pass the absolute `{pr-worktree-path}` and target it on every read, search, and probe. Responders never run `git pull`; they sync via the rules above and push via `git -C {pr-worktree-path} push origin HEAD:refs/heads/{branch-name}` (works identically in attached and detached worktrees).
 
 * **Lead-owned pre-review gates** (run deterministically before Stage 1 spawns):
-  * **Conflict-marker gate** (`scripts/sdd-check-conflicts.py --diff -`): zero-tolerance; exit `1` rejects immediately (`review_outcome: "changes-requested"`, skipping Stage 1, Stage 2, and Responder); exit `2` is treated as an input/diff error (`review_outcome: "errored"`), never clean.
-  * **Entry CI gate**: if `0` checks are configured, treat as passing; if checks are pending, wait up to `CI Wait Minutes` (default `10`); if still pending or red on entry, stop without spawning Stage 1, Stage 2, or `sdd-review`'s internal Responder and return `review_outcome: "blocked-ci"`.
+  * **Conflict-marker gate** (`scripts/sdd-check-conflicts.py --diff -`): zero-tolerance; exit `1` rejects immediately (`review_outcome: "changes-requested"`, skipping Stage 1, Stage 2, and Responder); exit `2` is treated as an input/diff error (`review_outcome: "errored"`, applying `chain-failed-pre-autofix` when tracker API is reachable), never clean. Also re-run after **every Responder push** before launching the next Stage 1, Stage 2, or ripple round or merging.
+  * **Entry CI gate**: if checks are empty, inspect whether CI workflow files (`.github/workflows/*.{yml,yaml}`, `.gitlab-ci.yml`, `.gitea/workflows/*.{yml,yaml}`) or required checks exist; if none exist, treat as passing immediately; if they do exist, poll every ~5s for up to a **30-second check-registration grace window** (within `CI Wait Minutes`) before treating zero registered checks as non-triggered/passing. If checks are pending, wait up to `CI Wait Minutes` (default `10`); if still pending or red on entry, stop without spawning Stage 1, Stage 2, or `sdd-review`'s internal Responder and return `review_outcome: "blocked-ci"`.
 * **Stage 1 — SDD Ritual Reviewer** (cheap tier, default `Model: "flash"` via `invoke_subagent` with `Workspace: "inherit"`):
   * Checks spec acceptance criteria, governing ADR compliance, `qmd` missing-reference retrieval (`{repo}-adrs`, `{repo}-issues`), constitution rule-citation verification (ADR-0037), and **cross-artifact ripple analysis** (checking `{pr-worktree-path}` to verify whether touched code, CLI flags, schemas, or skills contradict or require matching updates in governing specs, ADRs, references, evals, or `docs-site` pages).
   * Removes the explicit instruction to hunt for regressions or general code quality, **without forbidding** it from reporting bugs or regressions noticed opportunistically — any real defect caught on the cheap pass is accepted and fixed before Stage 2 spends frontier quota.
@@ -78,18 +85,21 @@ The `sdd-review` lead owns all tracker interactions — posting reviews/comments
 
 Antigravity's `invoke_subagent.Model` enum (`inherit`, `flash_lite`, `flash`, `pro`, `Gemini Neon/Carbon/Helium/Hydrogen`, `Orchestrator`) does not currently expose Claude models, so a Gemini or Orchestrator parent session cannot cross-spawn an in-harness Claude Opus subagent directly. Therefore:
 
-* **Primary backend**: `sdd-review` invokes Claude Code headlessly via `run_command` (with `BypassSandbox: true`, required for `~/.claude` auth and Anthropic API access) rooted in `cwd = {pr-worktree-path}` as a fresh cold process running **Claude Opus** with **High effort**: `claude -p --model <Bug Catcher Model> --effort <Bug Catcher Effort> --output-format json --json-schema '<verdict-schema>' --no-session-persistence --safe-mode --disallowedTools "Edit,Write,NotebookEdit"` (plus `--max-budget-usd <remaining_dollars>` under `--loop` when `max_dollars > 0` and remaining budget is known). Wall-clock timeout is enforced via Python `subprocess.run(..., timeout=Bug Catcher Timeout Minutes * 60)` (default `15` minutes), never GNU `timeout`. Parse `total_cost_usd` and `usage` (`input_tokens`, `output_tokens`) from the JSON result envelope for telemetry and `--max-dollars` accounting.
+* **Primary backend**: `sdd-review` invokes Claude Code headlessly via `run_command` (with `BypassSandbox: true`, required for `~/.claude` auth and Anthropic API access) rooted in `cwd = {pr-worktree-path}` as a fresh cold process running **Claude Opus** with **High effort**: `claude -p --model <Bug Catcher Model> --effort <Bug Catcher Effort> --output-format json --json-schema '<verdict-schema>' --no-session-persistence --safe-mode --allowedTools "Read,Grep,Glob,Bash" --disallowedTools "Edit,Write,NotebookEdit"` (plus `--max-budget-usd <remaining_dollars>` under any active `--loop` budget when `max_dollars > 0` and remaining budget is known). Wall-clock timeout is enforced via Python `subprocess.run(..., timeout=Bug Catcher Timeout Minutes * 60)` (default `15` minutes), never GNU `timeout`. Before accepting any verdict, inspect the JSON result envelope:
+  * If `subtype == "error_max_budget_usd"`: fold `total_cost_usd` into `dollars_estimate`, record `review_outcome: "interrupted"`, and trigger **`SPEC-0020` Cost Budget Stop (Condition #12)** immediately — MUST NOT classify as a runtime failure, MUST NOT fall back to Carbon (even under `always`), and MUST NOT prompt to retry.
+  * If `permission_denials` is non-empty (`len(permission_denials) > 0`), `is_error == true`, or `subtype != "success"`: MUST NOT accept `"CLEAN"` (even on exit code `0`); treat as a runtime error under the `Bug Catcher Fallback` policy below (quoting denied tools/commands).
+  * Otherwise parse `total_cost_usd` and `usage` (`input_tokens`, `output_tokens`) for telemetry and `--max-dollars` accounting.
 * **Fallback backend**: `invoke_subagent` with `Model: "Gemini Carbon (High)"` (`Workspace: "inherit"`, explicitly targeting `{pr-worktree-path}`), receiving the identical SDD-free Bug Catcher prompt and structured output schema.
-* **Differentiated fallback policy**:
-  * When `Bug Catcher Fallback: never`: BOTH absent `claude` CLI and installed-`claude` runtime failure halt review on that PR with **`review_outcome: "errored"`** (never `"needs-human"`).
+* **Differentiated fallback policy** (`sdd-review` itself applies hold/error labels directly in ALL modes — standalone, `--loop`, and Post-PR Chain):
+  * When `Bug Catcher Fallback: never`: BOTH absent `claude` CLI and installed-`claude` runtime failure halt review on that PR with **`review_outcome: "errored"`** (never `"needs-human"`), applying `chain-failed-pre-autofix` when the tracker API is reachable.
   * When `claude` CLI is **absent** (`command -v claude` fails) under `ask-on-error` or `always`: **auto-fallback** immediately to `Gemini Carbon (High)`, emitting a visible warning in the report and recording `fallback_reason: "claude-cli-absent"` in telemetry.
-  * When `claude` CLI **is installed** but fails at runtime (auth error, quota exhaustion, timeout, sandbox/permission denial, or non-zero exit):
+  * When `claude` CLI **is installed** but fails at runtime (auth error, quota exhaustion, timeout, non-empty `permission_denials`, or non-zero exit — excluding `error_max_budget_usd`):
     * **Interactive sessions** (`ask-on-error`): **pause and ask the user** via `ask_question` with the captured error, offering: *(1) Fall back to `Gemini Carbon (High)` (this round or remainder of run)*, *(2) Retry Claude Code after resolving the issue*, or *(3) Stop and leave the PR as `needs-human-follow-up` (`review_outcome: "needs-human"`)*.
     * **Unattended `--loop` sessions** (`ask-on-error`): follow ADR-0028's conservative gate posture — do not silently mask a broken installed `claude` setup; mark the PR `needs-human-follow-up` (`review_outcome: "needs-human"`) and record `gates[]` with `name: "bug-catcher-runtime-error"`, `answer: "hold"` (which holds only that PR rather than halting the entire loop). Override with `Review > Bug Catcher Fallback: always` to auto-fallback on runtime errors.
 
 ### Sub-decision 4: Staged Gating, Multi-Round Convergence (10-Round Cap), Cold Context, and Bounded Ripple Check
 
-This decision explicitly amends **both** ADR-0010's 1-round review-response limit **and** ADR-0030 Sub-decision 2 / Confirmation #7 (plus ADR-0028's per-tick 1-round wording): `sdd-work` still invokes `sdd-review` once per PR (or once more after an initial CI fix on a newly opened PR), and that single `sdd-review` invocation runs the bounded two-stage convergence pipeline below.
+This decision (together with ADR-0038) explicitly amends **ADR-0010**'s 1-round review-response limit, **ADR-0030** Sub-decisions 2, 4, and 6 and Confirmations #2, #6, and #7 (including stopping cleanly on `"needs-human"` without invoking `sdd-respond`, adding `"blocked-ci"` / `"interrupted"`, and updating telemetry fields), and **ADR-0028**'s per-tick 1-round wording: `sdd-work` still invokes `sdd-review` once per PR (or once more after an initial CI fix or later-tick drain of `"blocked-ci"` / `"interrupted"` PRs), and that single `sdd-review` invocation runs the bounded two-stage convergence pipeline below.
 
 The lead tracks `stage1_approved_sha` (the HEAD SHA that last passed Stage 1 `CLEAN`, or was explicitly overridden at Stage 1 Round `Max Rounds`) and `stage2_approved_sha` (the HEAD SHA that last passed Stage 2 `CLEAN`, or where the user chose `"Approve and merge anyway"` at Stage 2 Round `Max Rounds`). Merge checks run only when `current_head_sha == stage1_approved_sha == stage2_approved_sha` with green CI.
 
@@ -99,10 +109,10 @@ The lead tracks `stage1_approved_sha` (the HEAD SHA that last passed Stage 1 `CL
 4. **Round-`Max Rounds` convergence safety valve**: If Round `Max Rounds` of Stage 2 still finds a new or unresolved bug, halt automatic iteration and prompt the user via `ask_question`: *(a) Continue for another `N` rounds (default `+5`)*, *(b) Stop and mark the PR `needs-human-follow-up` (`review_outcome: "needs-human"`)*, or *(c) Approve and merge anyway* (sets `stage2_approved_sha = current_head_sha` and routes through step 5's `current_head_sha == stage1_approved_sha` check — NOT straight to merge — if Stage 2 pushed commits earlier). In unattended `--loop` runs, take `(b)` (`needs-human-follow-up`, no merge) and record `gates[]` with `name: "max-rounds-reached"`, `answer: "hold"`.
 5. **Bounded conditional post-Stage-2 ripple check**:
    * **Zero-commit fast path**: Whenever Stage 2 exits to ripple/merge evaluation (whether `CLEAN` on Round 1, `CLEAN` on Round `k > 1` after declining all findings with zero commits, OR `"Approve and merge anyway"` with zero commits) and **`current_head_sha == stage1_approved_sha`**, skip Stage 1 (`post_stage2_ripple_checked: false`) and proceed directly to merge checks.
-   * **When `current_head_sha != stage1_approved_sha` (1+ Responder commits pushed since Stage 1 approved)**: Run a cold Stage 1 (`flash`) ritual & ripple check on `current_head_sha` (`post_stage2_ripple_checked: true`), bounded by **at most `2` post-Stage-2 ripple checks** and **at most `1` code-editing ripple re-entry into Stage 2**:
+   * **When `current_head_sha != stage1_approved_sha` (1+ Responder commits pushed since Stage 1 approved)**: Run a cold Stage 1 (`flash`) ritual & ripple check on `current_head_sha` (`post_stage2_ripple_checked: true`), bounded by **at most `2` post-Stage-2 ripple checks** and **at most `1` non-passive-doc ripple re-entry into Stage 2**:
      * If `CLEAN`: set `stage1_approved_sha = current_head_sha` and proceed to merge checks.
-     * If findings require **verified non-executable doc/markdown/comment-only** edits (no executable code, scripts, tests, schemas, or CI workflows touched): Responder pushes the doc-only fix, CI passes, and Stage 1 runs pass `2` of `2`. If `CLEAN`, set `stage1_approved_sha = stage2_approved_sha = current_head_sha` (doc/comment-only edits are exempt from re-running Stage 2) and proceed to merge checks; if still unresolved on pass `2`, escalate (`ask_question` interactive / `needs-human-follow-up` hold in `--loop`).
-     * If a ripple fix modifies **any executable code, script, test, or config**: re-enter Stage 2 continuing the **cumulative `bug_catcher_rounds` counter** (still bounded by `Max Rounds`, never resetting to `0`, and allowing at most `1` code-editing ripple re-entry per pipeline). If cumulative `bug_catcher_rounds >= Max Rounds` or a second code-editing ripple occurs, halt at the escalation gate instead of looping.
+     * If **every** path in `git diff --name-only {stage2_approved_sha}..{current_head_sha}` matches `Review > Passive Doc Globs` (default `docs/**, README.md, CHANGELOG.md, LICENSE*` — explicitly excluding `skills/**`, `references/**`, `scripts/**`, `evals/**`, `templates/**`, `docs-site/**`, `AGENTS.md`, `GEMINI.md`, `CLAUDE.md`, and all code/script/test/config files): Responder pushes the passive-doc fix, CI + conflict rescan pass, and Stage 1 runs pass `2` of `2`. If `CLEAN`, set `stage1_approved_sha = stage2_approved_sha = current_head_sha` (passive-doc-only edits are exempt from re-running Stage 2) and proceed to merge checks; if still unresolved on pass `2`, escalate (`ask_question` interactive / `needs-human-follow-up` hold in `--loop`).
+     * If **any** path in the ripple fix falls outside `Passive Doc Globs` (executable code, scripts, tests, config, OR executable plugin markdown such as `skills/**` and `references/**`): re-enter Stage 2 continuing the **cumulative `bug_catcher_rounds` counter** (never resetting to `0`, and allowing at most `1` non-passive ripple re-entry per pipeline). If cumulative `bug_catcher_rounds >= Max Rounds` or a second non-passive ripple occurs, halt at the escalation gate instead of looping.
 
 ### Sub-decision 5: Configuration and Loop / Post-PR Chain Telemetry
 
@@ -117,9 +127,10 @@ Extend `### SDD Configuration` → `#### Review` (ADR-0015) with optional keys a
 | `Bug Catcher Fallback` | `ask-on-error` | `ask-on-error` (auto-fallback when absent, prompt on error), `always`, or `never` (`errored`) |
 | `Bug Catcher Timeout Minutes` | `15` | Per-invocation wall-clock timeout enforced via Python `subprocess.run(..., timeout=...)` |
 | `CI Wait Minutes` | `10` | Bounded wait ceiling for pending CI checks before returning `blocked-ci` |
+| `Passive Doc Globs` | `docs/**, README.md, CHANGELOG.md, LICENSE*` | Strict allowlist of passive-doc paths exempt from re-running Stage 2 after a post-Stage-2 ripple fix |
 | `Max Rounds` | `10` | Per-stage round cap before prompting the user |
 
-In `sdd-work`'s Post-PR Chain (ADR-0030) and `sdd-review --loop` (ADR-0028), each PR review invocation executes this two-stage pipeline bounded by `Max Rounds` (`10`) and active `--loop` wall-clock and dollar ceilings (checked **before every Stage 1 and Stage 2 round**, not only at tick boundaries, using `total_cost_usd` / `usage` from `claude -p --output-format json`). Telemetry (`history.jsonl` `tracked_prs[]`) records `review_outcome`, `ritual_rounds`, `bug_catcher_rounds`, `bug_catcher_backend`, `fallback_reason`, and `post_stage2_ripple_checked`.
+Whenever `sdd-review` runs under an active `--loop` budget (both standalone `sdd-review --loop` and `sdd-work --loop`'s Post-PR Chain), each review invocation enforces `Max Rounds` (`10`) and active wall-clock/dollar ceilings (checked **before every Stage 1 and Stage 2 round**, folding `total_cost_usd` / `usage` from `claude -p --output-format json` directly into the active `budget.json`). Telemetry (`history.jsonl` `tracked_prs[]`) records `review_outcome` (including `"blocked-ci"` and `"interrupted"`), `ritual_rounds`, `bug_catcher_rounds`, `bug_catcher_backend`, `fallback_reason`, and `post_stage2_ripple_checked`.
 
 ### Consequences
 
@@ -141,9 +152,9 @@ Implementation will be confirmed by:
 2. `skills/sdd-review/SKILL.md` dispatches Stage 1 (cheap `flash` SDD Ritual Reviewer, including cross-artifact ripple checks and with explicit regression-hunting removed without forbidding opportunistic catches) and Stage 2 (SDD-free, read/test-only Adversarial Bug Catcher) as separate cold-context subagents/processes, with the lead owning all tracker posts and Responder dispatches.
 3. `skills/sdd-work/SKILL.md` removes inline `N == 1` self-review in the Post-PR Chain so every opened PR enters the cold two-stage review pipeline unless `--no-chain` or `--dry-run` is set.
 4. `references/antigravity-runtime.md` and `references/shared-patterns.md` document the `#### Review` configuration keys, `claude -p --model opus --effort high` invocation pattern, and `Gemini Carbon (High)` fallback.
-5. `references/loop-telemetry.md` and `scripts/sdd-telemetry.py` accept `review_outcome` (including `"blocked-ci"`), `ritual_rounds`, `bug_catcher_rounds`, `bug_catcher_backend`, `fallback_reason`, and `post_stage2_ripple_checked` inside `tracked_prs[]`, plus non-halting `gates[]` `answer: "hold"`.
-6. Tests or evals verify: (a) absent `claude` auto-falls back to `Gemini Carbon (High)` with `fallback_reason: "claude-cli-absent"`; (b) installed-but-failing `claude` prompts in interactive mode and holds as `needs-human-follow-up` (`answer: "hold"`) in unattended `--loop`; (c) `Bug Catcher Fallback: never` returns `review_outcome: "errored"`; (d) Round `Max Rounds` triggers the user escalation valve.
-7. Tests or evals verify that zero commits since `stage1_approved_sha` (Round 1 `CLEAN`, Round `k > 1` declined-only `CLEAN`, or `"Merge anyway"` with zero commits) skip the post-Stage-2 Stage 1 ripple pass, whereas commits pushed since `stage1_approved_sha` trigger the bounded ripple pass (max `2` passes, max `1` code-editing Stage 2 re-entry on cumulative `bug_catcher_rounds`).
+5. `references/loop-telemetry.md` and `scripts/sdd-telemetry.py` accept `review_outcome` (including `"blocked-ci"` and `"interrupted"`), `ritual_rounds`, `bug_catcher_rounds`, `bug_catcher_backend`, `fallback_reason`, and `post_stage2_ripple_checked` inside `tracked_prs[]`, plus non-halting `gates[]` `answer: "hold"`.
+6. Tests or evals verify: (a) absent `claude` auto-falls back to `Gemini Carbon (High)` with `fallback_reason: "claude-cli-absent"`; (b) installed-but-failing `claude` (incl. non-empty `permission_denials` even on exit `0`) prompts in interactive mode and holds as `needs-human-follow-up` (`answer: "hold"`) in unattended `--loop`; (c) `error_max_budget_usd` maps directly to `cost_budget` (`review_outcome: "interrupted"`) without falling back to Carbon; (d) `Bug Catcher Fallback: never` returns `review_outcome: "errored"` with `chain-failed-pre-autofix`; (e) Round `Max Rounds` triggers the user escalation valve.
+7. Tests or evals verify that zero commits since `stage1_approved_sha` (Round 1 `CLEAN`, Round `k > 1` declined-only `CLEAN`, or `"Merge anyway"` with zero commits) skip the post-Stage-2 Stage 1 ripple pass, whereas commits pushed since `stage1_approved_sha` trigger the bounded ripple pass (max `2` passes; only `Passive Doc Globs` edits exempt from Stage 2 re-run; edits to `skills/**`, `references/**`, or code allow max `1` Stage 2 re-entry on cumulative `bug_catcher_rounds`).
 8. `evals/` includes at least one seeded defect case (unverified CLI flag, empty-stdin false negative, or Bash 3.2 `set -u` failure) asserting Stage 2 catches it statically or dynamically without SDD-ritual distraction.
 
 ## Pros and Cons of the Options
@@ -204,11 +215,12 @@ flowchart TD
     S1Gate -->|"Override"| Backend{"Claude Code CLI Ready?"}
     S1Check -->|"Yes"| Backend
 
-    Backend -->|"Yes"| Opus["Stage 2: claude -p (Opus, High, JSON, timeout)"]
-    Backend -->|"Absent (never)"| Err["Return errored"]
+    Backend -->|"Yes"| Opus["Stage 2: claude -p (Opus, High, JSON, allowedTools, timeout)"]
+    Backend -->|"Absent (never)"| Err["Return errored (+ label)"]
     Backend -->|"Absent (fallback)"| WarnFall["Warn + fallback_reason: claude-cli-absent"]
-    Backend -->|"Installed error (never)"| Err
-    Backend -->|"Installed error (ask)"| ErrGate{"Interactive?"}
+    Backend -->|"error_max_budget_usd"| CostStop["Return interrupted (cost_budget stop)"]
+    Backend -->|"Installed error / denials (never)"| Err
+    Backend -->|"Installed error / denials (ask)"| ErrGate{"Interactive?"}
     ErrGate -->|"No (--loop)"| Human
     ErrGate -->|"Yes"| AskFall["Ask User (Carbon / retry / hold)"]
     AskFall -->|"Retry"| Opus
@@ -230,8 +242,8 @@ flowchart TD
     Pushed -->|"Yes (pass &lt;= 2)"| Ripple["Final Cold Stage 1 Ripple Check (flash)"]
     Ripple --> RippleOk{"Ripple Clean?"}
     RippleOk -->|"Yes"| MergeCheck
-    RippleOk -->|"Doc-only fix (pass &lt; 2)"| Ripple
-    RippleOk -->|"Code fix (re-entry &lt; 1 &amp; cum &lt; Max)"| Backend
+    RippleOk -->|"Passive doc only (pass &lt; 2)"| Ripple
+    RippleOk -->|"Non-passive edit (re-entry &lt; 1 &amp; cum &lt; Max)"| Backend
     RippleOk -->|"Cap reached"| Human
 
     MergeCheck -->|"Yes"| Pending["Approved, Pending Manual Merge"]
@@ -264,9 +276,9 @@ sequenceDiagram
         Responder-->>Lead: Pushed fix + declined digest + CI green
     end
 
-    opt HEAD != stage1_approved_sha (max 2 passes, max 1 code re-entry)
+    opt HEAD != stage1_approved_sha (max 2 passes, max 1 non-passive re-entry)
         Lead->>Ritual: Final cold ripple check on final HEAD SHA
-        Ritual-->>Lead: CLEAN (or doc fix pass 2; code edit re-enters Stage 2 once)
+        Ritual-->>Lead: CLEAN (or Passive Doc Globs pass 2; non-passive edit re-enters Stage 2 once)
     end
 
     Lead->>Tracker: Submit APPROVE verdict and merge (if permitted)
@@ -276,6 +288,6 @@ sequenceDiagram
 
 * **Extends ADR-0010** (Parallel PR Review and Response Skill): Keeps adaptive pairs, worktree reuse, tracker support, parent epic auto-closure, `--dry-run`, and `--no-merge`, while replacing the single-reviewer 1-round protocol with the two-stage `Max Rounds`-capped pipeline.
 * **Extends ADR-0028** (`/loop` Autonomous Mode) and **governs SPEC-0020**: Unattended `--loop` runs take conservative `needs-human-follow-up` (`gates[]` `answer: "hold"`) defaults at `Max Rounds` gates and on installed-but-failing `claude` CLI errors under `ask-on-error`, check wall-clock/dollar ceilings before every Stage 1 and Stage 2 round, and record the 6 per-PR review telemetry fields in `tracked_prs[]`.
-* **Extends ADR-0030** (Post-PR Chain in `sdd-work`): Amends Sub-decision 2 and Confirmation #7 to replace the 1-round limit inside `sdd-review` with this bounded two-stage pipeline, removes inline `N == 1` self-review, adds `"blocked-ci"` handling for newly opened PRs, and stops cleanly on `"needs-human"` without running `sdd-respond`.
+* **Extends ADR-0030** (Post-PR Chain in `sdd-work`): Amends Sub-decisions 2, 4, and 6 and Confirmations #2, #6, and #7 to replace the 1-round limit inside `sdd-review` with this bounded two-stage pipeline, removes inline `N == 1` self-review, adds `"blocked-ci"` / `"interrupted"` handling and later-tick draining in `sdd-work --loop`, stops cleanly on `"needs-human"` without running `sdd-respond`, and folds `claude -p` cost into the active `work.budget.json`.
 * **Extends ADR-0038** (Antigravity-Native Port): Records the current `invoke_subagent.Model` enum constraint (no Claude models exposed) and defines the headless `claude -p` bridge with `Gemini Carbon (High)` fallback.
 * **Related to ADR-0034** (`sdd-respond`) and **ADR-0037** (SDD Constitution): `sdd-respond` remains the author-side counterpart for external feedback, and constitution rule-citation verification stays strictly inside Stage 1 so Stage 2 remains SDD-free.

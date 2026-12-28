@@ -41,6 +41,8 @@ How should `/sdd:work` integrate this chain? Specifically: does it run on every 
 
 ## Decision Outcome
 
+> **Note:** Sub-decisions 2, 3–4, and 6, Confirmations #2, #6, and #7, and the `needs-human` branch in the flowchart below are amended by ADR-0038 and ADR-0039 — see **More Information** below and `SPEC-0020` for the current normative contract.
+
 Chosen option: **"Option 4 — Chain into `/sdd:review` then `/autofix-pr`"**, because it is the only option that captures both the bounded-architectural-judgment shape and the open-ended-maintenance shape without duplicating either. Option 1 punts the user's stated problem. Option 2 leaves CI/conflict drift on the user. Option 3 skips spec-compliance review (the entire point of an SDD plugin). Option 5 makes single-shot `/sdd:work` invocations second-class — the user explicitly framed the chain as part of the natural post-PR follow-up, not as a `--loop`-only feature.
 
 The chain is: PR open → `/sdd:review` (one round, ADR-0010-bounded) → `/autofix-pr` invoked once (open-ended, runs in its own lifecycle) → `/sdd:work` exits. `/sdd:work` does NOT wait on `/autofix-pr` to merge the PR; the built-in handles that asynchronously.
@@ -224,7 +226,11 @@ flowchart LR
 
 ## More Information
 
-* **Extended by ADR-0039**: Replaces ADR-0010's single review-response pass inside `/sdd:review` (Sub-decision 2 and Confirmation #7) with ADR-0039's bounded two-stage convergence pipeline; `/sdd:work` still invokes `/sdd:review` as a single bounded review stage (plus at most one re-invocation after an initial CI fix on a newly opened PR) rather than an unbounded outer loop.
+* **Extended by ADR-0038 and ADR-0039**: Amends Sub-decision 2, Sub-decision 4, Sub-decision 6, Confirmations #2, #6, and #7, and the `needs-human` flowchart branch:
+  * Replaces ADR-0010's single review-response pass inside `/sdd:review` (Sub-decision 2, Confirmation #7) with ADR-0039's bounded two-stage convergence pipeline; `/sdd:work` still invokes `/sdd:review` as a single bounded review stage (plus at most one re-invocation after an initial CI fix on a newly opened PR, or on a `"blocked-ci"` / `"interrupted"` PR drained on a later tick).
+  * Replaces `/autofix-pr` with `sdd-respond` / inline CI-fix (ADR-0038), adds `review_outcome` values `"blocked-ci"` and `"interrupted"`, and updates telemetry fields to `respond_invoked`, `respond_invocation_status`, and `tracked_prs[]` review fields (Sub-decision 6, Confirmation #6).
+  * Stops cleanly on `review_outcome: "needs-human"` (applying `needs-human-follow-up`, skipping `sdd-respond`, and pushing no unreviewed commits) rather than proceeding to autofix (Sub-decision 4, Confirmation #2).
+  * Folds `claude -p --output-format json` `total_cost_usd` directly into the active `work.budget.json` under `sdd-work --loop` and enforces wall-clock/dollar ceilings before every Stage 1 and Stage 2 round.
 * **Extends ADR-0028** (Loop Autonomous Mode) by defining the per-PR follow-up shape inside each loop iteration. ADR-0028 governs *whether* an iteration runs (gates, budgets, stop conditions); this ADR governs *what happens to the PR after it opens* within an iteration. The two compose without contradiction: ADR-0028's gates fire before the iteration body; this ADR's chain runs as part of the iteration body.
 * **Related to ADR-0010** (Parallel PR Review and Response Skill). The chain invokes `/sdd:review` exactly once per PR; ADR-0010's one-round invariant is preserved by construction. This ADR does NOT modify `/sdd:review`'s internal contract.
 * **Related to ADR-0024** (qmd as Hard Dependency), Sub-decision 2 framing. The "missing dependency" failure mode for `/autofix-pr` follows ADR-0024's pattern: surface the missing dependency clearly, document the user-facing remediation (in this case, "upgrade Claude Code"), do NOT silently degrade. The remediation differs from ADR-0024's qmd case (no install command — the user must update their Claude Code) but the failure-mode shape is the same.
