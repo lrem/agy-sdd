@@ -134,4 +134,4 @@ These findings were reclassified by the Architect as artifacts that need updatin
 
 After the report, ask the user in plain text (or with `ask_question` if offering choices such as P1-only vs. P1+P2 vs. skip): "Want me to create tracker issues for the P1 and P2 themes? I'll use your configured tracker and follow the standard issue format."
 
-If the user says yes, follow the tracker detection and issue creation flow from `sdd-plan` steps 4–5. Each theme becomes one story issue with findings as the task checklist. P1 themes get priority label `p1`; P2 themes get priority label `p2`.
+If the user says yes, follow the tracker detection and issue creation flow from `sdd-plan` steps 4–5. Before writing any finding into a tracker issue body, **convert any local `file:///abs/path#LNN` links back to repo-relative paths (`src/path/file.ts:NN`)** so local usernames and host paths never leak into the tracker. Each theme becomes one story issue with findings as the task checklist. P1 themes get priority label `p1`; P2 themes get priority label `p2`.

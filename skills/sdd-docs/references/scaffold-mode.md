@@ -26,6 +26,6 @@ Creates a standalone Docusaurus site at `docs-site/`.
    ```
    If `.gitignore` already exists, append any missing entries with `edit_file`.
 
-6. **Report and offer to start**: Tell the user what was created, then ask in plain text: "Docs site created! Want me to start the dev server? (`cd docs-site && npm run start`)"
+6. **Report and offer live preview**: Tell the user what was created, then ask via `ask_question` (or plain text): "Docs site created! Want me to start the dev server (`cd docs-site && npm run start`) and open it in Antigravity's browser pane?" If accepted, start the dev server via `run_command` with `IsDaemon: true`, then delegate opening the local URL (e.g., `http://localhost:3000` or the configured `baseUrl`) to Antigravity's built-in `browser` subagent (`invoke_subagent(..., TypeName: "browser", Model: "flash", Role: "Docs Site Previewer")`).
 
 After completion, proceed to **Step 4: Create Manifest** (back in SKILL.md).

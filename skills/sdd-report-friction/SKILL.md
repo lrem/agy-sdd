@@ -32,6 +32,14 @@ This skill is for **significant** friction with the SDD plugin specifically — 
 
 ## Process
 
+### Step 0: Parse arguments
+
+Extract optional flags from the user's request:
+- `--from-file <path>`: Read a user-edited issue/comment body from `<path>` via `read_file` (if missing, report the error and stop). Skip Steps 2–3 (threshold & drafting), still run Step 5 sanitization scan on the loaded body, run Step 6 duplicate search unless `--comment-on` is already set, and require Step 7 approval before Step 8 submission.
+- `--title "<title>"`: Override the issue title (new issues only; ignored with `--comment-on`). When `--from-file` is used without `--title`, derive the title from: (1) the first `# ` H1 heading, else (2) the first non-empty line under `## Friction summary`, else (3) the first non-empty non-heading line — capped at ~80 chars.
+- `--comment-on <N>`: Post the approved body as a comment on existing issue `#{N}` on `lrem/agy-sdd` (`gh issue comment {N}`) instead of opening a new issue (skip Step 4 label selection; still show the complete sanitized body in Step 7 for explicit approval).
+- `--label <name>`: Override the auto-classified secondary label (`bug` / `documentation` / `enhancement` / `usability`).
+
 ### Step 1: Preflight — verify gh CLI is available and authenticated
 
 Run these checks in order via `run_command`. If any fails, stop and report the specific remediation.
@@ -39,6 +47,7 @@ Run these checks in order via `run_command`. If any fails, stop and report the s
 1. `command -v gh >/dev/null 2>&1` — if missing, output: "The `gh` CLI is not installed. Install from https://cli.github.com/ and re-run." Stop.
 2. `gh auth status 2>&1` — if not authenticated, output: "`gh` is not authenticated. Run `gh auth login` and re-run." Stop.
 3. Verify network access to the SDD repo: `gh repo view lrem/agy-sdd --json name >/dev/null 2>&1`. If this fails, the user lacks read access to the repo OR the network is down. Output: "Cannot reach `lrem/agy-sdd` via gh. Check network and that your GitHub account can read the repo." Stop.
+4. **Check per-conversation throttle marker** at `<Artifact Directory Path>/scratch/sdd-friction-filed` (falling back to `/tmp/sdd-friction-filed-{cwd-hash}` only when no Artifact Directory is active). If it exists, warn: "You already filed an issue this conversation ({prior URL}). File another only if it's a distinctly different friction." Proceed only if the user confirms. Do NOT use this throttle to refuse — the user always wins.
 
 ### Step 2: Self-evaluate against the qualification threshold
 
@@ -71,9 +80,12 @@ If the user's request contains `--label <name>`, use that as the second label an
 
 This matters because `gh issue create --label` is atomic: if any named label does not exist, the command fails and **no issue is created at all**. Applied naively, a missing label turns a complete, sanitized, user-approved friction report into nothing. So treat labelling as try-then-omit, never try-then-create:
 
-1. Attempt the create with both labels (Step 7).
-2. If it fails and the error names a label (`could not add label: 'x' not found`), retry the identical command with `--label` flags removed.
-3. On success via the fallback, tell the user which labels could not be applied and that the issue was filed without them. Do not retry a third time, and do not attempt `gh label create`.
+1. Attempt the create with both labels (Step 7/8).
+2. If it fails and the error names a single missing label (`could not add label: '{missing}' not found`), retry once keeping the **other** valid label:
+   - If `skill-friction` is missing, retry with `--label {second-label}` alone.
+   - If `{second-label}` is missing, retry with `--label skill-friction` alone.
+3. Only drop all `--label` flags if both labels fail or the error does not identify a single missing label.
+4. On success via fallback, tell the user which label(s) could not be applied. Do not retry again, and do not attempt `gh label create`.
 
 Never drop, truncate, or summarize the body to work around a label failure. An unlabelled issue with the full report is a good outcome; a missing issue is not.
 
@@ -116,11 +128,13 @@ Surface the top 3 results to the user. If a near-match exists (semantic match on
 
 ### Step 7: User prompt — show the entire submission
 
-Offer the choice with `ask_question` with the full proposed issue rendered inline, or print the same options as a plain-text numbered list and wait for the answer. The prompt text MUST include the *complete* body (not a summary), the labels that will be applied, and any sanitization warnings. Options:
+When running interactively in Antigravity with an active `<Artifact Directory Path>`, write the complete sanitized draft to `<Artifact Directory Path>/sdd-friction-draft.md` via `write_file` with `ArtifactMetadata: { UserFacing: true, RequestFeedback: true, Summary: "Sanitized friction report draft for lrem/agy-sdd" }`, reference the Artifact link, and present the decision via `ask_question`. When no Artifact Directory is active, render the full sanitized body inline with the layout below.
+
+Offer the choice with `ask_question` or a plain-text numbered list and wait for the answer. The prompt MUST expose the *complete* body (not a summary), the labels that will be applied (or target issue `#{N}` for `--comment-on`), and any sanitization warnings. Options:
 
 1. **Submit as drafted (Recommended once reviewed)** — proceeds to Step 8 with the body exactly as shown
-2. **Edit then submit** — write the body to `/tmp/sdd-friction-{timestamp}.md` with `write_file`, output the path and instruction "Edit this file, then re-run `sdd-report-friction --from-file /tmp/sdd-friction-{timestamp}.md`". Stop.
-3. **Comment on existing issue #{N}** (only when duplicate search surfaced a match) — proceeds to Step 8 with `--comment-on {N}` instead of opening a new issue
+2. **Edit then submit** — write the body to `<Artifact Directory Path>/scratch/sdd-friction-{timestamp}.md` (falling back to `/tmp/sdd-friction-{timestamp}.md` only when no Artifact Directory is active) with `write_file`, output the path and instruction "Edit this file, then re-run `sdd-report-friction --from-file <path>`" (appending `--comment-on {N}` if targeting an existing issue). Stop.
+3. **Comment on existing issue #{N}** (only when duplicate search surfaced a match and `--comment-on` is not already set) — proceeds to Step 8 with `--comment-on {N}` instead of opening a new issue
 4. **Skip filing** — output "Friction noted but not filed per user choice." Stop.
 
 Show the prompt with this layout:
@@ -129,6 +143,7 @@ Show the prompt with this layout:
 ## Proposed issue submission
 
 **Repository**: lrem/agy-sdd
+**Title**: {derived or --title issue title; omit for --comment-on}
 **Labels**: skill-friction, {second-label}
 
 ### Sanitization
@@ -153,27 +168,22 @@ The user MUST see the entire sanitized body — not a summary. The body shown IS
 
 ### Step 8: Execute the chosen action
 
+Always write the **final approved, sanitized body** to `<Artifact Directory Path>/scratch/sdd-friction-{timestamp}.md` (falling back to `/tmp/sdd-friction-{timestamp}.md` only when no Artifact Directory is active) and pass that path via `--body-file` — never pass the raw `--from-file` path directly, so Step 5 redactions are guaranteed to apply.
+
 #### Submit a new issue
 
 ```bash
 gh issue create \
   --repo lrem/agy-sdd \
-  --title "{first line of the friction summary, capped at ~80 chars}" \
-  --body-file /tmp/sdd-friction-{timestamp}.md \
+  --title "{--title, derived title for --from-file, or first line of friction summary, capped at ~80 chars}" \
+  --body-file "{draft-file}" \
   --label skill-friction \
   --label {second-label}
 ```
 
-If that fails with a label error (`could not add label: '{name}' not found`), **no issue was created** — the command is atomic. Retry once, identical but unlabelled, per Step 4's try-then-omit rule:
+If that fails with a label error (`could not add label: '{name}' not found`), **no issue was created** — the command is atomic. Retry once per Step 4's partial-preservation rule: keep the valid label when only one label is missing (dropping only the missing label), and drop all `--label` flags only if both fail or the error doesn't name a single missing label.
 
-```bash
-gh issue create \
-  --repo lrem/agy-sdd \
-  --title "{first line of the friction summary, capped at ~80 chars}" \
-  --body-file /tmp/sdd-friction-{timestamp}.md
-```
-
-Then tell the user the issue was filed without labels, and name the ones that could not be applied. Do not attempt `gh label create` — filing from your own project means you almost certainly lack write access here, and the 404 costs a round-trip without changing the outcome.
+Then tell the user which label(s) could not be applied. Do not attempt `gh label create` — filing from your own project means you almost certainly lack write access here, and the 404 costs a round-trip without changing the outcome.
 
 Capture the URL of the created issue from gh's output. Report it to the user.
 
@@ -182,16 +192,14 @@ Capture the URL of the created issue from gh's output. Report it to the user.
 ```bash
 gh issue comment {N} \
   --repo lrem/agy-sdd \
-  --body-file /tmp/sdd-friction-{timestamp}.md
+  --body-file "{draft-file}"
 ```
 
 Capture the comment URL from gh's output. Report it to the user.
 
-### Step 9: Throttle marker
+### Step 9: Write throttle marker
 
-Write a marker file to `/tmp/sdd-friction-filed-{session-id}` so a second invocation in the same session can detect the prior filing. On second invocation, warn: "You already filed an issue this session ({prior URL}). File another only if it's a distinctly different friction." Then proceed if the user confirms.
-
-Do NOT use this throttle to refuse — the user always wins.
+After Step 8 succeeds, write the filed URL to the conversation-scoped marker file at `<Artifact Directory Path>/scratch/sdd-friction-filed` (falling back to `/tmp/sdd-friction-filed-{cwd-hash}` only when no Artifact Directory is active) so Step 1 can warn on a subsequent invocation in the same conversation.
 
 ### Step 10: Final report
 
@@ -201,7 +209,7 @@ Do NOT use this throttle to refuse — the user always wins.
 {New issue created OR Comment added to existing issue}
 
 - **URL**: {gh's returned URL}
-- **Labels**: skill-friction, {second-label}
+- **Labels**: {labels actually applied, or "n/a (comment)" for --comment-on / "none (unavailable)" if all dropped}
 - **Repo**: lrem/agy-sdd
 
 The maintainer will see this in the `lrem/agy-sdd` issue tracker. No further action needed unless they reply asking for clarification.
@@ -218,10 +226,10 @@ The maintainer will see this in the `lrem/agy-sdd` issue tracker. No further act
 ```
 ## Issue Body Saved for Editing
 
-Wrote the proposed body to `/tmp/sdd-friction-{timestamp}.md`.
+Wrote the proposed body to `{draft-file}`.
 
 Edit it, then re-run:
-`sdd-report-friction --from-file /tmp/sdd-friction-{timestamp}.md`
+`sdd-report-friction --from-file {draft-file}`
 
 Or, if you decide not to file after editing, just delete the file.
 ```

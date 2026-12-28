@@ -128,7 +128,7 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
 
    **PRD Status Gates** (from `static_checks.py`, per ADR-0036 and SPEC-0037; skip entirely only when `metadata.prd_dir_present` is `false` **and** `metadata.has_prd_findings` is `false`): PRDs are optional and client-facing-only, so **never report an ADR or spec for having no upstream PRD** — absence of a PRD is never a finding (ADR-0036 commitment 1). Include all `PRD Compliance` findings from Step 3b (`prd-committed-no-governs`, `prd-shipped-no-spec` `[CRITICAL]`, `prd-shipped-unmet-criteria` `[CRITICAL]`, `prd-unresolved-open-questions`, `prd-non-ears-criterion`, `prd-invalid-status`, `prd-invalid-filename`, `prd-misplaced-in-specs`).
 
-6. **Produce the audit report** using the standard format:
+6. **Produce the audit report** using the standard format below. Format local file paths in findings tables as clickable GitHub-style `file://` links (`[basename](file:///abs/path#LNN)` or `[basename](file:///abs/path)` without a line number) instead of bare `src/path/file.ts:45` strings **for local display only** — whenever findings are copied into tracker issues (`sdd-audit --scrum` Phase 6), PR bodies, or any shared output, convert them back to repo-relative paths (`src/path/file.ts:45`) so local usernames and host paths never leak. When running interactively in Antigravity with an active conversation `<Artifact Directory Path>`, write extensive multi-section audit reports to `<Artifact Directory Path>/sdd-audit-report.md` via `write_file` with `ArtifactMetadata: { UserFacing: true, RequestFeedback: false, Summary: "..." }`, and output a concise chat summary (Summary counts table, top critical findings, recommended next action, and a clickable link to the Artifact). When no Artifact Directory is active (e.g., eval harness or non-artifact runs) or on clean zero-finding runs, output the full markdown report inline.
 
    ```
    ## Design Audit Report
@@ -143,13 +143,13 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
 
    | Severity | Finding | Spec | Location |
    |----------|---------|------|----------|
-   | [CRITICAL] | {description} | SPEC-XXXX | src/path/file.ts:NN |
+   | [CRITICAL] | {description} | SPEC-XXXX | [file.ts](file:///abs/path/src/path/file.ts#LNN) |
 
    ### Code vs. ADR Drift
 
    | Severity | Finding | ADR | Location |
    |----------|---------|-----|----------|
-   | [WARNING] | {description} | ADR-XXXX | src/path/file.ts:NN |
+   | [WARNING] | {description} | ADR-XXXX | [file.ts](file:///abs/path/src/path/file.ts#LNN) |
 
    ### ADR vs. Spec Inconsistencies
 
@@ -180,19 +180,19 @@ You are performing a deep, comprehensive audit of design artifact alignment acro
 
    | Severity | Finding | Source | Location |
    |----------|---------|--------|----------|
-   | [CRITICAL] | {description} | ADR-XXXX | docs/constitution.md:NN |
+   | [CRITICAL] | {description} | ADR-XXXX | [constitution.md](file:///abs/path/docs/constitution.md#LNN) |
 
    ### Security Lint
 
    | Severity | Finding | Source | Location |
    |----------|---------|--------|----------|
-   | [WARNING] | {pattern}: {description} | ADR-0018 | src/path/file.go:NN |
+   | [WARNING] | {pattern}: {description} | ADR-0018 | [file.go](file:///abs/path/src/path/file.go#LNN) |
 
    ### Template Quality
 
    | Severity | Finding | Source | Location |
    |----------|---------|--------|----------|
-   | [WARNING] | {pattern}: {description} | ADR-0019 | templates/page.html:NN |
+   | [WARNING] | {pattern}: {description} | ADR-0019 | [page.html](file:///abs/path/templates/page.html#LNN) |
 
    ### PRD Compliance
    (Omit this entire section and its summary row only when `{prd-dir}` does not exist and no `PRD Compliance` findings were emitted — ADR-0036, SPEC-0037.)
@@ -301,7 +301,7 @@ See `{plugin-root}/references/shared-patterns.md` § "Severity Assignment Rules"
 - Never invoke `swarm` from this skill unless the user explicitly invoked `/swarm`.
 - Omit any category section from the report if it has zero findings (but always include it in the summary matrix with zeros).
 - Always use full artifact identifiers in output: `ADR-0001`, `SPEC-0002`, `Req 3`. Do not abbreviate.
-- Include file paths with line numbers in the Location column when possible (e.g., `src/auth/login.ts:45`).
+- Include file paths with line numbers as clickable `file://` links in the Location column for local display (e.g., `[login.ts](file:///abs/path/src/auth/login.ts#L45)`), but MUST convert them back to repo-relative paths (`src/auth/login.ts:45`) before writing tracker issues, PR bodies, or other shared outputs.
 - Use `##` for the top-level heading (report title) and `###` for sections within the report.
 - The Recommended Actions list must be ordered by severity (critical first, then warning, then info).
 - Present findings within each category ordered by severity (critical first).

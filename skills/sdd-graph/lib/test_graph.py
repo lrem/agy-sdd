@@ -21,6 +21,8 @@ files.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -607,6 +609,49 @@ class TraversalDirectionTests(unittest.TestCase):
         out = graph.render_impact(self._build(), "PRD-0001")
         self.assertIn("ADR-0001", out)
         self.assertIn("SPEC-0001", out)
+
+    def test_aggregate_graph_includes_root_with_third_party_submodule(self) -> None:
+        """A third-party .gitmodules submodule must not hide root ADRs/specs."""
+        _write(
+            self.root,
+            ".gitmodules",
+            '[submodule "third_party/lib"]\n\tpath = third_party/lib\n\turl = https://example.com/lib.git\n',
+        )
+        _write(self.root, "third_party/lib/README.md", "# Lib\n")
+        _write(self.root, "third_party/lib/helper.py", "def helper(): return 1\n")
+        _write(self.root, "src/app.py", "def app(): return 2\n")
+        self._adr("ADR-0001", "governs: [SPEC-0001]")
+        self._adr("ADR-0002", "related: [ADR-0001]")
+        self._spec("SPEC-0001", "one")
+        modules = graph.detect_workspace(self.root)
+        self.assertEqual(len(modules), 1)
+        agg = graph.build_aggregate_graph(self.root, modules)
+        self.assertIn("ADR-0001", agg.nodes)
+        self.assertIn("ADR-0002", agg.nodes)
+        self.assertIn("SPEC-0001", agg.nodes)
+
+        # CLI `orphans` (aggregate & `--module root`) must exclude third-party submodule code.
+        graph_py = Path(__file__).resolve().parent / "graph.py"
+        for extra in ([], ["--module", "root"]):
+            proc = subprocess.run(
+                [sys.executable, str(graph_py), "orphans", "--root", str(self.root), "--json", *extra],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            orphans = payload["results"]["code_files_without_governing"]
+            self.assertIn("src/app.py", orphans)
+            self.assertNotIn("third_party/lib/helper.py", orphans)
+
+        val_proc = subprocess.run(
+            [sys.executable, str(graph_py), "validate", "--root", str(self.root), "--json", "--module", "root"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(val_proc.returncode, 0, val_proc.stderr)
 
 
 if __name__ == "__main__":

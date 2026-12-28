@@ -18,9 +18,11 @@ Transform ADRs and OpenSpec specs (located via the **Artifact Path Resolution** 
 - Dark mode support
 - Auto-generated sidebars
 
-Supports two modes:
+Supports four modes:
 - **Scaffold mode**: Creates a standalone `docs-site/` with its own Docusaurus installation
 - **Integration mode**: Generates a build-time plugin into an existing Docusaurus site
+- **Upgrade mode**: Updates an existing `.sdd-docs.json`-tracked site with manifest conflict detection
+- **Preview mode (`--preview`)**: Renders a zero-install, self-contained HTML architecture & DAG explorer Artifact (via Antigravity `generative_ui` conventions) without Node.js, `npm install`, `docs-site/`, or `.sdd-docs.json`
 
 ## Process
 
@@ -54,7 +56,8 @@ Each module's artifacts are transformed independently and placed under a module-
 
 ### Step 1: Pre-flight Checks
 
-- Check if Node.js is installed. If not, tell the user: "Node.js is required to run the docs site. Please install it from https://nodejs.org/ and re-run this command." and stop.
+- **If `--preview` is passed**: Skip the Node.js check, Step 2 Docusaurus site detection, and Step 4 `.sdd-docs.json` manifest creation. Validate only that at least one PRD, ADR, or spec exists; if none exist, inform the user and stop. Then jump directly to **Step 3D: Preview Mode (`--preview`)**.
+- Check if Node.js is installed (Scaffold/Integration/Upgrade modes only). If not, tell the user: "Node.js is required to run the docs site. Please install it from https://nodejs.org/ and re-run this command (or run `sdd-docs --preview` for a zero-install Artifact explorer)." and stop.
 - Check if `{adr-dir}` has any ADR `.md` files
 - Check if `{prd-dir}` has any `PRD-*.md` files. PRDs are optional (ADR-0036): when the directory is absent or empty, generate no PRD section and no empty placeholder page. When PRDs exist, give them their own sidebar section ahead of ADRs, matching the `PRD → ADR → spec` lineage, and render each PRD's `governs:` edges as links to the ADR and spec pages it governs.
 - Check if `{spec-dir}` has any spec directories (containing `spec.md`). Validate spec pairing per `{plugin-root}/references/shared-patterns.md` § "Spec Pairing Validation".
@@ -117,6 +120,28 @@ Read and follow `{plugin-root}/skills/sdd-docs/references/integration-mode.md` w
 ### Step 3C: Upgrade Mode
 
 Read and follow `{plugin-root}/skills/sdd-docs/references/upgrade-mode.md` with `read_file` for the full upgrade workflow. This handles manifest-based file management, conflict resolution, and new template detection.
+
+---
+
+### Step 3D: Preview Mode (`--preview`)
+
+<!-- Governing: ADR-0004 (Docusaurus docs), ADR-0023 (Artifact Graph), ADR-0038 (Antigravity-Native Port), SPEC-0004 -->
+
+Zero-install, read-only visual explorer rendered as a standalone Antigravity HTML Artifact using `generative_ui` conventions (no `docs-site/`, no `npm install`, no `.sdd-docs.json`, no Node.js required).
+
+1. **Generate the self-contained HTML explorer** directly to the Artifact Directory using the bundled stdlib helper `build_preview.py` (which imports `skills/sdd-graph/lib/graph.py` and `summary.py` directly, exporting all real design nodes, authored + derived edges, validation diagnostics, and orphans without passing the HTML through the model context):
+   ```bash
+   python3 {plugin-root}/skills/sdd-docs/scripts/build_preview.py \
+     --root . [--module <name>] [--compact] \
+     --output <Artifact Directory Path>/sdd-architecture-preview.html
+   ```
+   (Add `--compact` on very large repos to omit prose summaries. For JSON inspection only, pass `--format json`.)
+
+2. **Register as a standalone Artifact (Antigravity App only)**: Interactive HTML Artifacts render only in the **Antigravity App**, not headless CLI sessions.
+   - Do **not** read and rewrite the full HTML file through context. Instead, register the script-written file with a 1-line `edit_file` replacing `<!-- sdd-preview:generated -->` with `<!-- sdd-preview:ready -->` and passing `ArtifactMetadata: { UserFacing: true, RequestFeedback: false, Summary: "Interactive SDD architecture catalog and DAG explorer" }`. Do NOT emit `<agent-embed>` (multi-tab explorers need full-pane space).
+   - **CSP & theming**: `build_preview.py` loads ONLY Antigravity's allowlisted Tailwind script (`https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js`), renders the interactive DAG with curved inline SVG Bezier paths + vanilla JS, uses Antigravity semantic theme tokens (no `:root` color fallbacks), and shows **repo-relative paths as visible copyable text** (because sandboxed iframes may not open `file://` URLs directly).
+
+3. **CLI / non-artifact fallback & report**: When running in the Antigravity CLI or without an active Artifact Directory, fall back cleanly to Markdown output via `summary.py catalog --root . --format markdown` and `graph.py validate --root .` / `orphans --root .` (or offer Scaffold mode). Otherwise link to the generated Artifact and share a concise count summary (PRDs/ADRs/specs, edges, diagnostics, orphans). Do NOT run Step 4 (manifest creation).
 
 ---
 
@@ -214,4 +239,5 @@ Used by both modes. In scaffold mode, they live at `docs-site/src/components/`. 
 - In workspace aggregate mode, MUST organize docs navigation by module with per-module subdirectories (Governing: ADR-0016, SPEC-0014 REQ "Cross-Module Aggregation")
 - In workspace aggregate mode, MUST generate a cross-module index page listing all modules with artifact counts
 - In workspace aggregate mode, transform scripts run per-module with output directed to module-named subdirectories
+- When `--preview` is passed, MUST invoke `skills/sdd-docs/scripts/build_preview.py`, MUST NOT require Node.js, MUST NOT run `npm install`, MUST NOT create `docs-site/` or `.sdd-docs.json`, MUST offer Markdown fallback in CLI / non-artifact sessions, and MUST follow Antigravity `generative_ui` CSP/theming rules (allowlisted gstatic Tailwind script only; inline SVG + vanilla JS DAG; visible repo-relative paths)
 - When `--module` is provided, generate docs for that single module only using flat structure
