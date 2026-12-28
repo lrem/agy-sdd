@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[2]
@@ -219,6 +220,69 @@ governs: [SPEC-0001]
             msgs = " ".join(str(f["message"]) for f in unmet)
             self.assertIn("SC-2", msgs)
             self.assertIn("SC-3", msgs)
+
+    def test_shipped_prd_evidence_isolation_and_test_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "docs/openspec/specs/invoices/spec.md", "# SPEC-0001: Invoices\n")
+            _write(root, "docs/openspec/specs/invoices/design.md", "# Design\n")
+            # Unlabeled similar criteria: CSV evidence must NOT clear PDF.
+            _write(
+                root,
+                "docs/prds/PRD-0012-invoices.md",
+                """---
+status: shipped
+governs: [SPEC-0001]
+---
+# PRD-0012: Invoices
+
+## Success criteria
+- The system shall export invoices as CSV.
+- The system shall export invoices as PDF.
+
+## Evidence
+- Verified in PR #101: export invoices as CSV.
+""",
+            )
+            # Labeled criteria sharing words: SC-1 evidence must NOT clear SC-2.
+            _write(
+                root,
+                "docs/prds/PRD-0013-payments.md",
+                """---
+status: shipped
+governs: [SPEC-0001]
+---
+# PRD-0013: Payments
+
+## Success criteria
+- SC-1: The system shall send weekly payment messages to admins.
+- SC-2: The system shall send weekly payment messages to clients.
+
+## Evidence
+- SC-1 verified in PR #102 (weekly payment messages).
+""",
+            )
+            # Pytest node ID reference must count as valid evidence.
+            _write(
+                root,
+                "docs/prds/PRD-0014-cards.md",
+                """---
+status: shipped
+governs: [SPEC-0001]
+---
+# PRD-0014: Cards
+
+## Success criteria
+- The system shall reject expired cards (Test: tests/test_cards.py::test_expired).
+""",
+            )
+            res = static_checks.run_checks(root)
+            unmet = _findings_for(res, "prd-shipped-unmet-criteria")
+            self.assertEqual(len(unmet), 2)
+            msgs = " | ".join(str(f["message"]) for f in unmet)
+            self.assertIn("PDF", msgs)
+            self.assertIn("SC-2", msgs)
+            self.assertNotIn("expired cards", msgs)
 
     def test_misplaced_prd_without_prd_dir_sets_has_prd_findings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -539,6 +603,10 @@ app.use(bodyParser.json());
 app.use(express.json({ strict: true, limit: '1mb' }));
 app.get('/users', listUsers);
 app.get('/protected', requireAuth, listUsers);
+app.get('/x', auth, listUsers);
+app.get('/y', auth(), listUsers);
+app.get('/z', isAuthenticated, listUsers);
+app.get('/w', verifyToken, listUsers);
 """,
             )
             _write(
@@ -549,6 +617,9 @@ import "net/http"
 func routes() {
     http.HandleFunc("/authors", listAuthors)
     http.HandleFunc("/sessions", deleteSession)
+    http.HandleFunc("/auth/login", listUsers)
+    http.HandleFunc("/ok1", AuthRequired(handler))
+    http.HandleFunc("/ok2", RequireLogin(handler))
     http.HandleFunc(
         "/admin",
         requireAuth(adminHandler),
@@ -559,11 +630,33 @@ func routes() {
             res = static_checks.run_checks(root)
             self.assertEqual(len(_findings_for(res, "security-unbounded-body")), 2)
             auth = _findings_for(res, "security-missing-auth")
-            self.assertEqual(len(auth), 3)
+            self.assertEqual(len(auth), 4)
             locs = " ".join(str(f["location"]) for f in auth)
             self.assertIn("routes.js:7", locs)
             self.assertIn("routes.go:4", locs)
             self.assertIn("routes.go:5", locs)
+            self.assertIn("routes.go:6", locs)
+
+    def test_missing_git_binary_falls_back_to_walk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "src/a.js", "function f(el, x) { el.innerHTML = x; }\n")
+            with mock.patch.object(static_checks.subprocess, "run", side_effect=FileNotFoundError("git")):
+                res = static_checks.run_checks(root)
+            dom = _findings_for(res, "security-dom-injection")
+            self.assertEqual(len(dom), 1)
+            self.assertEqual(dom[0]["location"], "src/a.js:1")
+
+    def test_tracked_files_in_build_and_target_are_scanned(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            _write(root, "build/app.js", "function f(el, x) { el.innerHTML = x; }\n")
+            _write(root, "target/app.js", "function f(el, x) { el.innerHTML = x; }\n")
+            subprocess.run(["git", "-C", str(root), "add", "build/app.js", "target/app.js"], check=True)
+            res = static_checks.run_checks(root)
+            locs = sorted(str(f["location"]) for f in _findings_for(res, "security-dom-injection"))
+            self.assertEqual(locs, ["build/app.js:1", "target/app.js:1"])
 
     def test_gitignore_and_non_skipped_skills_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

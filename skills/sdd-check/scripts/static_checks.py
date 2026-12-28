@@ -60,10 +60,16 @@ VALID_CONSTITUTION_SKILLS: frozenset[str] = frozenset({
     "sdd-status",
 })
 
-_ALWAYS_EXCLUDED_DIRS: frozenset[str] = frozenset({
+_GIT_EXCLUDED_DIRS: frozenset[str] = frozenset({
     ".git",
-    "node_modules",
     ".sdd",
+    "node_modules",
+    "__pycache__",
+    ".docusaurus",
+    "docs-generated",
+})
+
+_FALLBACK_EXCLUDED_DIRS: frozenset[str] = _GIT_EXCLUDED_DIRS | frozenset({
     ".venv",
     "venv",
     ".next",
@@ -74,10 +80,7 @@ _ALWAYS_EXCLUDED_DIRS: frozenset[str] = frozenset({
     "build",
     "dist",
     "target",
-    ".docusaurus",
-    "docs-generated",
     "vendor",
-    "__pycache__",
 })
 
 _TEMPLATE_EXTS: frozenset[str] = frozenset({
@@ -117,8 +120,10 @@ _NAME_DATE_OWNER_RE = re.compile(
 )
 _OPEN_TBD_OR_DUE_RE = re.compile(r"(?:\bTBD\b|\b(?:due|by)\s+\d{4}-\d{2}-\d{2}\b)", re.IGNORECASE)
 _CRITERION_LABEL_RE = re.compile(r"\b(?:SC|CR|REQ|C)[-\s]?\d+\b|\bCriterion\s+\d+\b", re.IGNORECASE)
-_WORD_TOKEN_RE = re.compile(r"\b[a-z][a-z0-9_-]{3,}\b")
+_WORD_TOKEN_RE = re.compile(r"\b[a-z][a-z0-9_-]{2,}\b")
 _CRITERION_STOPWORDS: frozenset[str] = frozenset({
+    "the", "and", "for", "not", "are", "but", "all", "any", "can", "has", "had", "was",
+    "one", "our", "out", "per", "via", "may", "use", "set", "get", "run",
     "shall", "must", "should", "will", "would", "system", "when", "while", "where",
     "then", "than", "that", "this", "with", "from", "into", "have", "been", "were",
     "they", "them", "their", "there", "each", "more", "most", "some", "such", "only",
@@ -126,7 +131,13 @@ _CRITERION_STOPWORDS: frozenset[str] = frozenset({
     "evidence", "passed", "commit",
 })
 _WAIVED_OR_MET_RE = re.compile(
-    r"(?:\b(?:verified|waived|waiver|passed)\s*:|\b(?:verified|waived)\s+(?:in|by|on|via)\b|\bevidence\s*:|https?://|\bPR\s*#\d+|\bcommit\s+[0-9a-f]{7,40}\b)",
+    r"(?:\b(?:verified|waived|waiver|passed|test|tests|run)\s*:\s*\S+"
+    r"|\b(?:verified|waived)\s+(?:in|by|on|via)\b"
+    r"|\bevidence\s*:"
+    r"|https?://"
+    r"|\bPR\s*#\d+"
+    r"|\bcommit\s+[0-9a-f]{7,40}\b"
+    r"|\b[a-zA-Z0-9_./-]+::[a-zA-Z0-9_]+)",
     re.IGNORECASE,
 )
 _PLACEHOLDER_EVIDENCE_RE = re.compile(r"^(?:tbd|todo|n/?a|none|placeholder|\.\.\.)\.?$", re.IGNORECASE)
@@ -169,10 +180,11 @@ _GO_ROUTE_RE = re.compile(
 )
 _AUTH_MIDDLEWARE_RE = re.compile(
     r"\b(?:"
-    r"requireAuth|authMiddleware|withAuth|authenticate|jwtAuth|jwtMiddleware|"
-    r"sessionAuth|protectedRoute|ensureAuth|mustAuth|checkAuth|"
-    r"auth\.(?:Require\w*|Middleware\w*)|"
-    r"middleware\.(?:Auth\w*|RequireAuth\w*|JWT\w*|Session\w*)"
+    r"auth|requireAuth|requireLogin|authRequired|loginRequired|authMiddleware|withAuth|"
+    r"authenticate|authenticated|isAuthenticated|verifyToken|verifyJwt|verifySession|"
+    r"jwtAuth|jwtMiddleware|sessionAuth|protectedRoute|ensureAuth|mustAuth|checkAuth|"
+    r"auth\.\w+|"
+    r"middleware\.(?:Auth|Require|JWT|Session|Login)\w*"
     r")\b",
     re.IGNORECASE,
 )
@@ -342,19 +354,67 @@ def _criterion_tokens(text: str) -> set[str]:
     return {t for t in _WORD_TOKEN_RE.findall(text.lower()) if t not in _CRITERION_STOPWORDS}
 
 
-def _evidence_line_matches_criterion(criterion: str, ev_line: str) -> bool:
-    c_labels = {re.sub(r"[\s-]+", "", m.group(0)).upper() for m in _CRITERION_LABEL_RE.finditer(criterion)}
-    e_labels = {re.sub(r"[\s-]+", "", m.group(0)).upper() for m in _CRITERION_LABEL_RE.finditer(ev_line)}
-    if c_labels and (c_labels & e_labels):
-        return True
-    c_tokens = _criterion_tokens(criterion)
-    e_tokens = _criterion_tokens(ev_line)
-    if not c_tokens or not e_tokens:
-        return False
-    shared = len(c_tokens & e_tokens)
-    if shared >= 3:
-        return True
-    return len(c_tokens) >= 2 and shared * 2 >= len(c_tokens)
+def _extract_criterion_labels(text: str) -> set[str]:
+    return {re.sub(r"[\s-]+", "", m.group(0)).upper() for m in _CRITERION_LABEL_RE.finditer(text)}
+
+
+def _match_evidence_to_criteria(criteria: list[str], evidence_lines: list[str]) -> set[int]:
+    """Return 0-based indices of criteria covered by inline or `## Evidence` references.
+
+    Rules:
+    - Inline evidence/waiver always covers that criterion.
+    - Labeled criteria (e.g., `SC-1`) ONLY match evidence carrying the same label.
+    - Labeled evidence lines ONLY apply to criteria carrying that same label.
+    - Unlabeled criteria match unlabeled evidence greedily 1-to-1 by best overlap score,
+      so one evidence line clears at most one criterion (its best match).
+    """
+    covered: set[int] = set()
+    crit_labels = [_extract_criterion_labels(c) for c in criteria]
+    ev_labels = [_extract_criterion_labels(e) for e in evidence_lines]
+
+    for ci, criterion in enumerate(criteria):
+        if _WAIVED_OR_MET_RE.search(criterion):
+            covered.add(ci)
+
+    # Pass 1: strict label-to-label matching.
+    for ci, c_lbls in enumerate(crit_labels):
+        if ci in covered or not c_lbls:
+            continue
+        for ei, e_lbls in enumerate(ev_labels):
+            if e_lbls and (c_lbls & e_lbls):
+                covered.add(ci)
+                break
+
+    # Pass 2: unlabeled criteria <-> unlabeled evidence, 1-to-1 greedy best match.
+    candidates: list[tuple[float, int, int, int]] = []
+    for ci, criterion in enumerate(criteria):
+        if ci in covered or crit_labels[ci]:
+            continue
+        c_tokens = _criterion_tokens(criterion)
+        if not c_tokens:
+            continue
+        for ei, ev_line in enumerate(evidence_lines):
+            if ev_labels[ei]:
+                continue
+            e_tokens = _criterion_tokens(ev_line)
+            if not e_tokens:
+                continue
+            shared = len(c_tokens & e_tokens)
+            if shared >= 3 or (len(c_tokens) >= 2 and shared * 2 >= len(c_tokens)):
+                ratio = shared / len(c_tokens)
+                candidates.append((ratio, shared, -ei, -ci))
+
+    candidates.sort(reverse=True)
+    used_evidence: set[int] = set()
+    for _, _, neg_ei, neg_ci in candidates:
+        ei = -neg_ei
+        ci = -neg_ci
+        if ci in covered or ei in used_evidence:
+            continue
+        covered.add(ci)
+        used_evidence.add(ei)
+
+    return covered
 
 
 def _raw_prd_status(text: str, fm: dict[str, object]) -> str | None:
@@ -641,10 +701,9 @@ def check_prds(
                     and not _PLACEHOLDER_EVIDENCE_RE.match(cleaned)
                     and bool(_WAIVED_OR_MET_RE.search(cleaned))
                 ]
-                for criterion in criteria:
-                    if _WAIVED_OR_MET_RE.search(criterion):
-                        continue
-                    if any(_evidence_line_matches_criterion(criterion, ev) for ev in evidence_lines):
+                covered_indices = _match_evidence_to_criteria(criteria, evidence_lines)
+                for ci, criterion in enumerate(criteria):
+                    if ci in covered_indices:
                         continue
                     findings.append(Finding(
                         severity="CRITICAL",
@@ -942,7 +1001,7 @@ def _collect_source_files(
     resolved_root = scan_root.resolve()
     resolved_excludes = tuple(p.resolve() for p in excluded_subtrees)
 
-    def _is_excluded(path: Path) -> bool:
+    def _is_excluded(path: Path, excluded_dirs: frozenset[str]) -> bool:
         rp = path.resolve()
         if any(summary._is_inside(rp, ex) for ex in resolved_excludes):
             return True
@@ -950,44 +1009,47 @@ def _collect_source_files(
             rel_parts = rp.relative_to(resolved_root).parts
         except ValueError:
             rel_parts = rp.parts
-        if any(part in _ALWAYS_EXCLUDED_DIRS for part in rel_parts[:-1]):
+        if any(part in excluded_dirs for part in rel_parts[:-1]):
             return True
         if not explicit_target and _is_test_file(rp):
             return True
         return False
 
-    # Prefer `git ls-files` so `.gitignore` rules are respected (e.g., .venv, .next).
-    git_check = subprocess.run(
-        ["git", "-C", str(resolved_root), "rev-parse", "--is-inside-work-tree"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if git_check.returncode == 0 and git_check.stdout.strip() == "true":
-        ls_proc = subprocess.run(
-            ["git", "-C", str(resolved_root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    # Prefer `git ls-files` so `.gitignore` rules are respected while keeping tracked files in build/target.
+    try:
+        git_check = subprocess.run(
+            ["git", "-C", str(resolved_root), "rev-parse", "--is-inside-work-tree"],
             capture_output=True,
+            text=True,
             check=False,
         )
-        if ls_proc.returncode == 0:
-            out: list[Path] = []
-            for raw in ls_proc.stdout.split(b"\x00"):
-                if not raw:
-                    continue
-                p = resolved_root / raw.decode("utf-8", errors="surrogateescape")
-                if not p.is_file():
-                    continue
-                if _is_excluded(p):
-                    continue
-                out.append(p)
-            return sorted(out)
+        if git_check.returncode == 0 and git_check.stdout.strip() == "true":
+            ls_proc = subprocess.run(
+                ["git", "-C", str(resolved_root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                capture_output=True,
+                check=False,
+            )
+            if ls_proc.returncode == 0:
+                out: list[Path] = []
+                for raw in ls_proc.stdout.split(b"\x00"):
+                    if not raw:
+                        continue
+                    p = resolved_root / raw.decode("utf-8", errors="surrogateescape")
+                    if not p.is_file():
+                        continue
+                    if _is_excluded(p, _GIT_EXCLUDED_DIRS):
+                        continue
+                    out.append(p)
+                return sorted(out)
+    except OSError:
+        pass
 
     out = []
     for dirpath, dirnames, filenames in os.walk(resolved_root):
         dp = Path(dirpath)
         keep_dirs: list[str] = []
         for d in sorted(dirnames):
-            if d in _ALWAYS_EXCLUDED_DIRS:
+            if d in _FALLBACK_EXCLUDED_DIRS:
                 continue
             cand = (dp / d).resolve()
             if any(summary._is_inside(cand, ex) for ex in resolved_excludes):
@@ -996,7 +1058,7 @@ def _collect_source_files(
         dirnames[:] = keep_dirs
         for fname in sorted(filenames):
             p = dp / fname
-            if _is_excluded(p):
+            if _is_excluded(p, _FALLBACK_EXCLUDED_DIRS):
                 continue
             out.append(p)
     return out
