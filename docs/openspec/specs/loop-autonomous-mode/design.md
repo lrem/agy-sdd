@@ -4,7 +4,7 @@
 
 ADR-0028 chose a skill-side `--loop` flag (Option 2) over status-quo manual wrapping, background-daemon mode, or pure runtime wrapping. This spec realizes that decision: the runtime `/loop` skill remains the re-invocation engine, and `/sdd:work` / `/sdd:review` enforce the autonomous-mode contract — stop conditions, concurrency, user-prompt gates, budget ceilings, and inter-iteration telemetry — on every tick.
 
-The *how* is three on-disk artifacts per skill (`{skill}.lock`, `{skill}.budget.json`, `{skill}.history.jsonl` under `.sdd/loop/`), one heartbeat/lease timestamp check that is the sole authority on lock staleness (with owner-checked release), six conservative `ask_question` gates that fire on every relevant tick (no debouncing), four declared budgets (iterations, distinct PRs, wall-clock minutes, dollar estimate when counts and rates are available) inclusive across the run, and a resume contract that restores counters from the most recent history line while recomputing fresh stop-condition and gate evaluations. The *why* is that Option 2 is the only option that preserves both ADR-0010's bounded-iteration invariant and the user-in-the-loop preference without redesigning the runtime scheduler.
+The *how* is three on-disk artifacts per skill (`{skill}.lock`, `{skill}.budget.json`, `{skill}.history.jsonl` under `.sdd/loop/`), one heartbeat/lease timestamp check that is the sole authority on lock staleness (with owner-checked release), six conservative `ask_question` gates that fire on every relevant tick (no debouncing), four declared budgets (iterations, distinct PRs, wall-clock minutes, dollar estimate when counts and rates are available) inclusive across the run, and a resume contract that restores counters from the most recent history line while recomputing fresh stop-condition and gate evaluations. The *why* is that Option 2 is the only option that preserves bounded per-PR review pipelines (ADR-0010 as extended by ADR-0039's two-stage cold-context review capped at `Max Rounds = 10`) and the user-in-the-loop preference without redesigning the runtime scheduler.
 
 This is not a web surface. ADR-0018 security-by-default does not apply. All artifacts live under `.sdd/loop/` (covered by SPEC-0019's `.sdd/` gitignore entry).
 
@@ -152,7 +152,7 @@ Append-only JSON Lines. Each line corresponds to exactly one iteration (includin
 
 The line schema is enumerated normatively in spec.md ("Telemetry Schema"). Beyond the per-iteration counters and `gates[]`, the schema also records two arrays of typed inputs that the resume contract relies on:
 
-- `tracked_prs[]` — one entry per PR the iteration interacted with, capturing `number`, `branch`, `head_sha_at_iteration_start`, `head_sha_at_iteration_end`, and `state_at_end`. These fields exist precisely so the resume contract can reconcile open PRs by SHA equality without external probing, and so `/sdd:review --loop`'s "no new commits since prior iteration" check has typed inputs rather than out-of-band signals.
+- `tracked_prs[]` — one entry per PR the iteration interacted with, capturing `number`, `branch`, `head_sha_at_iteration_start`, `head_sha_at_iteration_end`, and `state_at_end`, plus (for PRs reviewed by `sdd-review`, omitted when `--no-chain` skipped review) the ADR-0039 fields `ritual_rounds`, `bug_catcher_rounds`, `bug_catcher_backend`, `fallback_reason`, and `post_stage2_ripple_checked`. These fields exist so the resume contract can reconcile open PRs by SHA equality without external probing, so `sdd-review --loop`'s "no new commits since prior iteration" check has typed inputs, and so operators can audit Stage 1/Stage 2 convergence and backend fallbacks per PR.
 - `active_worktrees[]` — one entry per worktree left on disk (successful or failed), capturing `path`, `branch`, and `head_sha`. Failed-issue worktrees are preserved per `skills/work/SKILL.md` Rules; recording them in history lets resume report them without scanning the filesystem.
 - `chain_invoked` (bool), `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"errored"`), `respond_invoked` (bool), and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"`) — typed inputs for the post-PR chain pattern (per spec.md "Chain Outcome Telemetry"). When `--no-chain` is set, only `chain_invoked: false` is recorded; the other three fields are omitted. Deprecated `autofix_pr_*` keys are rejected by `scripts/sdd-telemetry.py`.
 
@@ -168,7 +168,7 @@ A canonical example line:
   "ended_at": "2026-05-09T14:58:00Z",
   "outcome": "ok",
   "tracked_prs": [
-    {"number": 142, "branch": "feature/123-foo", "head_sha_at_iteration_start": "abc1234", "head_sha_at_iteration_end": "def5678", "state_at_end": "open"}
+    {"number": 142, "branch": "feature/123-foo", "head_sha_at_iteration_start": "abc1234", "head_sha_at_iteration_end": "def5678", "state_at_end": "open", "ritual_rounds": 1, "bug_catcher_rounds": 1, "bug_catcher_backend": "claude-code-opus-high", "fallback_reason": null, "post_stage2_ripple_checked": false}
   ],
   "active_worktrees": [
     {"path": ".sdd/worktrees/feature-123-foo", "branch": "feature/123-foo", "head_sha": "def5678"}
@@ -281,7 +281,7 @@ All six gates are re-evaluated on every tick. There is no debounce.
 
 ## Post-PR Chain Pattern
 
-After `sdd-work` opens a PR, the loop hands the PR off through a two-stage chain: a *bounded* architectural review pass (`sdd-review`, exactly one round per ADR-0010), followed by a bounded CI/conflict/review-comment pass (`sdd-respond` or an inline CI-fix loop in the worktree). The chain is unconditional within the iteration unless the user passes `--no-chain`. ADR-0030 is the governing decision; the spec.md requirements "Post-PR Chain Invocation" and "Chain Outcome Telemetry" are its normative form.
+After `sdd-work` opens a PR (including single-issue `N == 1` runs — never inline self-review), the loop hands the PR off through a two-stage chain: a bounded cold-context two-stage review pipeline (`sdd-review`, per SPEC-0009 and ADR-0039 — Stage 1 cheap ritual gate + Stage 2 adversarial bug catcher, each capped at `Max Rounds`, default `10`, plus conditional post-Stage-2 ripple check), followed by a bounded CI/conflict/review-comment pass (`sdd-respond` or an inline CI-fix loop in the worktree). The chain is unconditional within the iteration unless the user passes `--no-chain`. ADR-0030 and ADR-0039 are the governing decisions; the spec.md requirements "Post-PR Chain Invocation" and "Chain Outcome Telemetry" are their normative form.
 
 ### Sequence
 
@@ -289,14 +289,14 @@ After `sdd-work` opens a PR, the loop hands the PR off through a two-stage chain
 sequenceDiagram
   participant W as sdd-work
   participant GH as Tracker / GitHub
-  participant R as sdd-review
+  participant R as sdd-review (cold 2-stage)
   participant A as sdd-respond
 
   W->>GH: Open PR #X
   alt --no-chain
     W-->>W: record chain_invoked=false and exit
   else chain enabled (default)
-    W->>R: invoke sdd-review X (one round per ADR-0010)
+    W->>R: invoke sdd-review X (Stage 1 + Stage 2 per ADR-0039)
     R-->>W: review_outcome in {approve, changes-requested, needs-human, errored}
     alt review_outcome == errored
       W->>GH: add chain-failed-pre-autofix label
@@ -317,7 +317,7 @@ Each chain invocation is metered by its own tool's cost surface. `sdd-work` does
 
 ### Interaction with --loop
 
-Each loop iteration runs a self-contained chain per PR. ADR-0028's gates (backlog drift, ambiguous criteria, budget escalation, post-feedback merge, force-unlock, repeated failure) fire BEFORE the chain — they decide whether to start a new iteration at all. Once an iteration begins and opens a PR, the chain is unconditional within that iteration unless `--no-chain` is set. There is no per-PR gate that interposes between PR creation and `/sdd:review`; the architectural review is the bounded round (ADR-0010), and the post-feedback-merge gate is the only human-mediated checkpoint that can pause the chain's eventual merge path. This preserves ADR-0028's iteration mechanics (gates as iteration-entry decisions) while keeping ADR-0010's one-round invariant intact across the chain.
+Each loop iteration runs a self-contained chain per PR. ADR-0028's gates (backlog drift, ambiguous criteria, budget escalation, post-feedback merge, force-unlock, repeated failure) fire BEFORE the chain — they decide whether to start a new iteration at all. Once an iteration begins and opens a PR, the chain is unconditional within that iteration unless `--no-chain` is set. There is no per-PR gate that interposes between PR creation and `sdd-review`; `sdd-review` runs one bounded two-stage convergence pipeline (ADR-0039, defaulting to `needs-human-follow-up` on Round-10 deadlocks or installed-`claude` runtime errors under `ask-on-error`), and the post-feedback-merge gate is the human-mediated checkpoint that can pause merging after human feedback. This preserves ADR-0028's iteration mechanics (gates as iteration-entry decisions) while bounding review execution inside each tick.
 
 ## Tradeoffs
 
@@ -359,7 +359,8 @@ These do not block this spec but should be tracked:
 
 - ADR-0028 — the governing decision record this spec realizes.
 - ADR-0030 — the post-PR chain pattern (`/sdd:work` → `/sdd:review` → `/autofix-pr`) realized by this spec's "Post-PR Chain Invocation" and "Chain Outcome Telemetry" requirements.
-- ADR-0010 / SPEC-0009 — the bounded-iteration invariant per PR that this spec preserves under loop wrapping.
+- ADR-0010 / ADR-0039 / SPEC-0009 — the bounded two-stage PR review pipeline (replacing ADR-0010's single round with `Max Rounds`-capped Stage 1 + Stage 2 plus conditional ripple check) wrapped by `--loop` and the Post-PR Chain.
+- ADR-0038 — the Antigravity-native runtime conventions (`schedule`, `run_workflow`, heartbeat/lease locking, and `invoke_subagent` model constraints).
 - ADR-0017 / SPEC-0015 — the parallel-agent coordination semantics whose worktree and lockfile interactions this spec respects (in particular, the worktree-preservation rule that is the reason PID liveness is the sole staleness signal).
 - ADR-0024 / SPEC-0019 — the qmd hard-dependency contract that condition #11 cites for the remediation message.
 - ADR-0026 / SPEC-0019 — the tiered freshness model whose Tier 4 issues sync runs at the start of each iteration.
