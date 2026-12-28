@@ -20,8 +20,9 @@ Enforces:
 - When `review_outcome == "errored"`, requires `respond_invoked == false` and
   omits `respond_invocation_status`.
 - When `review_outcome` is `"needs-human"` or `"interrupted"`, requires
-  `respond_invoked == false` and (if present) `respond_invocation_status ==
-  "skipped"`.
+  `respond_invoked == false` and `respond_invocation_status == "skipped"`.
+- When `chain_invoked == true` and `review_outcome != "errored"`, requires
+  `respond_invocation_status` to be present.
 - Validates `tracked_prs[]` (including the six ADR-0039 fields when required or
   present), `active_worktrees[]`, `gates[]` (enforcing non-halting `answer` on
   hold-only gates), and `budget_snapshot.rate_table_source`.
@@ -33,6 +34,7 @@ import argparse
 import datetime
 import json
 import math
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -91,9 +93,9 @@ def _loads_strict_json(raw: str) -> Any:
     return json.loads(raw, parse_constant=_reject_json_constant)
 
 
-def _is_bare_repo() -> bool:
+def _is_bare_repo(common_dir: Path) -> bool:
     bare = subprocess.run(
-        ["git", "config", "--bool", "--get", "core.bare"],
+        ["git", "config", "--file", str(common_dir / "config"), "--bool", "--get", "core.bare"],
         capture_output=True,
         text=True,
         check=False,
@@ -101,29 +103,61 @@ def _is_bare_repo() -> bool:
     return bare.returncode == 0 and bare.stdout.strip().lower() == "true"
 
 
-def _first_non_bare_worktree() -> Path | None:
+def _first_non_bare_worktree(common_dir: Path) -> Path | None:
     wt_list = subprocess.run(
-        ["git", "worktree", "list", "--porcelain"],
+        ["git", "--git-dir", str(common_dir), "worktree", "list", "--porcelain"],
         capture_output=True,
         text=True,
         check=False,
     )
     if wt_list.returncode != 0:
         return None
+    candidates: list[tuple[Path, str | None]] = []
     current_wt: str | None = None
     is_bare = False
-    for line in wt_list.stdout.splitlines() + [""]:
-        if line.startswith("worktree "):
-            current_wt = line[len("worktree "):].strip()
+    is_prunable = False
+    branch: str | None = None
+    for line in wt_list.stdout.split("\n") + [""]:
+        entry = line.rstrip("\r")
+        if entry.startswith("worktree "):
+            current_wt = entry[len("worktree "):].strip()
             is_bare = False
-        elif line.strip() == "bare":
+            is_prunable = False
+            branch = None
+        elif entry.strip() == "bare":
             is_bare = True
-        elif not line.strip() and current_wt is not None:
-            if not is_bare:
-                return Path(current_wt).resolve()
+        elif entry.startswith("prunable"):
+            is_prunable = True
+        elif entry.startswith("branch "):
+            branch = entry[len("branch "):].strip()
+        elif not entry.strip() and current_wt is not None:
+            resolved_wt = Path(current_wt).resolve()
+            if not is_bare and not is_prunable and resolved_wt != common_dir and resolved_wt.is_dir():
+                candidates.append((resolved_wt, branch))
             current_wt = None
             is_bare = False
-    return None
+            is_prunable = False
+            branch = None
+    if not candidates:
+        return None
+    for wt_path, _ in candidates:
+        if (wt_path / ".sdd" / "loop").is_dir():
+            return wt_path
+    for wt_path, _ in candidates:
+        if (wt_path / ".sdd").exists():
+            return wt_path
+    head_ref = subprocess.run(
+        ["git", "--git-dir", str(common_dir), "symbolic-ref", "--quiet", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if head_ref.returncode == 0 and head_ref.stdout.strip():
+        default_branch = head_ref.stdout.strip()
+        for wt_path, wt_branch in candidates:
+            if wt_branch == default_branch:
+                return wt_path
+    return candidates[0][0]
 
 
 def resolve_sdd_root(explicit_root: str | None = None) -> Path:
@@ -144,8 +178,8 @@ def resolve_sdd_root(explicit_root: str | None = None) -> Path:
     if gd.returncode == 0 and gcd.returncode == 0 and gd.stdout.strip() and gcd.stdout.strip():
         git_dir = Path(gd.stdout.strip()).resolve()
         common_dir = Path(gcd.stdout.strip()).resolve()
-        if _is_bare_repo():
-            first_wt = _first_non_bare_worktree()
+        if _is_bare_repo(common_dir):
+            first_wt = _first_non_bare_worktree(common_dir)
             if first_wt is not None:
                 return first_wt
         elif git_dir != common_dir:
@@ -175,17 +209,24 @@ def _iso_utc() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _is_valid_iso(value: Any) -> bool:
-    if not isinstance(value, str) or not value.strip():
-        return False
+_ISO_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}")
+
+
+def _parse_iso_utc(value: Any) -> datetime.datetime | None:
+    if not isinstance(value, str):
+        return None
     candidate = value.strip()
-    if candidate.endswith("Z"):
+    if not _ISO_DATETIME_RE.match(candidate):
+        return None
+    if candidate.endswith(("Z", "z")):
         candidate = candidate[:-1] + "+00:00"
     try:
-        datetime.datetime.fromisoformat(candidate)
+        dt = datetime.datetime.fromisoformat(candidate)
     except ValueError:
-        return False
-    return True
+        return None
+    if dt.tzinfo is None:
+        return None
+    return dt.astimezone(datetime.timezone.utc)
 
 
 def _parse_bool(value: str) -> bool:
@@ -273,9 +314,16 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
             f"invalid mode: {record['mode']!r} (expected one of {sorted(VALID_MODES)})"
         )
 
-    for ts_field in ("started_at", "ended_at"):
-        if not _is_valid_iso(record.get(ts_field)):
-            errors.append(f"missing or invalid ISO-8601 {ts_field}: {record.get(ts_field)!r}")
+    started_dt = _parse_iso_utc(record.get("started_at"))
+    ended_dt = _parse_iso_utc(record.get("ended_at"))
+    if started_dt is None:
+        errors.append(f"missing or invalid ISO-8601 started_at: {record.get('started_at')!r}")
+    if ended_dt is None:
+        errors.append(f"missing or invalid ISO-8601 ended_at: {record.get('ended_at')!r}")
+    if started_dt is not None and ended_dt is not None and ended_dt < started_dt:
+        errors.append(
+            f"ended_at ({record.get('ended_at')!r}) must be >= started_at ({record.get('started_at')!r})"
+        )
 
     outcome = record.get("outcome")
     if outcome not in VALID_OUTCOMES:
@@ -330,21 +378,22 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
                         "respond_invocation_status MUST be omitted when review_outcome is 'errored'"
                     )
             else:
-                if ro in {"needs-human", "interrupted"}:
-                    if ri is not False:
-                        errors.append(
-                            f"respond_invoked MUST be false when review_outcome is {ro!r}"
-                        )
-                    if (
-                        "respond_invocation_status" in record
-                        and record["respond_invocation_status"] != "skipped"
-                    ):
+                if ro in {"needs-human", "interrupted"} and ri is not False:
+                    errors.append(
+                        f"respond_invoked MUST be false when review_outcome is {ro!r}"
+                    )
+                if "respond_invocation_status" not in record:
+                    errors.append(
+                        "respond_invocation_status is required when chain_invoked is true "
+                        "and review_outcome is not 'errored'"
+                    )
+                else:
+                    rs = record["respond_invocation_status"]
+                    if ro in {"needs-human", "interrupted"} and rs != "skipped":
                         errors.append(
                             f"respond_invocation_status MUST be 'skipped' when review_outcome is {ro!r}"
                         )
-                if "respond_invocation_status" in record:
-                    rs = record["respond_invocation_status"]
-                    if rs not in VALID_RESPOND_STATUSES:
+                    elif rs not in VALID_RESPOND_STATUSES:
                         errors.append(
                             f"invalid respond_invocation_status: {rs!r} "
                             f"(expected one of {sorted(VALID_RESPOND_STATUSES)})"
@@ -458,7 +507,7 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
                     errors.append(
                         f"{prefix}.answer MUST NOT be 'stop' for hold-only gate {name!r} (use 'hold')"
                     )
-                if not _is_valid_iso(entry.get("at")):
+                if _parse_iso_utc(entry.get("at")) is None:
                     errors.append(f"{prefix}.at must be a valid ISO-8601 timestamp: {entry.get('at')!r}")
         elif record.get("mode") == "single-shot":
             errors.append("gates must be a list when present")
@@ -547,7 +596,11 @@ def _build_record_from_args(args: argparse.Namespace) -> dict[str, Any]:
 
     if args.respond_invocation_status is not None:
         record["respond_invocation_status"] = args.respond_invocation_status
-    elif ci is True and args.review_outcome in {"needs-human", "interrupted"}:
+    elif (
+        ci is True
+        and args.review_outcome != "errored"
+        and record.get("respond_invoked") is False
+    ):
         record["respond_invocation_status"] = "skipped"
 
     if args.gates_json is not None:
@@ -613,10 +666,21 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
     expected_skill = args.skill or _infer_skill_from_path(path)
     failures = 0
-    lines = path.read_text(encoding="utf-8").splitlines()
-    for line_no, raw in enumerate(lines, start=1):
+    records_seen = 0
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"error: unable to read {path}: {exc}", file=sys.stderr)
+        return 2
+    except UnicodeDecodeError as exc:
+        print(f"error: invalid UTF-8 in {path}: {exc}", file=sys.stderr)
+        return 1
+
+    for line_no, raw_line in enumerate(raw_text.split("\n"), start=1):
+        raw = raw_line.rstrip("\r")
         if not raw.strip():
             continue
+        records_seen += 1
         try:
             obj = _loads_strict_json(raw)
         except (json.JSONDecodeError, ValueError) as exc:
@@ -626,6 +690,10 @@ def cmd_validate(args: argparse.Namespace) -> int:
         for err in validate_record(obj, expected_skill=expected_skill):
             print(f"{path}:{line_no}: {err}", file=sys.stderr)
             failures += 1
+
+    if records_seen == 0:
+        print(f"{path}: no telemetry records found", file=sys.stderr)
+        return 1
 
     if failures:
         return 1

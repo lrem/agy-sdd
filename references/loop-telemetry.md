@@ -73,10 +73,10 @@ These are emitted by `sdd-work --loop` per ADR-0030. They are part of the `histo
 
 | Field | Type | Presence rule |
 |-------|------|---------------|
-| `chain_invoked` | bool | Always present in `sdd-work` lines (`true` unless `--no-chain` or `--dry-run` skipped the chain) |
+| `chain_invoked` | bool | Present on `sdd-work` lines that opened or drained a PR (`true` unless `--no-chain` or `--dry-run` skipped the chain; omitted on `skipped_lock` or ticks where no PR entered Post-PR Chain evaluation) |
 | `review_outcome` | string | Present only when `chain_invoked == true`. One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"` |
 | `respond_invoked` | bool | Present only when `chain_invoked == true`. MUST be `false` when `review_outcome` is `"errored"`, `"needs-human"`, or `"interrupted"` |
-| `respond_invocation_status` | string | Present only when `chain_invoked == true` and `review_outcome != "errored"`. One of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"`. MUST be `"skipped"` (when present) when `review_outcome` is `"needs-human"` or `"interrupted"`. Omitted when `sdd-review` errored (`respond_invoked: false` per SPEC-0020 REQ "Post-PR Chain Invocation") |
+| `respond_invocation_status` | string | Required whenever `chain_invoked == true` and `review_outcome != "errored"`. One of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"`. MUST be `"skipped"` when `review_outcome` is `"needs-human"` or `"interrupted"`. Omitted when `sdd-review` errored (`respond_invoked: false` per SPEC-0020 REQ "Post-PR Chain Invocation") |
 
 When `--no-chain` is set, the line MUST record `chain_invoked: false` and MUST OMIT `review_outcome`, `respond_invoked`, `respond_invocation_status`, and the six ADR-0039 per-PR fields inside `tracked_prs[]` (per SPEC-0020 REQ "Chain Outcome Telemetry"). Deprecated `autofix_*` aliases are rejected by `scripts/sdd-telemetry.py`.
 

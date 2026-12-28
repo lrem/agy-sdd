@@ -4,7 +4,7 @@
 
 This reference defines the **lease-based lockfile** and **`run_workflow` / budget** primitives for `sdd-work --loop` and `sdd-review --loop` in Google Antigravity.
 
-All `.sdd/loop/` paths resolve against `{sdd-root}` — the primary worktree root (via `--git-dir` / `--git-common-dir`, using `core.worktree` for linked worktrees of git submodules and falling back to `git rev-parse --show-toplevel`) — so linked worktrees share one lockfile, budget, and telemetry history without placing `.sdd/` under `.git/modules/…`. Both lock and budget files are written **atomically** (write temp + `fsync` + `os.replace` / `rename` in the same directory).
+All `.sdd/loop/` paths resolve against `{sdd-root}` — the primary non-bare worktree root, matching `resolve_sdd_root` in `scripts/sdd-telemetry.py` (via `--git-dir` / `--git-common-dir`, using `core.bare` + `git worktree list --porcelain` for bare-repo linked worktrees and `core.worktree` for linked worktrees of git submodules, falling back to `git rev-parse --show-toplevel`) — so linked worktrees share one lockfile, budget, and telemetry history without placing `.sdd/` under `.git/modules/…` or bare git directories. Both lock and budget files are written **atomically** (write temp + `fsync` + `os.replace` / `rename` in the same directory).
 
 The `{skill}` placeholder is `work` for `sdd-work --loop` and `review` for `sdd-review --loop`.
 

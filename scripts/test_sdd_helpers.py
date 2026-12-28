@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -702,7 +703,7 @@ class TestTelemetry(unittest.TestCase):
                     self.assertEqual(res_bad_status.returncode, 1)
                     self.assertIn("respond_invocation_status MUST be 'skipped'", res_bad_status.stderr)
 
-            # Per-PR interrupted without respond_invocation_status also valid
+            # Missing respond_invocation_status when chain_invoked=true and ro != errored is rejected
             interrupted = self._valid_loop_record(
                 review_outcome="interrupted",
                 respond_invoked=False,
@@ -713,7 +714,28 @@ class TestTelemetry(unittest.TestCase):
                 TELEMETRY, "append", "--skill", "work", "--root", tmp,
                 "--record-json", json.dumps(interrupted),
             )
-            self.assertEqual(res_int.returncode, 0, res_int.stderr)
+            self.assertEqual(res_int.returncode, 1, res_int.stdout)
+            self.assertIn("respond_invocation_status", res_int.stderr)
+
+            # CLI defaults respond_invocation_status=skipped when respond_invoked=false and ro != errored
+            res_approve_false = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--chain-invoked", "true",
+                "--review-outcome", "approve",
+                "--respond-invoked", "false",
+            )
+            self.assertEqual(res_approve_false.returncode, 0, res_approve_false.stderr)
+            self.assertEqual(json.loads(res_approve_false.stdout)["respond_invocation_status"], "skipped")
+
+            # CLI does NOT default status when respond_invoked=true — fails validation
+            res_approve_true_missing = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--chain-invoked", "true",
+                "--review-outcome", "approve",
+                "--respond-invoked", "true",
+            )
+            self.assertEqual(res_approve_true_missing.returncode, 1, res_approve_true_missing.stdout)
+            self.assertIn("respond_invocation_status is required", res_approve_true_missing.stderr)
 
     def test_gates_hold_vs_stop_and_validation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1133,14 +1155,21 @@ class TestTelemetry(unittest.TestCase):
             base = Path(tmp).resolve()
             seed = base / "seed"
             bare = base / "repo.git"
-            wt1 = base / "wt-main"
-            wt2 = base / "wt-feat"
+            wt_prunable = base / "wt-aaa-deleted"
+            wt_main = base / "wt-main"
+            wt_feat = base / "wt-feat"
             _init_repo(seed)
             _git(base, "clone", "--bare", str(seed), str(bare))
-            _git(bare, "worktree", "add", str(wt1), "main")
-            _git(bare, "worktree", "add", "-b", "feature/bare-wt", str(wt2), "main")
+            # Add a worktree that sorts alphabetically first, then delete it so git marks it prunable.
+            _git(bare, "worktree", "add", "-b", "feature/deleted", str(wt_prunable), "main")
+            shutil.rmtree(wt_prunable)
+            _git(bare, "worktree", "add", str(wt_main), "main")
+            _git(bare, "worktree", "add", "-b", "feature/bare-wt", str(wt_feat), "main")
+            # Enable worktreeConfig and override core.bare=false on wt_feat to verify common config is read.
+            _git(bare, "config", "extensions.worktreeConfig", "true")
+            _git(wt_feat, "config", "--worktree", "core.bare", "false")
 
-            for wt in (wt1, wt2):
+            for wt in (wt_main, wt_feat):
                 res = run_script(
                     TELEMETRY, "append", "--skill", "work",
                     "--chain-invoked", "false",
@@ -1148,14 +1177,97 @@ class TestTelemetry(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, f"{wt}: {res.stderr}")
 
-            # Both worktrees write to the first non-bare worktree from `git worktree list --porcelain`
-            # (git sorts linked worktrees alphabetically, so wt-feat precedes wt-main).
-            shared_history = wt2 / ".sdd" / "loop" / "work.history.jsonl"
+            # Default-branch worktree (wt-main) must beat ephemeral wt-feat and prunable wt-aaa-deleted.
+            shared_history = wt_main / ".sdd" / "loop" / "work.history.jsonl"
             self.assertTrue(shared_history.is_file())
             lines = shared_history.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(lines), 2)
-            self.assertFalse((wt1 / ".sdd" / "loop" / "work.history.jsonl").exists())
+            self.assertFalse((wt_feat / ".sdd" / "loop" / "work.history.jsonl").exists())
+            self.assertFalse(wt_prunable.exists())
             self.assertFalse((bare / ".sdd").exists())
+
+            # Once another live worktree contains .sdd/loop, it takes precedence.
+            (wt_feat / ".sdd" / "loop").mkdir(parents=True, exist_ok=True)
+            res_pref = run_script(
+                TELEMETRY, "append", "--skill", "work",
+                "--chain-invoked", "false",
+                cwd=wt_main,
+            )
+            self.assertEqual(res_pref.returncode, 0, res_pref.stderr)
+            self.assertTrue((wt_feat / ".sdd" / "loop" / "work.history.jsonl").is_file())
+
+    def test_validate_unicode_separator_empty_and_invalid_utf8(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # \u2028 inside JSON string must stay on a single JSONL line
+            u2028_hist = Path(tmp) / "work.history.jsonl"
+            rec = self._valid_loop_record(
+                gates=[
+                    {
+                        "name": "ambiguous-criteria",
+                        "question": "Line one\u2028Line two?",
+                        "answer": "skip",
+                        "at": "2026-12-28T20:04:00Z",
+                    }
+                ]
+            )
+            u2028_hist.write_text(json.dumps(rec, ensure_ascii=False) + "\n", encoding="utf-8")
+            res_u = run_script(TELEMETRY, "validate", str(u2028_hist))
+            self.assertEqual(res_u.returncode, 0, res_u.stderr)
+
+            # Empty and whitespace-only history files must fail validation
+            for name, content in (("empty.history.jsonl", ""), ("ws.history.jsonl", "  \n\r\n")):
+                with self.subTest(file=name):
+                    p = Path(tmp) / name
+                    p.write_text(content, encoding="utf-8")
+                    res = run_script(TELEMETRY, "validate", str(p), "--skill", "work")
+                    self.assertEqual(res.returncode, 1)
+                    self.assertIn("no telemetry records found", res.stderr)
+
+            # Invalid UTF-8 bytes must fail cleanly without traceback
+            bad_utf8 = Path(tmp) / "bad.history.jsonl"
+            bad_utf8.write_bytes(b"\xff\xfe\x00\n")
+            res_utf8 = run_script(TELEMETRY, "validate", str(bad_utf8), "--skill", "work")
+            self.assertEqual(res_utf8.returncode, 1)
+            self.assertIn("invalid UTF-8", res_utf8.stderr)
+            self.assertNotIn("Traceback", res_utf8.stderr)
+
+    def test_strict_iso_utc_and_ended_at_ordering(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Lowercase 'z' accepted
+            lower_z = self._valid_loop_record(
+                started_at="2026-12-28T20:00:00z",
+                ended_at="2026-12-28T20:05:00z",
+            )
+            res_z = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(lower_z),
+            )
+            self.assertEqual(res_z.returncode, 0, res_z.stderr)
+
+            # Bare dates and naive timestamps rejected
+            for bad_ts in ("20261228", "2026-12-28", "2026-12-28T20:00:00"):
+                with self.subTest(bad_ts=bad_ts):
+                    rec = self._valid_loop_record(started_at=bad_ts, ended_at="2026-12-28T20:05:00Z")
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(rec),
+                    )
+                    self.assertEqual(res.returncode, 1, f"{bad_ts}: {res.stdout}")
+                    self.assertIn("started_at", res.stderr)
+
+            # ended_at < started_at rejected (including across timezone offsets)
+            for started, ended in (
+                ("2026-12-28T20:05:00Z", "2026-12-28T20:00:00Z"),
+                ("2026-12-28T20:00:00+02:00", "2026-12-28T17:59:59Z"),
+            ):
+                with self.subTest(started=started, ended=ended):
+                    rec = self._valid_loop_record(started_at=started, ended_at=ended)
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(rec),
+                    )
+                    self.assertEqual(res.returncode, 1, f"{started}/{ended}: {res.stdout}")
+                    self.assertIn("must be >= started_at", res.stderr)
 
 
 class TestStashGuard(unittest.TestCase):
