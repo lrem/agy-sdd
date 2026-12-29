@@ -619,7 +619,7 @@ class TestTelemetry(unittest.TestCase):
                     self.assertEqual(res.returncode, 1, f"{label}: {res.stdout} {res.stderr}")
                     self.assertIn(expected, res.stderr)
 
-            # review loop without chain_invoked must still include all 6 ADR-0039 fields
+            # review loop / legacy deferred PR with 0 of 6 ADR-0039 fields passes (all-or-none)
             bare_pr = {
                 "number": 142,
                 "branch": "feature/123-foo",
@@ -627,7 +627,7 @@ class TestTelemetry(unittest.TestCase):
                 "head_sha_at_iteration_end": "def5678",
                 "state_at_end": "open",
             }
-            review_missing = {
+            review_legacy = {
                 "started_at": "2026-12-28T20:10:00Z",
                 "ended_at": "2026-12-28T20:15:00Z",
                 "skill": "review",
@@ -639,12 +639,21 @@ class TestTelemetry(unittest.TestCase):
                 "tracked_prs": [bare_pr],
                 "active_worktrees": [],
             }
-            res_missing = run_script(
+            res_legacy = run_script(
                 TELEMETRY, "append", "--skill", "review", "--root", tmp,
-                "--record-json", json.dumps(review_missing),
+                "--record-json", json.dumps(review_legacy),
             )
-            self.assertEqual(res_missing.returncode, 1)
-            self.assertIn("missing required ADR-0039 review field", res_missing.stderr)
+            self.assertEqual(res_legacy.returncode, 0, res_legacy.stderr)
+
+            # Partial ADR-0039 fields (1..5 of 6) on review loop are rejected
+            partial_pr = dict(bare_pr, review_outcome="approve")
+            review_partial = dict(review_legacy, tracked_prs=[partial_pr])
+            res_partial = run_script(
+                TELEMETRY, "append", "--skill", "review", "--root", tmp,
+                "--record-json", json.dumps(review_partial),
+            )
+            self.assertEqual(res_partial.returncode, 1)
+            self.assertIn("missing required ADR-0039 review field", res_partial.stderr)
 
             # Non-dict tracked_prs entry
             res_non_dict = run_script(
@@ -853,7 +862,7 @@ class TestTelemetry(unittest.TestCase):
             self.assertEqual(res_non_dict.returncode, 1)
             self.assertIn("budget_snapshot must be an object", res_non_dict.stderr)
 
-    def test_no_chain_forbids_adr0039_per_pr_fields(self) -> None:
+    def test_no_chain_allows_carried_forward_adr0039_per_pr_fields(self) -> None:
         bare_pr = {
             "number": 142,
             "branch": "feature/123-foo",
@@ -871,13 +880,220 @@ class TestTelemetry(unittest.TestCase):
             )
             self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
 
-            bad_no_chain = dict(ok_no_chain, tracked_prs=[self._valid_adr0039_pr()])
-            res_bad = run_script(
-                TELEMETRY, "append", "--skill", "work", "--root", tmp,
-                "--record-json", json.dumps(bad_no_chain),
+            # All 6 ADR-0039 fields allowed on carried-forward PRs under chain_invoked=false
+            carried_no_chain = dict(
+                ok_no_chain,
+                tracked_prs=[self._valid_adr0039_pr(review_outcome="blocked-ci")],
             )
-            self.assertEqual(res_bad.returncode, 1)
-            self.assertIn("MUST be omitted when chain_invoked is false", res_bad.stderr)
+            res_carried = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(carried_no_chain),
+            )
+            self.assertEqual(res_carried.returncode, 0, res_carried.stderr)
+
+            # Partial ADR-0039 fields (1..5 of 6) still fail under chain_invoked=false
+            partial_no_chain = dict(
+                ok_no_chain,
+                tracked_prs=[dict(bare_pr, review_outcome="blocked-ci")],
+            )
+            res_partial = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(partial_no_chain),
+            )
+            self.assertEqual(res_partial.returncode, 1)
+            self.assertIn("missing required ADR-0039 review field", res_partial.stderr)
+
+    def test_multi_pr_rollup_and_per_pr_respond_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pr_errored = self._valid_adr0039_pr(
+                number=141,
+                branch="feature/141-a",
+                review_outcome="errored",
+                ritual_rounds=0,
+                bug_catcher_rounds=0,
+                bug_catcher_backend="skipped",
+                respond_invoked=False,
+            )
+            pr_approve = self._valid_adr0039_pr(
+                number=142,
+                branch="feature/142-b",
+                review_outcome="approve",
+                respond_invoked=True,
+                respond_invocation_status="accepted",
+            )
+            # Multi-PR: PR A errored + PR B approve with respond -> worst-case top-level 'errored'
+            # with respond_invoked=true and status='accepted' is valid.
+            multi_ok = self._valid_loop_record(
+                review_outcome="errored",
+                respond_invoked=True,
+                respond_invocation_status="accepted",
+                tracked_prs=[pr_errored, pr_approve],
+            )
+            res_ok = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(multi_ok),
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+            # Multi-PR where ALL PRs are errored + top-level respond_invoked=true -> rejected
+            pr_errored_2 = dict(pr_errored, number=143, branch="feature/143-c")
+            multi_all_errored = self._valid_loop_record(
+                review_outcome="errored",
+                respond_invoked=True,
+                respond_invocation_status="accepted",
+                tracked_prs=[pr_errored, pr_errored_2],
+            )
+            res_all_err = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(multi_all_errored),
+            )
+            self.assertEqual(res_all_err.returncode, 1)
+            self.assertIn("respond_invoked MUST be false", res_all_err.stderr)
+
+            # Single-PR errored + top-level respond_invoked=true -> rejected
+            single_errored = self._valid_loop_record(
+                review_outcome="errored",
+                respond_invoked=True,
+                respond_invocation_status="accepted",
+                tracked_prs=[pr_errored],
+            )
+            res_single = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(single_errored),
+            )
+            self.assertEqual(res_single.returncode, 1)
+            self.assertIn("respond_invoked MUST be false", res_single.stderr)
+
+            # Invalid per-PR respond combinations fail cleanly
+            bad_per_pr_cases: list[tuple[str, dict[str, object], str]] = [
+                (
+                    "errored_true",
+                    self._valid_adr0039_pr(review_outcome="errored", respond_invoked=True),
+                    "tracked_prs[0].respond_invoked MUST be false",
+                ),
+                (
+                    "errored_with_status",
+                    self._valid_adr0039_pr(
+                        review_outcome="errored",
+                        respond_invoked=False,
+                        respond_invocation_status="skipped",
+                    ),
+                    "tracked_prs[0].respond_invocation_status MUST be omitted",
+                ),
+                (
+                    "needs_human_accepted",
+                    self._valid_adr0039_pr(
+                        review_outcome="needs-human",
+                        respond_invoked=False,
+                        respond_invocation_status="accepted",
+                    ),
+                    "tracked_prs[0].respond_invocation_status MUST be 'skipped'",
+                ),
+                (
+                    "approve_true_skipped",
+                    self._valid_adr0039_pr(
+                        review_outcome="approve",
+                        respond_invoked=True,
+                        respond_invocation_status="skipped",
+                    ),
+                    "MUST NOT be 'skipped'",
+                ),
+                (
+                    "approve_missing_status",
+                    self._valid_adr0039_pr(
+                        review_outcome="approve",
+                        respond_invoked=True,
+                    ),
+                    "respond_invocation_status is required",
+                ),
+                (
+                    "respond_without_adr0039",
+                    {
+                        "number": 144,
+                        "branch": "feature/144-d",
+                        "head_sha_at_iteration_start": "abc1234",
+                        "head_sha_at_iteration_end": "def5678",
+                        "state_at_end": "open",
+                        "respond_invoked": False,
+                        "respond_invocation_status": "skipped",
+                    },
+                    "missing required ADR-0039 review field",
+                ),
+            ]
+            for label, bad_pr, expected in bad_per_pr_cases:
+                with self.subTest(label=label):
+                    rec = self._valid_loop_record(tracked_prs=[bad_pr])
+                    res_bad = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(rec),
+                    )
+                    self.assertEqual(res_bad.returncode, 1, f"{label}: {res_bad.stdout} {res_bad.stderr}")
+                    self.assertIn(expected, res_bad.stderr)
+
+    def test_unhashable_values_in_enum_fields_return_validation_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad_val in ([], {"k": "v"}):
+                cases: list[tuple[str, dict[str, object]]] = [
+                    ("skill", self._valid_loop_record(skill=bad_val)),
+                    ("mode", self._valid_loop_record(mode=bad_val)),
+                    ("outcome", self._valid_loop_record(outcome=bad_val)),
+                    ("review_outcome", self._valid_loop_record(review_outcome=bad_val)),
+                    (
+                        "respond_invocation_status",
+                        self._valid_loop_record(respond_invocation_status=bad_val),
+                    ),
+                    (
+                        "state_at_end",
+                        self._valid_loop_record(
+                            tracked_prs=[self._valid_adr0039_pr(state_at_end=bad_val)]
+                        ),
+                    ),
+                    (
+                        "pr_review_outcome",
+                        self._valid_loop_record(
+                            tracked_prs=[self._valid_adr0039_pr(review_outcome=bad_val)]
+                        ),
+                    ),
+                    (
+                        "pr_backend",
+                        self._valid_loop_record(
+                            tracked_prs=[self._valid_adr0039_pr(bug_catcher_backend=bad_val)]
+                        ),
+                    ),
+                    (
+                        "pr_respond_status",
+                        self._valid_loop_record(
+                            tracked_prs=[
+                                self._valid_adr0039_pr(
+                                    respond_invoked=True,
+                                    respond_invocation_status=bad_val,
+                                )
+                            ]
+                        ),
+                    ),
+                    (
+                        "gate_name",
+                        self._valid_loop_record(
+                            gates=[
+                                {
+                                    "name": bad_val,
+                                    "question": "q",
+                                    "answer": "hold",
+                                    "at": "2026-12-28T20:04:00Z",
+                                }
+                            ]
+                        ),
+                    ),
+                ]
+                for label, bad_rec in cases:
+                    with self.subTest(label=label, bad_type=type(bad_val).__name__):
+                        res = run_script(
+                            TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                            "--record-json", json.dumps(bad_rec),
+                        )
+                        self.assertEqual(res.returncode, 1, f"{label}: {res.stdout} {res.stderr}")
+                        self.assertNotIn("Traceback", res.stderr)
+                        self.assertNotIn("TypeError", res.stderr)
 
     def test_active_worktrees_validation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

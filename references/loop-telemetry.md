@@ -74,11 +74,11 @@ These are emitted by `sdd-work --loop` per ADR-0030. They are part of the `histo
 | Field | Type | Presence rule |
 |-------|------|---------------|
 | `chain_invoked` | bool | Present on `sdd-work` lines that opened or drained a PR (`true` unless `--no-chain` or `--dry-run` skipped the chain; omitted on `skipped_lock` or ticks where no PR entered Post-PR Chain evaluation) |
-| `review_outcome` | string | Present only when `chain_invoked == true`. One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"` |
-| `respond_invoked` | bool | Present only when `chain_invoked == true`. MUST be `false` when `review_outcome` is `"errored"`, `"needs-human"`, or `"interrupted"` |
-| `respond_invocation_status` | string | Required whenever `chain_invoked == true` and `review_outcome != "errored"`. One of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"`. MUST be `"skipped"` when `review_outcome` is `"needs-human"` or `"interrupted"`. Omitted when `sdd-review` errored (`respond_invoked: false` per SPEC-0020 REQ "Post-PR Chain Invocation") |
+| `review_outcome` | string | Present only when `chain_invoked == true`. One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"`. On multi-PR iterations, worst-case precedence rolls up to top level: `"errored"` > `"interrupted"` > `"needs-human"` > `"blocked-ci"` > `"changes-requested"` > `"approve"` |
+| `respond_invoked` | bool | Present only when `chain_invoked == true`. On single-PR lines (or multi-PR lines with no respond-eligible PR), MUST be `false` when `review_outcome` is `"errored"`, `"needs-human"`, or `"interrupted"`. On multi-PR lines where at least one PR is respond-eligible (`"approve"`, `"changes-requested"`, `"blocked-ci"`), top-level `respond_invoked` may be `true` while per-PR outcomes live in `tracked_prs[]` |
+| `respond_invocation_status` | string | Required whenever `chain_invoked == true` and (`review_outcome != "errored"` or `respond_invoked == true`). One of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"`. On single-PR lines (or multi-PR lines with no respond-eligible PR), MUST be `"skipped"` when `review_outcome` is `"needs-human"` or `"interrupted"`. Omitted when `review_outcome == "errored"` and `respond_invoked == false` |
 
-When `--no-chain` is set, the line MUST record `chain_invoked: false` and MUST OMIT `review_outcome`, `respond_invoked`, `respond_invocation_status`, and the six ADR-0039 per-PR fields inside `tracked_prs[]` (per SPEC-0020 REQ "Chain Outcome Telemetry"). Deprecated `autofix_*` aliases are rejected by `scripts/sdd-telemetry.py`.
+When `--no-chain` is set, the line MUST record `chain_invoked: false` and MUST OMIT top-level `review_outcome`, `respond_invoked`, and `respond_invocation_status` (per SPEC-0020 REQ "Chain Outcome Telemetry"). Carried-forward `tracked_prs[]` entries from prior ticks may still retain all six ADR-0039 per-PR fields (all-or-none per entry). Deprecated `autofix_*` aliases are rejected by `scripts/sdd-telemetry.py`.
 
 ### `gates[]` schema
 
@@ -130,7 +130,7 @@ One entry per PR the iteration interacted with. These are the **typed inputs for
 | `head_sha_at_iteration_end` | string | Full or short SHA observed at iteration exit (after any pushes by the loop) |
 | `state_at_end` | string | One of `"open"`, `"merged"`, `"closed"` |
 
-For every PR reviewed by `sdd-review` (required during `sdd-review --loop`, whenever `chain_invoked == true`, or if any of these fields is present on an entry; **MUST be omitted** when `chain_invoked == false`, e.g. `--no-chain`), the `tracked_prs[]` entry MUST additionally include the six ADR-0039 review telemetry fields:
+On each `tracked_prs[]` entry, the six ADR-0039 review telemetry fields follow an **all-or-none** rule: either omit all six (for unreviewed `--no-chain` PRs, legacy pre-ADR-0039 deferred PRs, or historical logs) or include all six (for reviewed PRs and carried-forward outcomes, including on `chain_invoked: false` ticks). Partial subsets (`1..5` of 6) fail validation:
 
 | Field | Type | Notes |
 |-------|------|-------|
@@ -140,6 +140,8 @@ For every PR reviewed by `sdd-review` (required during `sdd-review --loop`, when
 | `bug_catcher_backend` | string | One of `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` |
 | `fallback_reason` | string \| null | Non-empty reason when Stage 2 fell back (e.g., `"claude-cli-absent"`), else `null` |
 | `post_stage2_ripple_checked` | bool | `true` if a final cold Stage 1 ripple check ran after Stage 2 pushed commits, else `false` |
+
+Multi-PR `sdd-work` iterations may additionally record optional per-PR `respond_invoked` (`bool`) and `respond_invocation_status` (same presence/consistency rules against that entry's `review_outcome`: omitted when `"errored"`, `"skipped"` when `"needs-human"`/`"interrupted"`). When either per-PR respond field is present, the entry MUST include all six ADR-0039 fields above.
 
 The `head_sha_at_iteration_end` field is also the input for `sdd-review --loop`'s "no new commits since prior iteration" check (per SPEC-0020 REQ "Concurrency Invariants for sdd-review"): SHA equality with the live remote HEAD means no new commits, defer review (unless prior `review_outcome` is `"blocked-ci"` / `"interrupted"`, or a hold label was removed on `"needs-human"` / `"errored"`).
 
