@@ -80,6 +80,8 @@ These are emitted by `sdd-work --loop` per ADR-0030. They are part of the `histo
 
 When `--no-chain` is set, the line MUST record `chain_invoked: false` and MUST OMIT top-level `review_outcome`, `respond_invoked`, and `respond_invocation_status` (per SPEC-0020 REQ "Chain Outcome Telemetry"). Carried-forward `tracked_prs[]` entries from prior ticks may still retain all six ADR-0039 per-PR fields (all-or-none per entry). Deprecated `autofix_*` aliases are rejected by `scripts/sdd-telemetry.py`.
 
+Note: `review_outcome`, `respond_invoked`, and `respond_invocation_status` record the **final** `sdd-review` invocation on a PR in that tick and whether `sdd-respond` ran **after** it (an initial `blocked-ci` CI-fix pass sets `review_outcome: "blocked-ci"`, `respond_invoked: true` only when CI stays red/pending and no re-review runs; once CI turns green and `sdd-review` runs on the fixed SHA, the fields reflect that re-review's outcome and post-re-review respond status).
+
 ### `gates[]` schema
 
 Every `ask_question` invocation in the iteration MUST be captured **verbatim**:

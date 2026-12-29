@@ -145,7 +145,10 @@ def _parse_strict_float(token: str) -> float:
 
 
 def _loads_strict_json(raw: str) -> Any:
-    return json.loads(raw, parse_constant=_reject_json_constant, parse_float=_parse_strict_float)
+    try:
+        return json.loads(raw, parse_constant=_reject_json_constant, parse_float=_parse_strict_float)
+    except RecursionError as exc:
+        raise ValueError("JSON nesting too deep") from exc
 
 
 def _read_repo_config(common_dir: Path, key: str, *, bool_mode: bool = False) -> str | None:
@@ -299,7 +302,9 @@ def _iso_utc() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-_ISO_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}")
+_ISO_DATETIME_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[Tt ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})$"
+)
 _FRAC_SECONDS_RE = re.compile(r"\.(\d+)(?=[+-]\d{2}:?\d{2}$|$)")
 _COMPACT_TZ_RE = re.compile(r"([+-]\d{2})(\d{2})$")
 
@@ -308,7 +313,7 @@ def _parse_iso_utc(value: Any) -> datetime.datetime | None:
     if not isinstance(value, str):
         return None
     candidate = value.strip()
-    if not _ISO_DATETIME_RE.match(candidate):
+    if not _ISO_DATETIME_RE.fullmatch(candidate):
         return None
     if candidate[10] == "t":
         candidate = candidate[:10] + "T" + candidate[11:]
@@ -452,6 +457,10 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
         for forbidden in CHAIN_OUTCOME_KEYS:
             if forbidden in record:
                 errors.append(f"{forbidden} is forbidden on skill='review' records")
+    elif outcome == "skipped_lock":
+        for forbidden in CHAIN_OUTCOME_KEYS:
+            if forbidden in record:
+                errors.append(f"{forbidden} is forbidden on outcome='skipped_lock' records")
     elif "chain_invoked" in record:
         chain_invoked = record["chain_invoked"]
         if not isinstance(chain_invoked, bool):

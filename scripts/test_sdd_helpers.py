@@ -1127,6 +1127,109 @@ class TestTelemetry(unittest.TestCase):
             )
             self.assertEqual(res_rs_ok.returncode, 0, res_rs_ok.stderr)
 
+            # Multi-PR top-level respond_invocation_status matrix
+            pr_a_err = self._valid_adr0039_pr(
+                number=141,
+                branch="feature/141-a",
+                review_outcome="errored",
+                ritual_rounds=0,
+                bug_catcher_rounds=0,
+                bug_catcher_backend="skipped",
+                respond_invoked=False,
+            )
+            pr_b_err = dict(pr_a_err, number=142, branch="feature/142-b")
+            pr_b_app_skip = self._valid_adr0039_pr(
+                number=142,
+                branch="feature/142-b",
+                review_outcome="approve",
+                respond_invoked=False,
+                respond_invocation_status="skipped",
+            )
+            pr_a_app_skip = dict(pr_b_app_skip, number=141, branch="feature/141-a")
+            pr_b_app_acc = self._valid_adr0039_pr(
+                number=142,
+                branch="feature/142-b",
+                review_outcome="approve",
+                respond_invoked=True,
+                respond_invocation_status="accepted",
+            )
+            multi_status_cases: list[tuple[str, dict[str, object], str]] = [
+                (
+                    "multi_errored_false_with_status",
+                    self._valid_loop_record(
+                        review_outcome="errored",
+                        respond_invoked=False,
+                        respond_invocation_status="skipped",
+                        tracked_prs=[pr_a_err, pr_b_err],
+                    ),
+                    "MUST be omitted when review_outcome is 'errored' and respond_invoked is false",
+                ),
+                (
+                    "multi_approve_false_missing_status",
+                    {
+                        k: v
+                        for k, v in self._valid_loop_record(
+                            review_outcome="approve",
+                            respond_invoked=False,
+                            tracked_prs=[pr_a_app_skip, pr_b_app_skip],
+                        ).items()
+                        if k != "respond_invocation_status"
+                    },
+                    "respond_invocation_status is required when chain_invoked is true",
+                ),
+                (
+                    "multi_approve_false_accepted",
+                    self._valid_loop_record(
+                        review_outcome="approve",
+                        respond_invoked=False,
+                        respond_invocation_status="accepted",
+                        tracked_prs=[pr_a_app_skip, pr_b_app_skip],
+                    ),
+                    "MUST be 'skipped' when respond_invoked is false",
+                ),
+                (
+                    "multi_approve_true_missing_status",
+                    {
+                        k: v
+                        for k, v in self._valid_loop_record(
+                            review_outcome="approve",
+                            respond_invoked=True,
+                            tracked_prs=[pr_a_app_skip, pr_b_app_acc],
+                        ).items()
+                        if k != "respond_invocation_status"
+                    },
+                    "respond_invocation_status is required when chain_invoked is true and respond_invoked is true",
+                ),
+                (
+                    "multi_approve_true_invalid_status",
+                    self._valid_loop_record(
+                        review_outcome="approve",
+                        respond_invoked=True,
+                        respond_invocation_status="bogus",
+                        tracked_prs=[pr_a_app_skip, pr_b_app_acc],
+                    ),
+                    "invalid respond_invocation_status",
+                ),
+                (
+                    "multi_approve_true_skipped",
+                    self._valid_loop_record(
+                        review_outcome="approve",
+                        respond_invoked=True,
+                        respond_invocation_status="skipped",
+                        tracked_prs=[pr_a_app_skip, pr_b_app_acc],
+                    ),
+                    "MUST NOT be 'skipped' when respond_invoked is true",
+                ),
+            ]
+            for label, bad_rec, expected in multi_status_cases:
+                with self.subTest(label=label):
+                    res_ms = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(bad_rec),
+                    )
+                    self.assertEqual(res_ms.returncode, 1, f"{label}: {res_ms.stdout} {res_ms.stderr}")
+                    self.assertIn(expected, res_ms.stderr)
+
             # Single-PR mismatch between top-level and tracked_prs[0] -> rejected
             single_ro_mismatch = self._valid_loop_record(
                 review_outcome="approve",
@@ -1296,6 +1399,41 @@ class TestTelemetry(unittest.TestCase):
                     "respond_invocation_status is required",
                 ),
                 (
+                    "status_without_respond_invoked",
+                    self._valid_adr0039_pr(
+                        review_outcome="approve",
+                        respond_invocation_status="skipped",
+                    ),
+                    "tracked_prs[0].respond_invoked must be a boolean",
+                ),
+                (
+                    "non_bool_respond_invoked",
+                    self._valid_adr0039_pr(
+                        review_outcome="approve",
+                        respond_invoked="yes",
+                        respond_invocation_status="accepted",
+                    ),
+                    "tracked_prs[0].respond_invoked must be a boolean",
+                ),
+                (
+                    "unknown_per_pr_status",
+                    self._valid_adr0039_pr(
+                        review_outcome="approve",
+                        respond_invoked=True,
+                        respond_invocation_status="bogus",
+                    ),
+                    "tracked_prs[0].respond_invocation_status must be one of",
+                ),
+                (
+                    "approve_false_accepted",
+                    self._valid_adr0039_pr(
+                        review_outcome="approve",
+                        respond_invoked=False,
+                        respond_invocation_status="accepted",
+                    ),
+                    "tracked_prs[0].respond_invocation_status MUST be 'skipped' when respond_invoked is false",
+                ),
+                (
                     "respond_without_adr0039",
                     {
                         "number": 144,
@@ -1322,32 +1460,36 @@ class TestTelemetry(unittest.TestCase):
     def test_unhashable_values_in_enum_fields_return_validation_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             for bad_val in ([], {"k": "v"}):
-                cases: list[tuple[str, dict[str, object]]] = [
-                    ("skill", self._valid_loop_record(skill=bad_val)),
-                    ("mode", self._valid_loop_record(mode=bad_val)),
-                    ("outcome", self._valid_loop_record(outcome=bad_val)),
-                    ("review_outcome", self._valid_loop_record(review_outcome=bad_val)),
+                cases: list[tuple[str, dict[str, object], str]] = [
+                    ("skill", self._valid_loop_record(skill=bad_val), "skill"),
+                    ("mode", self._valid_loop_record(mode=bad_val), "mode"),
+                    ("outcome", self._valid_loop_record(outcome=bad_val), "outcome"),
+                    ("review_outcome", self._valid_loop_record(review_outcome=bad_val), "review_outcome"),
                     (
                         "respond_invocation_status",
                         self._valid_loop_record(respond_invocation_status=bad_val),
+                        "respond_invocation_status",
                     ),
                     (
                         "state_at_end",
                         self._valid_loop_record(
                             tracked_prs=[self._valid_adr0039_pr(state_at_end=bad_val)]
                         ),
+                        "tracked_prs[0].state_at_end",
                     ),
                     (
                         "pr_review_outcome",
                         self._valid_loop_record(
                             tracked_prs=[self._valid_adr0039_pr(review_outcome=bad_val)]
                         ),
+                        "tracked_prs[0].review_outcome",
                     ),
                     (
                         "pr_backend",
                         self._valid_loop_record(
                             tracked_prs=[self._valid_adr0039_pr(bug_catcher_backend=bad_val)]
                         ),
+                        "tracked_prs[0].bug_catcher_backend",
                     ),
                     (
                         "pr_respond_status",
@@ -1359,6 +1501,7 @@ class TestTelemetry(unittest.TestCase):
                                 )
                             ]
                         ),
+                        "tracked_prs[0].respond_invocation_status",
                     ),
                     (
                         "gate_name",
@@ -1372,15 +1515,17 @@ class TestTelemetry(unittest.TestCase):
                                 }
                             ]
                         ),
+                        "gates[0].name",
                     ),
                 ]
-                for label, bad_rec in cases:
+                for label, bad_rec, expected_field in cases:
                     with self.subTest(label=label, bad_type=type(bad_val).__name__):
                         res = run_script(
                             TELEMETRY, "append", "--skill", "work", "--root", tmp,
                             "--record-json", json.dumps(bad_rec),
                         )
                         self.assertEqual(res.returncode, 1, f"{label}: {res.stdout} {res.stderr}")
+                        self.assertIn(expected_field, res.stderr)
                         self.assertNotIn("Traceback", res.stderr)
                         self.assertNotIn("TypeError", res.stderr)
 
@@ -1856,11 +2001,15 @@ class TestTelemetry(unittest.TestCase):
             )
             self.assertEqual(res_subsec.returncode, 0, res_subsec.stderr)
 
-            # Bare dates, naive timestamps, and out-of-range UTC conversions rejected
+            # Bare dates, naive timestamps, non-RFC3339 forms (consistent across Py 3.9–3.14),
+            # and out-of-range UTC conversions rejected
             for bad_ts in (
                 "20261228",
                 "2026-12-28",
                 "2026-12-28T20:00:00",
+                "2026-05-09T14:50:00,5Z",
+                "2026-05-09T14:50:00-05",
+                "2026-05-09T24:00:00Z",
                 "0001-01-01T00:00:00+02:00",
                 "9999-12-31T23:59:59-02:00",
             ):
@@ -1887,6 +2036,65 @@ class TestTelemetry(unittest.TestCase):
                     )
                     self.assertEqual(res.returncode, 1, f"{started}/{ended}: {res.stdout}")
                     self.assertIn("must be >= started_at", res.stderr)
+
+    def test_skipped_lock_forbids_chain_fields_and_deep_json_fails_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            valid_skip = {
+                "started_at": "2026-12-28T20:00:00Z",
+                "ended_at": "2026-12-28T20:00:00Z",
+                "skill": "work",
+                "mode": "loop",
+                "iteration": 2,
+                "outcome": "skipped_lock",
+                "gates": [],
+                "stop_conditions_fired": [],
+                "tracked_prs": [],
+                "active_worktrees": [],
+            }
+            res_ok = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(valid_skip),
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+            for label, extra in (
+                ("chain_false", {"chain_invoked": False}),
+                (
+                    "chain_true",
+                    {
+                        "chain_invoked": True,
+                        "review_outcome": "approve",
+                        "respond_invoked": True,
+                        "respond_invocation_status": "completed",
+                    },
+                ),
+            ):
+                with self.subTest(label=label):
+                    bad_skip = dict(valid_skip, **extra)
+                    res_bad = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(bad_skip),
+                    )
+                    self.assertEqual(res_bad.returncode, 1, f"{label}: {res_bad.stdout}")
+                    self.assertIn("forbidden on outcome='skipped_lock'", res_bad.stderr)
+
+            # Deeply nested JSON must not crash append or validate with RecursionError
+            deep = "[" * 200000
+            res_append_deep = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", "-",
+                stdin_text=deep,
+            )
+            self.assertEqual(res_append_deep.returncode, 2, res_append_deep.stderr)
+            self.assertIn("JSON nesting too deep", res_append_deep.stderr)
+            self.assertNotIn("RecursionError", res_append_deep.stderr)
+
+            deep_hist = Path(tmp) / "deep.history.jsonl"
+            deep_hist.write_text(deep + "\n", encoding="utf-8")
+            res_val_deep = run_script(TELEMETRY, "validate", str(deep_hist), "--skill", "work")
+            self.assertEqual(res_val_deep.returncode, 1, res_val_deep.stderr)
+            self.assertIn("JSON nesting too deep", res_val_deep.stderr)
+            self.assertNotIn("RecursionError", res_val_deep.stderr)
 
     def test_append_inserts_newline_when_existing_file_lacks_trailing_newline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
