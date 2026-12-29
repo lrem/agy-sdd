@@ -35,7 +35,7 @@ ADR-0039 reshapes the reviewer half of `sdd-review` after four recurring classes
 
 ### 2. Tracker-agnostic read/test-only Bug Catcher boundary and unified worktree resolution
 
-**Choice**: Resolve `{pr-worktree-path}` **before Stage 1 Round 1** by first rejecting cross-repository fork PRs (including Gitea deleted-fork PRs where `.head.repo == null`, before any fetch), capturing/refreshing `{expected-head-sha}` when starting that PR's own Step 1/2 Pre-Review Gates (so pushes while queued behind earlier PRs are reviewed normally), serializing Step 6 fetches in `{lead-workspace}` across concurrent pairs (preventing shared `.git/FETCH_HEAD` races and ref lock contention), snapshotting `prev_remote_sha = git rev-parse --verify --quiet refs/remotes/origin/{branch-name}`, verifying remote HEAD via `git ls-remote --heads origin refs/heads/{branch-name}` equals `{expected-head-sha}` **before** updating `refs/remotes/origin/{branch-name}`, fetching via `git fetch --refmap="" origin refs/heads/{branch-name} +refs/heads/{base-branch}:refs/remotes/origin/{base-branch}` (suppressing opportunistic `remote.origin.fetch` updates to `refs/remotes/origin/{branch-name}` so aborted guards never clobber `prev_remote_sha`, while keeping `{base-ref}` = `origin/{base-branch}` fresh), promoting `refs/remotes/origin/{branch-name}` via `git update-ref` **only after** Case 1–4 guards and sync/worktree-add succeed (and recording `sdd-last-synced-sha` in `{target_path}`'s per-worktree gitdir on Step 6 `worktree add`/sync and Responder push so sibling linked-worktree rebases never wedge untouched detached review worktrees), canonicalizing `{lead-workspace}` and `{Base Dir}` first (relative or absolute, stripping trailing/duplicate slashes, resolving `{Base Dir}`'s deepest existing non-symlink ancestor via `realpath`, rejecting empty/`.`/`..` segments in `{branch-name}`, verifying no path component **below that ancestor** — including all remaining components of `<canonical-base-dir>` itself and `<canonical-base-dir>/{branch-name}` — is a symlink via `os.path.islink`/`[ -L ]`, and never calling `realpath` on `{target_path}` itself), matching `git worktree list --porcelain` entries by canonical path without ever running global `git worktree prune` (removing a missing unlocked `prunable` `{target_path}` using the matched porcelain `<porcelain-worktree-path>` only when `detached` or attached to `refs/heads/{branch-name}` with `unpushed_count == 0`, using `lstat`/`os.path.lexists` for all disk-existence and added-path collision checks), and entering Cases 1–4: Case 1 (`{lead-workspace}`) stays strictly fast-forward only (`rev-list --count HEAD ^{remote_head_sha} == 0`, `merge --ff-only --no-overwrite-ignore`, never `reset --hard` or `checkout -B`); Case 2 enters for **any** registered `{target_path}`, checks wrong-branch attachment first, verifies `rev-parse --show-toplevel`, clean `status --porcelain -unormal`, and no active sequencer, and syncs clean branches with `unpushed_count == 0` (allowing `prev_remote_sha` for clean force-pushed PR branches via `checkout -B {branch-name} --no-overwrite-ignore` when attached and non-ff, `merge --ff-only --no-overwrite-ignore` when attached and ff, or `checkout --detach --no-overwrite-ignore` when detached — zero `reset --hard` fallback); Cases 3–4 check `unpushed_count == 0` when local ref exists (without inspecting external `W`'s working-tree status). Treat any non-zero guard, sync, or `git worktree add` exit (never retrying `worktree add` with `--force`) as a failure; preserve dirty/colliding/ahead/diverged worktrees/refs untouched, apply `needs-human-follow-up`, and halt with `review_outcome: "needs-human"`. Also verify `remote_head_sha == {expected-head-sha}` before post-push Stage 1/ripple rounds and guard merge calls with `--match-head-commit` (`gh`) / `--sha` (`glab`) / `.head.sha` check (`tea`). Target `{pr-worktree-path}` explicitly in Stage 1 and Stage 2 prompts (canonical system-scope prompt starting from `{base-ref}...HEAD` and tracing aliases/destructive ops via trimmed `git grep`), verify empty `status --porcelain -unormal` and `pre_local_head_sha == pre_remote_head_sha == {expected-head-sha}` before each Stage 2 run, and verify pre/post local `HEAD`, local branch ref, fresh `ls-remote` bare SHAs, **and** `status --porcelain -unormal` immediately afterward across all backends **regardless of exit code, `subprocess.TimeoutExpired` timeout, or envelope `subtype`** (integrity holds take precedence over `error_max_budget_usd` while returning `total_cost_usd`; Cases 2–4 probe residue cleanup via `reset --hard` + `clean -ffd` only; never resetting/cleaning Case 1 `{lead-workspace}`).
+**Choice**: Resolve `{pr-worktree-path}` **before Stage 1 Round 1** by first rejecting cross-repository fork PRs (including Gitea deleted-fork PRs where `.head.repo == null`, before any fetch), capturing/refreshing `{expected-head-sha}` when starting that PR's own Step 1/2 Pre-Review Gates (so pushes while queued behind earlier PRs are reviewed normally), serializing Step 6 fetches in `{lead-workspace}` across concurrent pairs (preventing shared `.git/FETCH_HEAD` races and ref lock contention), snapshotting `prev_remote_sha = git rev-parse --verify --quiet refs/remotes/origin/{branch-name}`, verifying remote HEAD via `git ls-remote --heads origin refs/heads/{branch-name}` equals `{expected-head-sha}` **before** updating `refs/remotes/origin/{branch-name}`, fetching via `git fetch --refmap="" origin refs/heads/{branch-name} +refs/heads/{base-branch}:refs/remotes/origin/{base-branch}` (suppressing opportunistic `remote.origin.fetch` updates to `refs/remotes/origin/{branch-name}` so aborted guards never clobber `prev_remote_sha`, while keeping `{base-ref}` = `origin/{base-branch}` fresh), promoting `refs/remotes/origin/{branch-name}` via `git update-ref` **only after** Case 1–4 guards and sync/worktree-add succeed (and recording `sdd-last-synced-sha` in `{target_path}`'s per-worktree gitdir on Step 6 `worktree add`/sync and Responder push so sibling linked-worktree rebases never wedge untouched detached review worktrees), canonicalizing `{lead-workspace}` and validating `{Base Dir}` top-down without bottom-up `isdir && !islink` guessing (for relative `{Base Dir}`, reject empty/`.`/`..` in both `{Base Dir}` and `{branch-name}` and check every component below `<canonical-lead-workspace>` with `os.path.islink`/`[ -L ]`; for absolute `{Base Dir}`, reject `.`/`..` and check every component below the first user-configured anchor with `os.path.islink`/`[ -L ]`; never calling `realpath` on `{target_path}` itself), matching `git worktree list --porcelain` entries by canonical path without ever running global `git worktree prune` (removing a missing unlocked `prunable` `{target_path}` using the matched porcelain `<porcelain-worktree-path>` only when `detached` or attached to `refs/heads/{branch-name}` with `unpushed_count == 0`, using `lstat`/`os.path.lexists` for all disk-existence and added-path collision checks), and entering Cases 1–4: Case 1 (`{lead-workspace}`) stays strictly fast-forward only (`rev-list --count HEAD ^{remote_head_sha} == 0`, `merge --ff-only --no-overwrite-ignore`, never `reset --hard` or `checkout -B`); Case 2 enters for **any** registered `{target_path}`, checks wrong-branch attachment first, verifies `rev-parse --show-toplevel`, clean `status --porcelain -unormal`, and no active sequencer, and syncs clean branches with `unpushed_count == 0` (allowing `prev_remote_sha` for clean force-pushed PR branches via `checkout -B {branch-name} --no-overwrite-ignore` when attached and non-ff, `merge --ff-only --no-overwrite-ignore` when attached and ff, or `checkout --detach --no-overwrite-ignore` when detached — zero `reset --hard` fallback); Cases 3–4 check `unpushed_count == 0` when local ref exists (without inspecting external `W`'s working-tree status). Treat any non-zero guard, sync, or `git worktree add` exit (never retrying `worktree add` with `--force`) as a failure; preserve dirty/colliding/ahead/diverged worktrees/refs untouched, apply `needs-human-follow-up`, and halt with `review_outcome: "needs-human"`. Also verify `remote_head_sha == {expected-head-sha}` before post-push Stage 1/ripple rounds and guard merge calls with `--match-head-commit` (`gh`) / `--sha` (`glab`) / `.head.sha` check (`tea`). Target `{pr-worktree-path}` explicitly in Stage 1 and Stage 2 prompts (canonical system-scope prompt starting from `{base-ref}...HEAD` and tracing aliases/destructive ops via trimmed `git grep`), verify empty `status --porcelain -unormal` and `pre_local_head_sha == pre_remote_head_sha == {expected-head-sha}` before each Stage 2 run, and verify pre/post local `HEAD`, local branch ref, fresh `ls-remote` bare SHAs, **and** `status --porcelain -unormal` immediately afterward across all backends **regardless of exit code, `subprocess.TimeoutExpired` timeout, or envelope `subtype`** (integrity holds take precedence over `error_max_budget_usd` while returning `total_cost_usd`; Cases 2–4 probe residue cleanup via `reset --hard` + `clean -ffd` only; never resetting/cleaning Case 1 `{lead-workspace}`).
 **Rationale**: Stage 1 ripple analysis and Stage 2 system-scope probing both need the PR HEAD tree and fresh `{base-ref}` on disk. Canonical path matching, `lexists` symlink checks, unconditional Case 2 wrong-branch guarding, and `prev_remote_sha` snapshots eliminate the worktree edge cases found during empirical review benchmarking. Keeping tracker submission in the `sdd-review` lead ensures identical Bug Catcher prompts across Carbon and Claude Code.
 **Alternatives considered**:
 - Bug Catcher posts directly to GitHub/GitLab/Gitea: Leaks tracker API quirks and bot `HTTP 422` rules into the SDD-free analyzer prompt
@@ -92,7 +92,7 @@ flowchart TD
     BE -->|"remaining_share &lt;= 0"| CostStop["Return interrupted (cost_budget / slice)"]
     BE -->|"carbon-then-claude-code"| P2aCap{"carbon_rounds &lt; effective_max_rounds?"}
     P2aCap -->|"No (entry cap)"| P2aCapGate["Ask User (raise max cap / hold / merge anyway)"]
-    P2aCapGate -->|"Raise cap"| P2a
+    P2aCapGate -->|"Raise cap"| PreP2a
     P2aCapGate -->|"Needs human / hold"| Human
     P2aCapGate -->|"Merge anyway"| Pushed
     P2aCap -->|"Yes"| P2a["Phase 2a: Gemini Carbon (High) (1..Max Rounds)"]
@@ -120,7 +120,9 @@ flowchart TD
     SingleCapGate -->|"Raise cap"| PreP2b
     SingleCapGate -->|"Needs human / hold"| Human
     SingleCapGate -->|"Merge anyway"| Pushed
-    SingleOpusCap -->|"Yes"| OpusGate
+    SingleOpusCap -->|"Yes"| SingleLatched{"Permanent Carbon fallback latched?"}
+    SingleLatched -->|"Yes"| Carbon
+    SingleLatched -->|"No"| OpusGate
     OpusGate -->|"remaining_share &lt;= 0"| CostStop
     OpusGate -->|"claude-code absent (never)"| Err["Return errored (+ label)"]
     OpusGate -->|"claude-code absent (fallback)"| FallWarn["Warn + fallback_reason: claude-cli-absent"]
@@ -128,14 +130,16 @@ flowchart TD
     BE -->|"carbon"| SingleCarbonCap{"bug_catcher_rounds &lt; effective_max_rounds?"}
     SingleCarbonCap -->|"No (entry cap)"| SingleCapGate
     SingleCarbonCap -->|"Yes"| Carbon["invoke_subagent: Gemini Carbon (High)"]
-    FallWarn --> DupCheck{"HEAD == carbon_clean_sha?"}
+    FallWarn --> FallPreCheck{"Pre-run clean &amp; SHAs == expected?"}
+    FallPreCheck -->|"Dirty / SHA drift"| Human
+    FallPreCheck -->|"Clean"| DupCheck{"HEAD == carbon_clean_sha?"}
     DupCheck -->|"Yes (skip dup)"| Pushed
-    DupCheck -->|"No"| FallCarbon["Check Pre-P2b &amp; carbon_rounds &lt; effective_max_rounds"]
+    DupCheck -->|"No"| FallCarbon{"Active fallback counter &lt; effective_max_rounds?"}
     FallCarbon -->|"Cap reached"| FallCapGate["Ask User (raise max cap / hold / merge anyway)"]
     FallCapGate -->|"Raise cap"| PreP2b
     FallCapGate -->|"Needs human / hold"| Human
     FallCapGate -->|"Merge anyway"| Pushed
-    FallCarbon -->|"Clean &amp; under cap"| Carbon
+    FallCarbon -->|"Under cap"| Carbon
     BE -->|"inherit"| SingleInheritCap{"bug_catcher_rounds &lt; effective_max_rounds?"}
     SingleInheritCap -->|"No (entry cap)"| SingleCapGate
     SingleInheritCap -->|"Yes"| Inherit["invoke_subagent: inherit"]
@@ -148,7 +152,7 @@ flowchart TD
     Env -->|"error_max_budget_usd"| CostStop
     Env -->|"Runtime error / unexpected denials (never)"| Err
     Env -->|"Runtime error / unexpected denials (always)"| SetCarbon["Fallback: carbon + fallback_reason"]
-    SetCarbon --> DupCheck
+    SetCarbon --> FallPreCheck
     Env -->|"Runtime error / unexpected denials (ask)"| ErrMode{"Interactive?"}
     ErrMode -->|"No (--loop)"| Human
     ErrMode -->|"Yes"| AskErr["Ask User (Carbon / retry / hold)"]
@@ -176,7 +180,8 @@ flowchart TD
     RipOk -->|"Yes"| MergeGate
     RipOk -->|"Passive doc only (pass &lt; 2)"| Ripple
     RipOk -->|"Non-passive edit (re-entry &lt; 1)"| PreS2
-    RipOk -->|"Second non-passive ripple"| RipGate["Ask User / Hold (--loop: answer: hold)"]
+    RipOk -->|"Pass 2 unresolved or 2nd non-passive ripple"| RipGate["Ask User (continue/override/hold) / Hold (--loop: answer: hold)"]
+    RipGate -->|"Override / continue"| MergeGate
     RipGate -->|"Hold / stop"| Human
 
     MergeGate -->|"Yes"| Manual["Approved, pending manual merge / BLOCKED handoff"]
