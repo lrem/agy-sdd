@@ -444,11 +444,11 @@ On each `tracked_prs[]` entry, the six ADR-0039 review telemetry fields follow a
 | Field | Type | Notes |
 |-------|------|-------|
 | `review_outcome` | string | One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"` |
-| `ritual_rounds` | int | Stage 1 SDD Ritual Reviewer rounds executed (`>= 0`) |
-| `bug_catcher_rounds` | int | Stage 2 Adversarial Bug Catcher rounds executed (`>= 0`) |
-| `bug_catcher_backend` | string | One of `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` |
-| `fallback_reason` | string \| null | Non-null reason when Stage 2 fell back (e.g., `"claude-cli-absent"`), else `null` |
-| `post_stage2_ripple_checked` | bool | `true` if a final cold Stage 1 ripple check ran after Stage 2 pushed commits, else `false` |
+| `ritual_rounds` | int | Stage 1 SDD Ritual Reviewer rounds executed in the PR's **final** `sdd-review` invocation this tick (`>= 0`; earlier invocations' spend and agent counts still sum into iteration-level counters) |
+| `bug_catcher_rounds` | int | Stage 2 Adversarial Bug Catcher rounds executed in the PR's **final** `sdd-review` invocation this tick (`>= 0`; earlier invocations' spend and agent counts still sum into iteration-level counters) |
+| `bug_catcher_backend` | string | Backend used in the PR's **final** `sdd-review` invocation this tick: one of `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` |
+| `fallback_reason` | string \| null | Non-null reason when Stage 2 fell back in the PR's **final** `sdd-review` invocation this tick (e.g., `"claude-cli-absent"`), else `null` |
+| `post_stage2_ripple_checked` | bool | `true` if a final cold Stage 1 ripple check ran after Stage 2 pushed commits in the PR's **final** `sdd-review` invocation this tick, else `false` |
 
 Per-PR `respond_invoked` (`bool`) and `respond_invocation_status` (`"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"`) are permitted inside `tracked_prs[]` entries **only** when `skill == "work"` and `chain_invoked == true` (MUST be omitted when `skill == "review"` or `chain_invoked` is `false` or absent). When either per-PR respond field is present on an entry, all six ADR-0039 fields above MUST also be present, and the per-PR respond fields MUST satisfy the consistency rules against that entry's own `review_outcome` (`"errored"` → `respond_invoked: false`, `respond_invocation_status` omitted; `"needs-human"` / `"interrupted"` → `respond_invoked: false`, `respond_invocation_status: "skipped"`; respond-eligible outcomes → `respond_invocation_status` required, non-`"skipped"` when `respond_invoked == true`, `"skipped"` when `respond_invoked == false`).
 
@@ -590,7 +590,7 @@ WHEN `sdd-respond` errors THEN `sdd-work` MUST record `respond_invocation_status
 
 Governing: ADR-0028, ADR-0030, ADR-0039.
 
-WHEN `sdd-work` runs the post-PR chain on at least one PR in the tick THEN the per-iteration entry in `history.jsonl` MUST include `chain_invoked: true`, `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"`), `respond_invoked: true|false`, and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"` and `respond_invoked == false`), cross-checked against `tracked_prs[]`. For any PR where `sdd-review` runs more than once in the tick (whether after a pre-review CI-fix pass or after an `sdd-respond` rebase/conflict-resolution push), `review_outcome`, `respond_invoked`, and `respond_invocation_status` describe that **final** `sdd-review` invocation and whether `sdd-respond` ran **after** it (ensuring `"needs-human"`, `"interrupted"`, and `"errored"` always attest `respond_invoked: false` — no unreviewed commit pushed after the final review halted):
+WHEN `sdd-work` runs the post-PR chain on at least one PR in the tick THEN the per-iteration entry in `history.jsonl` MUST include `chain_invoked: true`, `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"`), `respond_invoked: true|false`, and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"` and `respond_invoked == false`), cross-checked against `tracked_prs[]`. For any PR where `sdd-review` runs more than once in the tick (whether after a pre-review CI-fix pass or after an `sdd-respond` rebase/conflict-resolution push), **all six** per-PR ADR-0039 fields (`review_outcome`, `ritual_rounds`, `bug_catcher_rounds`, `bug_catcher_backend`, `fallback_reason`, `post_stage2_ripple_checked`) plus top-level and per-PR `respond_invoked` and `respond_invocation_status` describe that **final** `sdd-review` invocation and whether `sdd-respond` ran **after** it (ensuring `"needs-human"`, `"interrupted"`, and `"errored"` always attest `respond_invoked: false` — no unreviewed commit pushed after the final review halted), while iteration-level spend and activity counters (`agents_dispatched_this_iter`, `tokens_in_this_iter`, `tokens_out_this_iter`, `dollars_this_iter`, `comments_pushed`, and `budget_snapshot`) accumulate across **all** invocations in the tick so no spend or API usage is dropped:
 
 - **Single-PR lines (`len(tracked_prs) == 1`, plus empty or pre-ADR-0039 legacy-bare lines)**:
   - `review_outcome == "errored"` MUST have `respond_invoked: false` and omit `respond_invocation_status`.
@@ -631,6 +631,11 @@ WHEN `sdd-work` runs the post-PR chain on at least one PR in the tick THEN the p
 
 - **WHEN** a non-`skipped_lock` `sdd-work` tick runs without `--no-chain`, zero PRs open or enter Post-PR Chain evaluation (e.g., every worker fails before opening a PR), and one or more previously-held PRs are carried forward in `tracked_prs[]`
 - **THEN** the writer SHALL omit `chain_invoked` (never recording `chain_invoked: true`; validators MAY also accept `chain_invoked: false`), MUST omit top-level `review_outcome`, `respond_invoked`, and `respond_invocation_status`, and MUST omit per-PR `respond_invoked` / `respond_invocation_status` from every `tracked_prs[]` entry while allowing carried-forward entries to retain all six ADR-0039 review fields (all-or-none)
+
+#### Scenario: Re-review after CI fix or rebase records final invocation telemetry while summing iteration spend
+
+- **WHEN** an initial `sdd-review` on PR #X runs `2` Stage 1 and `3` Stage 2 rounds with a `gemini-carbon-high` fallback (`fallback_reason: "claude-cli-absent"`), `sdd-respond` pushes a rebase, and the final `sdd-review` invocation in the same tick runs `1` Stage 1 and `1` Stage 2 round on `claude-code-opus-high` (`fallback_reason: null`) with no post-final-review `sdd-respond`
+- **THEN** `tracked_prs[]` for PR #X MUST record `ritual_rounds: 1`, `bug_catcher_rounds: 1`, `bug_catcher_backend: "claude-code-opus-high"`, `fallback_reason: null`, and `post_stage2_ripple_checked: false` (reflecting the final `sdd-review` invocation) alongside `respond_invoked: false` and `respond_invocation_status: "skipped"`, while iteration-level `agents_dispatched_this_iter`, `tokens_in_this_iter`, `tokens_out_this_iter`, `dollars_this_iter`, `comments_pushed`, and `budget_snapshot` MUST sum across **both** invocations
 
 ### Requirement: Bounded Review Pipeline Preservation per Loop Iteration
 
