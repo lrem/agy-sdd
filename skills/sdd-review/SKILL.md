@@ -168,9 +168,9 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
     Reject cross-repo forks (`isCrossRepository == true`, Gitea `.head.repo.id != .base.repo.id`, GitLab `.source_project_id != .target_project_id`) before fetching: label `needs-human-follow-up`, halt **that PR** (`review_outcome: "needs-human"`, zeroed counters, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`), and continue.
 
-    Fetch `git -C {lead-workspace} fetch origin +refs/heads/{branch-name}:refs/remotes/origin/{branch-name}` (`+` allows force-pushes) and `remote_head_sha=$(git -C {lead-workspace} rev-parse refs/remotes/origin/{branch-name})`. Set `{expected-head-sha}` from Step 3 (`headRefOid`/`.head.sha`/`.diff_refs.head_sha`) initially; update it to each pushed commit SHA after Responder pushes. On fetch failure or `remote_head_sha != {expected-head-sha}`, touch no worktree/ref, label `needs-human-follow-up`, halt **that PR** (`needs-human`, zeroed counters), and continue.
+    Fetch `git -C {lead-workspace} fetch origin +refs/heads/{branch-name}:refs/remotes/origin/{branch-name}` (`+` allows force-pushes) and `remote_head_sha=$(git -C {lead-workspace} rev-parse refs/remotes/origin/{branch-name})`. Set `{expected-head-sha}` from Step 3 (`headRefOid`/`.head.sha`/`.diff_refs.head_sha`) initially; update it to each pushed commit SHA after Responder pushes. On fetch failure or `remote_head_sha != {expected-head-sha}`, touch no worktree/ref, label `needs-human-follow-up`, halt **that PR** (`needs-human`; zeroed counters initially, cumulative on re-sync), and continue.
 
-    Set `target_path = {lead-workspace}/{Worktrees > Base Dir}/{branch-name}` (default `.sdd/worktrees/`) and inspect `git -C {lead-workspace} worktree list --porcelain` (never global `git worktree prune`): if `prunable` (not `locked`) and `[ ! -e "{target_path}" ]`, run `git -C {lead-workspace} worktree remove --force {target_path}`; if `prunable` with `[ -e "{target_path}" ]`, `locked` with `[ ! -e "{target_path}" ]`, or unregistered with `[ -e "{target_path}" ]`, preserve untouched, label `needs-human-follow-up`, halt **that PR** (`needs-human`, zeroed counters), and continue.
+    Set `target_path = {lead-workspace}/{Worktrees > Base Dir}/{branch-name}` (default `.sdd/worktrees/`) and inspect `git -C {lead-workspace} worktree list --porcelain` (never global `git worktree prune`): if `prunable` (not `locked`), `[ ! -e "{target_path}" ]`, and `git -C {lead-workspace} rev-list --count refs/remotes/origin/{branch-name}..<registered-head-sha>` exits `0` with `0` (guarding unpushed detached commits), run `git -C {lead-workspace} worktree remove --force {target_path}`; otherwise if `prunable` (still on disk, missing/unreadable `HEAD`, or unpushed/failed check), `locked` with `[ ! -e "{target_path}" ]`, or unregistered with `[ -e "{target_path}" ]`, preserve untouched, label `needs-human-follow-up`, halt **that PR** (`needs-human`, zeroed counters), and continue.
 
     - **Case 1 (`{lead-workspace}` on `refs/heads/{branch-name}`)**: Guard `status --porcelain` empty AND `rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0`; sync to `{remote_head_sha}` (`merge --ff-only`/`reset --hard`); `{pr-worktree-path} = {lead-workspace}`.
     - **Case 2 (`target_path` registered, attached or `detached`)**: Guard `git -C {target_path} rev-parse --show-toplevel` equals resolved `{target_path}`, `status --porcelain` empty, AND `rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0`. Attached to `refs/heads/{branch-name}`: `reset --hard {remote_head_sha}`; different branch: preserve and halt (`needs-human`); `detached`: `checkout --detach {remote_head_sha}`. `{pr-worktree-path} = {target_path}`.
@@ -184,8 +184,8 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
    **Adaptive pair count**: If the number of PRs is less than the configured pair count, reduce to `min(PR count, configured pairs)` to avoid idle subagents. If only 1 PR, use 1 pair.
 
    Use `invoke_subagent` (and `send_message` to coordinate handoffs between reviewer and responder by `conversationId`), or `run_workflow` when orchestrating a large batch of independent PRs. Select `Model` per `{plugin-root}/references/antigravity-runtime.md` § "Subagent Model Selection":
-   - N **reviewer** subagents (`Workspace: "inherit"` — read-only diff inspection and review submission) — default `Model: "flash"` for Stage 1 conflict-marker checks and `size/S`–`size/M` PRs; `Model: "inherit"` for `size/L+` or contested architectural findings
-   - N **responder** subagents (`Workspace: "share"` or `"branch"`, or operating in `.sdd/worktrees/{branch-name}`) — `Model: "inherit"` for code fixes
+   - N **reviewer** subagents (`Workspace: "inherit"`, `Model: {Review > Ritual Model}`, default `"flash"` regardless of PR size; read-only inspection targeting each PR's absolute `{pr-worktree-path}`)
+   - N **responder** subagents (`Model: "inherit"`, operating directly in each PR's `{pr-worktree-path}`)
    - Do **not** invoke `swarm` unless the user explicitly requested `/swarm`.
    - Manage lifecycle and status with `manage_subagents` (`list` / `kill`). Track pair progress in the lead session with `update_steps` / `update_focus`.
 
@@ -198,13 +198,13 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
    Assign PRs to pairs using round-robin:
    - PR 1 → Pair 1, PR 2 → Pair 2, PR 3 → Pair 1, PR 4 → Pair 2, ...
 
-   Record the distribution and per-PR status with `update_steps` / `update_focus`, and pass each assigned batch to its pair's reviewer subagent via `invoke_subagent` / `send_message`.
+   Record the distribution and per-PR status with `update_steps` / `update_focus`, and pass each assigned batch — including each PR's absolute `{pr-worktree-path}` and `{expected-head-sha}` — to its pair's reviewer subagent via `invoke_subagent` / `send_message`.
 
 9. **Phase 1 — Review** (Governing: SPEC-0009 REQ "Review Protocol"):
 
    Each reviewer receives their assigned PRs and processes them sequentially:
 
-   **Reviewer steps** (Entry CI is already gated by Step 3b before Stage 1):
+   **Reviewer steps** (Entry CI is gated by Step 3b; target `{pr-worktree-path}` on every `read_file`, search, and `run_command` call):
    1. Fetch the PR diff using the tracker's API or CLI via `run_command`.
    2. Read the linked issue body to extract acceptance criteria.
    3. Check the diff against:
@@ -358,7 +358,7 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 - Reviewers evaluate against spec acceptance criteria (no non-spec style nits); responders reuse existing `sdd-work` worktrees and reply to each comment with how it was addressed.
 - Merge only reviewer-approved PRs with passing CI, unless `--no-merge` is set (default strategy: `squash`). On GitHub, check `mergeStateStatus` before `gh pr merge` and skip cleanly when `BLOCKED` (hand off for human merge). After each merge, auto-close the parent epic only if all child stories are closed.
 - Check viewer identity (`gh api user --jq .login`, cached once per run; `HTTP 403` indicates a GitHub App installation token) against `pr.author` (`{is_bot, login}`) before submitting any GitHub review: when `viewer == pr.author.login` OR (`HTTP 403` AND (`pr.author.is_bot == true` or `pr.author.login` matches `app/*` / `*[bot]`)), submit `event=COMMENT` directly with first-line header `## SDD Review Verdict: APPROVE` or `## SDD Review Verdict: REQUEST_CHANGES` (zero HTTP 422 retries).
-- Route subagent `Model` per `antigravity-runtime.md` § "Subagent Model Selection": default `Model: "flash"` for Stage 1 and `size/S`–`size/M` read-only reviewers; `Model: "inherit"` for `size/L+`, contested reviews, and responder fixes.
+- Route subagent `Model` per `antigravity-runtime.md` § "Subagent Model Selection": Stage 1 reviewers use `Review > Ritual Model` (default `"flash"`) regardless of PR size; responder fixes use `Model: "inherit"`.
 - Trigger Tier 4 issues sync on entry (5-min dedup, warn-and-fallback), run qmd missing-reference retrieval in step 4a (`{repo}-adrs`, `{repo}-issues`; ADR-0024), and trigger Tier 1 updates of `{repo}-code` and `{repo}-issues` after merge (best-effort; ADR-0026, SPEC-0019).
 - `--dry-run` submits no reviews, pushes no commits, creates no team, and merges nothing. Report all failures with actionable details.
 - Do NOT invoke `swarm` unless the user explicitly requested `/swarm`. If subagents are unavailable, fall back sequentially per `antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene".
