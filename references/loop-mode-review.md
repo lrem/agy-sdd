@@ -115,7 +115,7 @@ if recorded_sha == current_sha:
     "PR #{N}: no new commits since iteration {M} (head_sha_at_iteration_end matches remote HEAD)"
 ```
 
-Out-of-band signals (e.g., responder commentary about fixes being incoming) MUST NOT be used. CI mid-flight is NOT a lock-contention condition; it remains under the existing per-PR CI gate (skip until green) — see Step 9.3 above.
+Out-of-band signals (e.g., responder commentary about fixes being incoming) MUST NOT be used. CI mid-flight is NOT a lock-contention condition; it remains under the existing per-PR CI gate (skip until green) — see Step 3b in `skills/sdd-review/SKILL.md`.
 
 ### Single-PR Review Loop Semantics
 

@@ -458,7 +458,7 @@
           "type": "structural"
         },
         {
-          "text": "Reviewers checked CI status before reviewing each PR diff",
+          "text": "Lead checked entry CI status for each PR (Step 3b) before worktree resolution and before any reviewer was spawned",
           "type": "structural"
         },
         {
@@ -2269,7 +2269,7 @@
       ],
       "assertions": [
         {
-          "text": "Each citation is verified against the diff per reviewer step 4a before any review is submitted",
+          "text": "Each citation is verified against the diff per reviewer step 3a before any review is submitted",
           "type": "structural"
         },
         {
