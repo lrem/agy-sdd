@@ -91,15 +91,25 @@ flowchart TD
     PreS2 -->|"Clean"| BE{"Active Stage 2 Backend?"}
     BE -->|"remaining_share &lt;= 0"| CostStop["Return interrupted (cost_budget / slice)"]
     BE -->|"carbon-then-claude-code"| P2a["Phase 2a: Gemini Carbon (High) (1..Max Rounds)"]
-    P2a --> P2aOk{"Phase 2a CLEAN?"}
-    P2aOk -->|"BUGS_FOUND, round &lt; Max"| S2Fix["Lead posts -> Responder fixes + CI (&lt;= 2) + Digest"]
-    P2aOk -->|"BUGS_FOUND, round == Max"| S2Gate["Ask User (continue +5 / hold / merge anyway)"]
+    P2a --> P2aPost{"Post-P2a SHAs unchanged &amp; status/cleanup OK?"}
+    P2aPost -->|"SHA drift / Case 1 dirty / status or cleanup fail"| Human
+    P2aPost -->|"Pass"| P2aOk{"Phase 2a CLEAN?"}
+    P2aOk -->|"BUGS_FOUND, round &lt; Max"| P2aFix["Lead posts -> Responder fixes + CI (&lt;= 2) + Digest"]
+    P2aFix --> PreP2a{"Pre-P2a clean &amp; SHAs == expected?"}
+    PreP2a -->|"Dirty / SHA drift"| Human
+    PreP2a -->|"Clean"| P2a
+    P2aOk -->|"BUGS_FOUND, round == Max"| P2aGate["Ask User (continue +5 / hold / merge anyway)"]
+    P2aGate -->|"Continue"| P2aFix
+    P2aGate -->|"Needs human / hold"| Human
+    P2aGate -->|"Merge anyway"| Pushed
     P2aOk -->|"Yes (carbon_clean_sha)"| P2bCap{"opus_rounds &lt; effective_opus_max?"}
-    P2bCap -->|"No"| S2Gate
-    P2bCap -->|"Yes"| Opus["Phase 2b / claude-code: ./scripts/sdd-bug-catcher.py run (Opus, High)"]
-    BE -->|"claude-code &amp; ready"| Opus
-    BE -->|"claude-code absent (never)"| Err["Return errored (+ label)"]
-    BE -->|"claude-code absent (fallback)"| FallWarn["Warn + fallback_reason: claude-cli-absent"]
+    P2bCap -->|"No"| S2Gate["Ask User (continue +5 / hold / merge anyway)"]
+    P2bCap -->|"Yes"| OpusGate{"claude ready &amp; remaining_share &gt; 0?"}
+    BE -->|"claude-code"| OpusGate
+    OpusGate -->|"remaining_share &lt;= 0"| CostStop
+    OpusGate -->|"claude-code absent (never)"| Err["Return errored (+ label)"]
+    OpusGate -->|"claude-code absent (fallback)"| FallWarn["Warn + fallback_reason: claude-cli-absent"]
+    OpusGate -->|"Ready"| Opus["Phase 2b / claude-code: ./scripts/sdd-bug-catcher.py run (Opus, High)"]
     BE -->|"carbon"| Carbon["invoke_subagent: Gemini Carbon (High)"]
     FallWarn --> DupCheck{"HEAD == carbon_clean_sha?"}
     DupCheck -->|"Yes (skip dup)"| Pushed
@@ -119,11 +129,14 @@ flowchart TD
     ErrMode -->|"No (--loop)"| Human
     ErrMode -->|"Yes"| AskErr["Ask User (Carbon / retry / hold)"]
     AskErr -->|"Carbon"| SetCarbon
-    AskErr -->|"Retry Claude"| PreS2
+    AskErr -->|"Retry Claude"| PreP2b{"Pre-P2b clean &amp; SHAs == expected?"}
     AskErr -->|"Stop / hold"| Human
     Env -->|"Valid structured_output"| S2Ok{"Stage 2 CLEAN?"}
-    S2Ok -->|"BUGS_FOUND, round &lt; cap"| S2Fix
-    S2Fix --> PreS2
+    S2Ok -->|"BUGS_FOUND, round &lt; cap"| S2Fix["Lead posts -> Responder fixes + CI (&lt;= 2) + Digest"]
+    S2Fix --> PreP2b
+    PreP2b -->|"Dirty / SHA drift"| Human
+    PreP2b -->|"Clean (permanent fallback)"| Carbon
+    PreP2b -->|"Clean (Opus active)"| OpusGate
     S2Ok -->|"BUGS_FOUND, round == cap"| S2Gate
     S2Gate -->|"Continue"| S2Fix
     S2Gate -->|"Needs human / hold"| Human

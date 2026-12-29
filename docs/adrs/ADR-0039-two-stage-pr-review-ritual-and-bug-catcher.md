@@ -188,7 +188,7 @@ Spawn the cheap SDD Ritual Reviewer and the expensive Adversarial Bug Catcher in
 
 ### Option 3 — Staged Two-Reviewer Pipeline with Iterative Convergence
 
-Run Stage 1 (cheap cold SDD Ritual Reviewer, rounds `1..10`) to gate Stage 2 (cold SDD-free Adversarial Bug Catcher on Claude Code Opus High / `Gemini Carbon (High)` fallback, rounds `1..10`), followed by a conditional cheap Stage 1 ripple check if Stage 2 pushed commits.
+Run Stage 1 (cheap cold SDD Ritual Reviewer, rounds `1..Max Rounds`) to gate Stage 2 (cold SDD-free Adversarial Bug Catcher defaulting to `carbon-then-claude-code`: Phase 2a `Gemini Carbon (High)` rounds `1..Max Rounds`, followed by Phase 2b Claude Code Opus High via `./scripts/sdd-bug-catcher.py run` rounds `1..Bug Catcher Opus Max Rounds`, default `3`), followed by a conditional cheap Stage 1 ripple check if Stage 2 pushed commits.
 
 * Good, because SDD compliance and bug hunting each get a focused, unpolluted prompt in a cold context.
 * Good, because cheap Stage 1 passes absorb mechanical failures and opportunistic bug catches before expensive Stage 2 compute runs.
@@ -228,15 +228,25 @@ flowchart TD
 
     Backend -->|"remaining_share &lt;= 0"| CostStop["Return interrupted (cost_budget / slice)"]
     Backend -->|"carbon-then-claude-code"| P2a["Phase 2a: Gemini Carbon (High) (1..Max Rounds)"]
-    P2a --> P2aClean{"Phase 2a CLEAN?"}
-    P2aClean -->|"Bugs &lt; Max"| S2Post["Lead Posts + Responder Fixes + CI (&lt;= 2) + Digest"]
-    P2aClean -->|"Bugs == Max"| S2Gate["Ask User (continue +5 / hold / merge anyway)"]
+    P2a --> P2aPost{"Post-P2a SHAs unchanged &amp; status/cleanup OK?"}
+    P2aPost -->|"SHA drift / Case 1 dirty / status or cleanup fail"| Human
+    P2aPost -->|"Pass"| P2aClean{"Phase 2a CLEAN?"}
+    P2aClean -->|"Bugs &lt; Max"| P2aFix["Lead Posts + Responder Fixes + CI (&lt;= 2) + Digest"]
+    P2aFix --> PreP2a{"Pre-P2a clean &amp; SHAs == expected?"}
+    PreP2a -->|"Dirty / SHA drift"| Human
+    PreP2a -->|"Clean"| P2a
+    P2aClean -->|"Bugs == Max"| P2aGate["Ask User (continue +5 / hold / merge anyway)"]
+    P2aGate -->|"Continue"| P2aFix
+    P2aGate -->|"Needs human / hold"| Human
+    P2aGate -->|"Merge anyway"| Pushed
     P2aClean -->|"Yes (carbon_clean_sha)"| P2bCheck{"opus_rounds &lt; effective_opus_max?"}
-    P2bCheck -->|"No"| S2Gate
-    P2bCheck -->|"Yes"| Opus["Phase 2b / claude-code: ./scripts/sdd-bug-catcher.py run (Opus, High)"]
-    Backend -->|"claude-code &amp; ready"| Opus
-    Backend -->|"Absent (never)"| Err["Return errored (+ label)"]
-    Backend -->|"Absent (fallback)"| WarnFall["Warn + fallback_reason: claude-cli-absent"]
+    P2bCheck -->|"No"| S2Gate["Ask User (continue +5 / hold / merge anyway)"]
+    P2bCheck -->|"Yes"| OpusGate{"claude ready &amp; remaining_share &gt; 0?"}
+    Backend -->|"claude-code"| OpusGate
+    OpusGate -->|"remaining_share &lt;= 0"| CostStop
+    OpusGate -->|"Absent (never)"| Err["Return errored (+ label)"]
+    OpusGate -->|"Absent (fallback)"| WarnFall["Warn + fallback_reason: claude-cli-absent"]
+    OpusGate -->|"Ready"| Opus["Phase 2b / claude-code: ./scripts/sdd-bug-catcher.py run (Opus, High)"]
     Backend -->|"carbon / inherit"| Carbon["Stage 2: Gemini Carbon (High) / inherit"]
     WarnFall --> DupCheck{"HEAD == carbon_clean_sha?"}
     DupCheck -->|"Yes (skip dup)"| Pushed
@@ -254,11 +264,14 @@ flowchart TD
     ErrGate -->|"No (--loop)"| Human
     ErrGate -->|"Yes"| AskFall["Ask User (Carbon / retry / hold)"]
     AskFall -->|"Fallback (Carbon)"| SetCarbon
-    AskFall -->|"Retry Claude"| PreS2
+    AskFall -->|"Retry Claude"| PreP2b{"Pre-P2b clean &amp; SHAs == expected?"}
     AskFall -->|"Stop / hold"| Human
     Env -->|"Valid structured_output"| S2Check{"Stage 2 CLEAN?"}
-    S2Check -->|"Bugs found, round &lt; cap"| S2Post
-    S2Post --> PreS2
+    S2Check -->|"Bugs found, round &lt; cap"| S2Post["Lead Posts + Responder Fixes + CI (&lt;= 2) + Digest"]
+    S2Post --> PreP2b
+    PreP2b -->|"Dirty / SHA drift"| Human
+    PreP2b -->|"Clean (permanent fallback)"| Carbon
+    PreP2b -->|"Clean (Opus active)"| OpusGate
     S2Check -->|"Bugs found, round == cap"| S2Gate
     S2Gate -->|"Continue"| S2Post
     S2Gate -->|"Needs human / hold"| Human
