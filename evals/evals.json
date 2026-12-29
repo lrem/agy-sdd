@@ -2269,7 +2269,7 @@
       ],
       "assertions": [
         {
-          "text": "Each citation is verified against the diff per reviewer step 4a before any review is submitted",
+          "text": "Each citation is verified against the diff per reviewer step 3a before any review is submitted",
           "type": "structural"
         },
         {
