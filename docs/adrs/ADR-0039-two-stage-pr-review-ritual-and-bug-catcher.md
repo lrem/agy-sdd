@@ -212,26 +212,33 @@ flowchart TD
     S1Check -->|"No, round == Max"| S1Gate["Ask User (continue / hold / override)"]
     S1Gate -->|"Needs human / hold"| Human["Label needs-human-follow-up (answer: hold)"]
     S1Gate -->|"Continue"| S1Fix
-    S1Gate -->|"Override"| Backend{"Claude Code CLI Ready?"}
-    S1Check -->|"Yes"| Backend
+    S1Gate -->|"Override"| PreS2{"Pre-Stage-2 clean &amp; SHAs == expected?"}
+    S1Check -->|"Yes"| PreS2
+    PreS2 -->|"Dirty / SHA drift"| Human
+    PreS2 -->|"Clean"| Backend{"Stage 2 Backend?"}
 
-    Backend -->|"Yes"| Opus["Stage 2: claude -p (Opus, High, JSON, scoped deny, reserved $, timeout)"]
+    Backend -->|"remaining_share &lt;= 0"| CostStop["Return interrupted (cost_budget / slice)"]
+    Backend -->|"claude-code &amp; ready"| Opus["Stage 2: claude -p (Opus, High, JSON, scoped deny, reserved $, timeout)"]
     Backend -->|"Absent (never)"| Err["Return errored (+ label)"]
     Backend -->|"Absent (fallback)"| WarnFall["Warn + fallback_reason: claude-cli-absent"]
-    Backend -->|"error_max_budget_usd"| CostStop["Return interrupted (cost_budget stop)"]
-    Backend -->|"Installed error / denials (never)"| Err
-    Backend -->|"Installed error / denials (ask)"| ErrGate{"Interactive?"}
-    ErrGate -->|"No (--loop)"| Human
-    ErrGate -->|"Yes"| AskFall["Ask User (Carbon / retry / hold)"]
-    AskFall -->|"Retry"| Opus
-    AskFall -->|"Stop / hold"| Human
-    AskFall -->|"Fallback"| Carbon["Stage 2: Gemini Carbon (High)"]
+    Backend -->|"carbon / inherit"| Carbon["Stage 2: Gemini Carbon (High) / inherit"]
     WarnFall --> Carbon
 
-    Opus --> S2Check{"Stage 2 CLEAN?"}
-    Carbon --> S2Check
+    Opus --> CleanWT{"Post-Stage-2 SHAs unchanged &amp; status/cleanup OK?"}
+    Carbon --> CleanWT
+    CleanWT -->|"SHA drift / Case 1 dirty / status or cleanup fail"| Human
+    CleanWT -->|"Pass"| Env{"Envelope / verdict"}
+    Env -->|"error_max_budget_usd"| CostStop
+    Env -->|"Installed error / unexpected denials (never)"| Err
+    Env -->|"Installed error / unexpected denials (always)"| PreS2
+    Env -->|"Installed error / unexpected denials (ask)"| ErrGate{"Interactive?"}
+    ErrGate -->|"No (--loop)"| Human
+    ErrGate -->|"Yes"| AskFall["Ask User (Carbon / retry / hold)"]
+    AskFall -->|"Retry or Fallback"| PreS2
+    AskFall -->|"Stop / hold"| Human
+    Env -->|"Valid structured_output"| S2Check{"Stage 2 CLEAN?"}
     S2Check -->|"Bugs found, round &lt; Max"| S2Post["Lead Posts + Responder Fixes + CI (&lt;= 2) + Digest"]
-    S2Post --> Backend
+    S2Post --> PreS2
     S2Check -->|"Bugs found, round == Max"| S2Gate["Ask User (continue +5 / hold / merge anyway)"]
     S2Gate -->|"Continue"| S2Post
     S2Gate -->|"Needs human / hold"| Human
@@ -243,7 +250,7 @@ flowchart TD
     Ripple --> RippleOk{"Ripple Clean?"}
     RippleOk -->|"Yes"| MergeCheck
     RippleOk -->|"Passive doc only (pass &lt; 2)"| Ripple
-    RippleOk -->|"Non-passive edit (re-entry &lt; 1 &amp; cum &lt; Max)"| Backend
+    RippleOk -->|"Non-passive edit (re-entry &lt; 1 &amp; cum &lt; Max)"| PreS2
     RippleOk -->|"Cap reached"| Human
 
     MergeCheck -->|"Yes"| Pending["Approved, Pending Manual Merge"]
@@ -269,8 +276,10 @@ sequenceDiagram
     end
 
     loop Stage 2 rounds 1..Max Rounds (cumulative)
+        Lead->>Lead: Pre-Stage-2 clean + SHA check
         Lead->>Catcher: Fresh cold code + {pr-worktree-path} + supporting specs/ADRs + digest
         Catcher-->>Lead: Structured JSON (CLEAN or BUGS_FOUND + evidence + cost)
+        Lead->>Lead: Post-Stage-2 SHA + status -unormal check (before subtype)
         Lead->>Tracker: Post Bug Catcher findings
         Lead->>Responder: Fix defects, test, push, CI (&lt;= 2), reply
         Responder-->>Lead: Pushed fix + declined digest + CI green

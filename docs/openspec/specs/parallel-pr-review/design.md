@@ -84,30 +84,35 @@ flowchart TD
     S1Ok -->|"No, round == Max"| S1Gate["Ask User (continue / hold / override)"]
     S1Gate -->|"Needs human / hold"| Human["Label needs-human-follow-up (answer: hold)"]
     S1Gate -->|"Continue"| S1Fix
-    S1Gate -->|"Override"| BE{"Stage 2 Backend?"}
+    S1Gate -->|"Override"| PreS2{"Pre-Stage-2 clean &amp; SHAs == expected?"}
 
-    S1Ok -->|"Yes"| BE
+    S1Ok -->|"Yes"| PreS2
+    PreS2 -->|"Dirty / SHA drift"| Human
+    PreS2 -->|"Clean"| BE{"Stage 2 Backend?"}
+    BE -->|"remaining_share &lt;= 0"| CostStop["Return interrupted (cost_budget / slice)"]
     BE -->|"claude-code &amp; ready"| Opus["claude -p (Opus, High, JSON, scoped deny, reserved $, timeout)"]
     BE -->|"claude-code absent (never)"| Err["Return errored (+ label)"]
     BE -->|"claude-code absent (fallback)"| FallWarn["Warn + fallback_reason: claude-cli-absent"]
-    BE -->|"error_max_budget_usd"| CostStop["Return interrupted (cost_budget stop)"]
-    BE -->|"claude-code error / unexpected denials (never)"| Err
-    BE -->|"claude-code error / unexpected denials (ask)"| ErrMode{"Interactive?"}
-    ErrMode -->|"No (--loop)"| Human
-    ErrMode -->|"Yes"| AskErr["Ask User (Carbon / retry / hold)"]
-    AskErr -->|"Retry"| Opus
-    AskErr -->|"Stop / hold"| Human
-    AskErr -->|"Carbon"| Carbon["invoke_subagent: Gemini Carbon (High)"]
-    BE -->|"carbon"| Carbon
+    BE -->|"carbon"| Carbon["invoke_subagent: Gemini Carbon (High)"]
     FallWarn --> Carbon
     BE -->|"inherit"| Inherit["invoke_subagent: inherit"]
 
-    Opus --> CleanWT["Verify pre/post SHAs + status --porcelain clean"]
+    Opus --> CleanWT{"Post-Stage-2 SHAs unchanged &amp; status/cleanup OK?"}
     Carbon --> CleanWT
     Inherit --> CleanWT
-    CleanWT --> S2Ok{"Stage 2 CLEAN?"}
+    CleanWT -->|"SHA drift / Case 1 dirty / status or cleanup fail"| Human
+    CleanWT -->|"Pass"| Env{"Envelope / verdict"}
+    Env -->|"error_max_budget_usd"| CostStop
+    Env -->|"Runtime error / unexpected denials (never)"| Err
+    Env -->|"Runtime error / unexpected denials (always)"| PreS2
+    Env -->|"Runtime error / unexpected denials (ask)"| ErrMode{"Interactive?"}
+    ErrMode -->|"No (--loop)"| Human
+    ErrMode -->|"Yes"| AskErr["Ask User (Carbon / retry / hold)"]
+    AskErr -->|"Retry or Carbon"| PreS2
+    AskErr -->|"Stop / hold"| Human
+    Env -->|"Valid structured_output"| S2Ok{"Stage 2 CLEAN?"}
     S2Ok -->|"BUGS_FOUND, round &lt; Max"| S2Fix["Lead posts -> Responder fixes + CI (&lt;= 2) + Digest"]
-    S2Fix --> BE
+    S2Fix --> PreS2
     S2Ok -->|"BUGS_FOUND, round == Max"| S2Gate["Ask User (continue +5 / hold / merge anyway)"]
     S2Gate -->|"Continue"| S2Fix
     S2Gate -->|"Needs human / hold"| Human
@@ -119,7 +124,7 @@ flowchart TD
     Ripple --> RipOk{"Ripple clean?"}
     RipOk -->|"Yes"| MergeGate
     RipOk -->|"Passive doc only (pass &lt; 2)"| Ripple
-    RipOk -->|"Non-passive edit (re-entry &lt; 1 &amp; cum &lt; Max)"| BE
+    RipOk -->|"Non-passive edit (re-entry &lt; 1 &amp; cum &lt; Max)"| PreS2
     RipOk -->|"Cap reached"| Human
 
     MergeGate -->|"Yes"| Manual["Approved, pending manual merge / BLOCKED handoff"]
@@ -129,6 +134,7 @@ flowchart TD
     Human --> Report
     Rej --> Report
     Blk --> Report
+    CostStop --> Report
     Err --> Report
 ```
 
