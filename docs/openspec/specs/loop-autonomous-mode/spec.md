@@ -641,7 +641,12 @@ WHEN `sdd-work` runs the post-PR chain on at least one PR in the tick THEN the p
 
 Governing: ADR-0010, ADR-0039.
 
-`sdd-review --loop` MUST preserve bounded review execution per PR within each loop tick. Each `sdd-review` invocation MUST execute at most **one** bounded two-stage convergence pipeline per PR — Stage 1 (`1..Max Rounds`, default `10`) gating Stage 2 (`1..Max Rounds`, default `10`, cumulative across any code-editing ripple re-entry), plus at most **`2`** conditional post-Stage-2 ripple checks and at most **`1`** code-editing ripple re-entry into Stage 2 (per SPEC-0009) — and MUST NOT start a second two-stage pipeline on the same PR within the same tick.
+Standalone `sdd-review --loop` MUST preserve bounded review execution per PR within each loop tick: each `sdd-review` invocation MUST execute at most **one** bounded two-stage convergence pipeline per PR — Stage 1 (`1..Max Rounds`, default `10`) gating Stage 2 (`1..Max Rounds`, default `10`, cumulative across any code-editing ripple re-entry), plus at most **`2`** conditional post-Stage-2 ripple checks and at most **`1`** code-editing ripple re-entry into Stage 2 (per SPEC-0009) — and standalone `sdd-review --loop` MUST NOT start a second two-stage pipeline on the same PR within the same tick.
+
+Inside `sdd-work` / `sdd-work --loop`'s Post-PR Chain (per "Post-PR Chain Invocation"), each `sdd-review` call likewise executes at most one bounded two-stage pipeline, and `sdd-work` MAY re-invoke `sdd-review` on the same PR within a single tick **only** in these bounded cases:
+- At most **once** after an entry `review_outcome: "blocked-ci"` (which ran `0` Stage 1/Stage 2 rounds) when the single bounded CI-fix pass turns CI green within `CI Wait Minutes`.
+- At most **once** after an `sdd-respond` rebase or conflict-resolution push following `"approve"` or `"changes-requested"` (so at most two completed two-stage pipelines can ever run on one PR in a single `sdd-work` tick, and zero unreviewed post-rebase commits can merge).
+- At most **once** as a solo retry under remaining tick budget when a concurrent `k > 1` slice returned `"interrupted"` on a partial dollar reservation.
 
 Before launching **each Stage 1 or Stage 2 round** under any active `--loop` budget (both standalone `sdd-review --loop` **and** `sdd-work --loop`'s Post-PR Chain), `sdd-review` MUST re-evaluate `minutes_elapsed >= max_minutes` (Condition #5) and `dollars_estimate >= max_dollars` (Condition #12, when `max_dollars > 0` and `dollars_estimate != null`), using the per-run remaining share (`remaining_share_usd = reserved_share_usd - chain_spent_usd`, passing `--max-budget-usd <remaining_share_usd>` to `claude -p`). On breach (`remaining_share_usd <= 0`, `minutes_elapsed >= max_minutes`, `dollars_estimate >= max_dollars`, or `claude -p` returning `subtype == "error_max_budget_usd"`):
 - **Nested inside `sdd-work --loop`'s Post-PR Chain**: halt before starting the next round and return `review_outcome: "interrupted"` plus cost/counter deltas to the `sdd-work` lead **without** touching `work.budget.json` or releasing `work.lock`, so the parent lead can drain all in-flight siblings (or retry a partial-slice miss when budget remains), write `work.budget.json` / `work.history.jsonl`, emit the final report, and release `work.lock`.
@@ -658,9 +663,9 @@ Across iterations, the post-feedback-merge gate (per "Post-Feedback-Merge Gate")
 
 #### Scenario: Two iterations on the same PR each run at most one bounded pipeline
 
-- **WHEN** iteration 1 runs `sdd-review` on PR #142 (one two-stage convergence pipeline capped at `Max Rounds`, max `2` ripple passes, max `1` code re-entry) and iteration 2 runs again after new commits arrive
+- **WHEN** iteration 1 of `sdd-review --loop` runs `sdd-review` on PR #142 (one two-stage convergence pipeline capped at `Max Rounds`, max `2` ripple passes, max `1` code re-entry) and iteration 2 runs again after new commits arrive
 - **THEN** iteration 2 MUST execute at most one bounded two-stage pipeline per SPEC-0009 and ADR-0039
-- **AND** MUST NOT start a second pipeline on #142 inside the same tick
+- **AND** MUST NOT start a second pipeline on #142 inside the same `sdd-review --loop` tick
 
 #### Scenario: Unattended loop holds PR on Round-10 unresolved bugs or installed claude CLI error without stopping loop
 
