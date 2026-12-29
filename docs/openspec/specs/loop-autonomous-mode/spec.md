@@ -590,7 +590,7 @@ WHEN `sdd-respond` errors THEN `sdd-work` MUST record `respond_invocation_status
 
 Governing: ADR-0028, ADR-0030, ADR-0039.
 
-WHEN `sdd-work` invokes the post-PR chain THEN the per-iteration entry in `history.jsonl` MUST include `chain_invoked: true`, `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"`), `respond_invoked: true|false`, and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"` and `respond_invoked == false`), cross-checked against `tracked_prs[]`. For any PR where `sdd-review` runs more than once in the tick (whether after a pre-review CI-fix pass or after an `sdd-respond` rebase/conflict-resolution push), `review_outcome`, `respond_invoked`, and `respond_invocation_status` describe that **final** `sdd-review` invocation and whether `sdd-respond` ran **after** it (ensuring `"needs-human"`, `"interrupted"`, and `"errored"` always attest `respond_invoked: false` — no unreviewed commit pushed after the final review halted):
+WHEN `sdd-work` runs the post-PR chain on at least one PR in the tick THEN the per-iteration entry in `history.jsonl` MUST include `chain_invoked: true`, `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"`), `respond_invoked: true|false`, and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"` and `respond_invoked == false`), cross-checked against `tracked_prs[]`. For any PR where `sdd-review` runs more than once in the tick (whether after a pre-review CI-fix pass or after an `sdd-respond` rebase/conflict-resolution push), `review_outcome`, `respond_invoked`, and `respond_invocation_status` describe that **final** `sdd-review` invocation and whether `sdd-respond` ran **after** it (ensuring `"needs-human"`, `"interrupted"`, and `"errored"` always attest `respond_invoked: false` — no unreviewed commit pushed after the final review halted):
 
 - **Single-PR lines (`len(tracked_prs) == 1`, plus empty or pre-ADR-0039 legacy-bare lines)**:
   - `review_outcome == "errored"` MUST have `respond_invoked: false` and omit `respond_invocation_status`.
@@ -602,7 +602,9 @@ WHEN `sdd-work` invokes the post-PR chain THEN the per-iteration entry in `histo
   - Top-level `respond_invoked` MUST be `true` if and only if at least one **processed** entry has `respond_invoked == true`.
   - When top-level `respond_invoked == false`, `respond_invocation_status` MUST be omitted if top-level `review_outcome == "errored"` and `"skipped"` otherwise. When top-level `respond_invoked == true`, `respond_invocation_status` MUST equal the worst non-`"skipped"` status among processed entries with `respond_invoked == true` (`"errored"` > `"unavailable"` > `"accepted"` > `"completed"`).
 
-`outcome: "skipped_lock"` lines MUST omit `chain_invoked`, `review_outcome`, `respond_invoked`, and `respond_invocation_status` even when `--no-chain` is set. On non-`skipped_lock` iterations, WHEN `--no-chain` is set THEN the per-iteration entry MUST record `chain_invoked: false`, MUST omit top-level `review_outcome`, `respond_invoked`, and `respond_invocation_status`, and MUST omit `respond_invoked` / `respond_invocation_status` from every `tracked_prs[]` entry. Carried-forward `tracked_prs[]` entries MAY still retain all six ADR-0039 review fields (all-or-none).
+`outcome: "skipped_lock"` lines MUST omit `chain_invoked`, `review_outcome`, `respond_invoked`, and `respond_invocation_status` even when `--no-chain` is set. On non-`skipped_lock` iterations:
+- WHEN `--no-chain` (or `--dry-run`) is set THEN the per-iteration entry MUST record `chain_invoked: false`, MUST omit top-level `review_outcome`, `respond_invoked`, and `respond_invocation_status`, and MUST omit `respond_invoked` / `respond_invocation_status` from every `tracked_prs[]` entry. Carried-forward `tracked_prs[]` entries MAY still retain all six ADR-0039 review fields (all-or-none).
+- WHEN `--no-chain` is NOT set AND zero PRs opened or entered Post-PR Chain evaluation this tick (e.g., every worker failed before opening a PR, or only previously-held PRs are carried forward) THEN the writer MUST NOT record `chain_invoked: true` — it SHALL omit `chain_invoked` (validators MAY also accept `chain_invoked: false`), MUST omit top-level `review_outcome`, `respond_invoked`, and `respond_invocation_status`, and MUST omit `respond_invoked` / `respond_invocation_status` from every `tracked_prs[]` entry. Carried-forward `tracked_prs[]` entries MAY still retain all six ADR-0039 review fields (all-or-none).
 
 #### Scenario: Chain runs to completion and all four fields are recorded
 
@@ -624,6 +626,11 @@ WHEN `sdd-work` invokes the post-PR chain THEN the per-iteration entry in `histo
 - **WHEN** `--no-chain` is set on the iteration that opens PR #X
 - **THEN** the iteration's `history.jsonl` line MUST record `chain_invoked: false`
 - **AND** MUST NOT include `review_outcome`, `respond_invoked`, or `respond_invocation_status` (nor per-PR `respond_invoked` / `respond_invocation_status` inside `tracked_prs[]`)
+
+#### Scenario: Tick where no PR enters the Post-PR Chain omits chain_invoked while preserving carried-forward PRs
+
+- **WHEN** a non-`skipped_lock` `sdd-work` tick runs without `--no-chain`, zero PRs open or enter Post-PR Chain evaluation (e.g., every worker fails before opening a PR), and one or more previously-held PRs are carried forward in `tracked_prs[]`
+- **THEN** the writer SHALL omit `chain_invoked` (never recording `chain_invoked: true`; validators MAY also accept `chain_invoked: false`), MUST omit top-level `review_outcome`, `respond_invoked`, and `respond_invocation_status`, and MUST omit per-PR `respond_invoked` / `respond_invocation_status` from every `tracked_prs[]` entry while allowing carried-forward entries to retain all six ADR-0039 review fields (all-or-none)
 
 ### Requirement: Bounded Review Pipeline Preservation per Loop Iteration
 
