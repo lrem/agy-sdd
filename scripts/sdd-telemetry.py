@@ -144,11 +144,34 @@ def _parse_strict_float(token: str) -> float:
     return val
 
 
+MAX_JSON_DEPTH = 64
+
+
+def _check_json_depth(value: Any, max_depth: int = MAX_JSON_DEPTH) -> None:
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, dict):
+            if depth > max_depth:
+                raise ValueError("JSON nesting too deep")
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    stack.append((v, depth + 1))
+        elif isinstance(node, list):
+            if depth > max_depth:
+                raise ValueError("JSON nesting too deep")
+            for item in node:
+                if isinstance(item, (dict, list)):
+                    stack.append((item, depth + 1))
+
+
 def _loads_strict_json(raw: str) -> Any:
     try:
-        return json.loads(raw, parse_constant=_reject_json_constant, parse_float=_parse_strict_float)
+        parsed = json.loads(raw, parse_constant=_reject_json_constant, parse_float=_parse_strict_float)
     except RecursionError as exc:
         raise ValueError("JSON nesting too deep") from exc
+    _check_json_depth(parsed)
+    return parsed
 
 
 def _read_repo_config(common_dir: Path, key: str, *, bool_mode: bool = False) -> str | None:

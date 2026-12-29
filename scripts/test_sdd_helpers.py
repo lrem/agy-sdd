@@ -2078,23 +2078,148 @@ class TestTelemetry(unittest.TestCase):
                     self.assertEqual(res_bad.returncode, 1, f"{label}: {res_bad.stdout}")
                     self.assertIn("forbidden on outcome='skipped_lock'", res_bad.stderr)
 
-            # Deeply nested JSON must not crash append or validate with RecursionError
-            deep = "[" * 200000
+            # Deeply nested JSON (both unclosed and balanced) must not crash append or validate with RecursionError
+            deep_unclosed = "[" * 200000
             res_append_deep = run_script(
                 TELEMETRY, "append", "--skill", "work", "--root", tmp,
                 "--record-json", "-",
-                stdin_text=deep,
+                stdin_text=deep_unclosed,
             )
             self.assertEqual(res_append_deep.returncode, 2, res_append_deep.stderr)
             self.assertIn("JSON nesting too deep", res_append_deep.stderr)
             self.assertNotIn("RecursionError", res_append_deep.stderr)
 
             deep_hist = Path(tmp) / "deep.history.jsonl"
-            deep_hist.write_text(deep + "\n", encoding="utf-8")
+            deep_hist.write_text(deep_unclosed + "\n", encoding="utf-8")
             res_val_deep = run_script(TELEMETRY, "validate", str(deep_hist), "--skill", "work")
             self.assertEqual(res_val_deep.returncode, 1, res_val_deep.stderr)
             self.assertIn("JSON nesting too deep", res_val_deep.stderr)
             self.assertNotIn("RecursionError", res_val_deep.stderr)
+
+            balanced = '{"started_at":"2026-12-28T20:00:00Z","ended_at":"2026-12-28T20:05:00Z","skill":"work","mode":"single-shot","outcome":' + ("[" * 75000) + ("]" * 75000) + "}"
+            res_append_bal = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", "-",
+                stdin_text=balanced,
+            )
+            self.assertEqual(res_append_bal.returncode, 2, res_append_bal.stderr)
+            self.assertIn("JSON nesting too deep", res_append_bal.stderr)
+            self.assertNotIn("RecursionError", res_append_bal.stderr)
+
+            bal_hist = Path(tmp) / "balanced.history.jsonl"
+            bal_hist.write_text(balanced + '\n{"skill":"bad"}\n', encoding="utf-8")
+            res_val_bal = run_script(TELEMETRY, "validate", str(bal_hist), "--skill", "work")
+            self.assertEqual(res_val_bal.returncode, 1, res_val_bal.stderr)
+            self.assertIn("JSON nesting too deep", res_val_bal.stderr)
+            self.assertIn("balanced.history.jsonl:2:", res_val_bal.stderr)
+            self.assertNotIn("RecursionError", res_val_bal.stderr)
+
+    def test_structural_mutation_guards_for_validate_record(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cases: list[tuple[str, dict[str, object], str]] = [
+                (
+                    "loop_tracked_prs_not_list",
+                    self._valid_loop_record(tracked_prs="x"),
+                    "loop record requires list field 'tracked_prs'",
+                ),
+                (
+                    "loop_gates_missing",
+                    {k: v for k, v in self._valid_loop_record().items() if k != "gates"},
+                    "loop record requires list field 'gates'",
+                ),
+                (
+                    "chain_invoked_not_bool",
+                    self._valid_loop_record(chain_invoked="true", review_outcome="bogus"),
+                    "chain_invoked must be a boolean",
+                ),
+                (
+                    "respond_invoked_missing",
+                    {k: v for k, v in self._valid_loop_record(respond_invocation_status="accepted").items() if k != "respond_invoked"},
+                    "respond_invoked must be a boolean when chain_invoked is true",
+                ),
+                (
+                    "single_shot_tracked_prs_not_list",
+                    {
+                        "started_at": "2026-12-28T20:00:00Z",
+                        "ended_at": "2026-12-28T20:05:00Z",
+                        "skill": "work",
+                        "mode": "single-shot",
+                        "outcome": "ok",
+                        "tracked_prs": "bad",
+                    },
+                    "tracked_prs must be a list when present",
+                ),
+                (
+                    "single_shot_active_worktrees_not_list",
+                    {
+                        "started_at": "2026-12-28T20:00:00Z",
+                        "ended_at": "2026-12-28T20:05:00Z",
+                        "skill": "work",
+                        "mode": "single-shot",
+                        "outcome": "ok",
+                        "active_worktrees": "bad",
+                    },
+                    "active_worktrees must be a list when present",
+                ),
+                (
+                    "single_shot_gates_not_list",
+                    {
+                        "started_at": "2026-12-28T20:00:00Z",
+                        "ended_at": "2026-12-28T20:05:00Z",
+                        "skill": "work",
+                        "mode": "single-shot",
+                        "outcome": "ok",
+                        "gates": "bad",
+                    },
+                    "gates must be a list when present",
+                ),
+                (
+                    "active_worktrees_non_object",
+                    self._valid_loop_record(active_worktrees=["not-an-object"]),
+                    "active_worktrees[0] must be an object",
+                ),
+                (
+                    "gates_non_object",
+                    self._valid_loop_record(gates=["not-an-object"]),
+                    "gates[0] must be an object",
+                ),
+                (
+                    "gate_empty_question",
+                    self._valid_loop_record(
+                        gates=[
+                            {
+                                "name": "budget-escalation",
+                                "question": "   ",
+                                "answer": "stop",
+                                "at": "2026-12-28T20:04:00Z",
+                            }
+                        ]
+                    ),
+                    "gates[0].question must be a non-empty string",
+                ),
+                (
+                    "gate_empty_answer",
+                    self._valid_loop_record(
+                        gates=[
+                            {
+                                "name": "budget-escalation",
+                                "question": "Continue?",
+                                "answer": "",
+                                "at": "2026-12-28T20:04:00Z",
+                            }
+                        ]
+                    ),
+                    "gates[0].answer must be a non-empty string",
+                ),
+            ]
+            for label, bad_rec, expected in cases:
+                with self.subTest(label=label):
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(bad_rec),
+                    )
+                    self.assertEqual(res.returncode, 1, f"{label}: {res.stdout} {res.stderr}")
+                    self.assertIn(expected, res.stderr)
 
     def test_append_inserts_newline_when_existing_file_lacks_trailing_newline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
