@@ -223,8 +223,10 @@ Before launching Stage 2 for a PR, `{pr-worktree-path}` (resolved before Stage 1
 - `pre_remote_head_sha = git -C {pr-worktree-path} ls-remote --heads origin refs/heads/{branch-name}`
 
 Immediately after each Stage 2 run finishes — **before accepting any verdict** — the lead SHALL re-read all three SHAs (with a fresh `ls-remote`, confirming non-empty output) and check `git -C {pr-worktree-path} status --porcelain`:
-- If **any SHA changed** (or `post_remote_head_sha` is empty/unreadable): discard the Stage 2 verdict completely (MUST NOT accept `"CLEAN"` or `"BUGS_FOUND"` and MUST NOT fall back to Carbon), and **MUST NOT run `git reset`, move any branch refs, force-push, or run `git clean`** — leave `{pr-worktree-path}`, local branch refs, and `origin` completely as-is so concurrent user commits in `{lead-workspace}` or another worktree are never orphaned or deleted. Report the before/after SHAs in an actionable error, apply `needs-human-follow-up` (when tracker API is reachable), and halt review on that PR with `review_outcome: "needs-human"`.
-- If all three SHAs match and `status --porcelain` is non-empty: revert uncommitted probe residue via `git -C {pr-worktree-path} reset --hard {pre_local_head_sha}` and `git -C {pr-worktree-path} clean -fd` (never `-x`), emit a one-line warning, and continue.
+- If **any SHA changed** (or `post_remote_head_sha` is empty/unreadable): discard the Stage 2 verdict completely (MUST NOT accept `"CLEAN"` or `"BUGS_FOUND"` and MUST NOT fall back to Carbon), and **MUST NOT run `git reset`, move any branch refs, force-push, or run `git clean`** — leave `{pr-worktree-path}`, local branch refs, and `origin` completely as-is so concurrent user commits in `{lead-workspace}` or another worktree are never orphaned or deleted. Report the before/after SHAs in an actionable error, apply `needs-human-follow-up` (when tracker API is reachable), and halt review on that PR with `review_outcome: "needs-human"` (preserving cumulative round and backend counters).
+- If all three SHAs match and `status --porcelain` is non-empty (or exits non-zero):
+  - When `{pr-worktree-path}` resolves to `{lead-workspace}` (Case 1, comparing resolved canonical paths — or whenever `status --porcelain` exits non-zero), MUST NOT run `reset --hard` or `clean`, because the changes may be the user's (and a failed status check cannot confirm cleanliness). Discard the Stage 2 verdict completely (MUST NOT accept `"CLEAN"` or `"BUGS_FOUND"` and MUST NOT fall back to Carbon), leave `{lead-workspace}` untouched, report the dirty files (or status failure), apply `needs-human-follow-up` (when tracker API is reachable), and halt review on that PR with `review_outcome: "needs-human"` (preserving cumulative `ritual_rounds`, `bug_catcher_rounds`, `bug_catcher_backend`, `fallback_reason`, and `post_stage2_ripple_checked`).
+  - Otherwise (`{pr-worktree-path}` is an isolated `{target_path}` worktree under `{Worktrees > Base Dir}`, Cases 2–4, and `status --porcelain` exited `0` with non-empty output), revert uncommitted probe residue via `git -C {pr-worktree-path} reset --hard {pre_local_head_sha}` and `git -C {pr-worktree-path} clean -fd` (never `-x`), emit a one-line warning, and continue.
 
 Stage 2 SHALL inspect the code and surrounding callers/callees first and foremost. Relevant ADRs, specs, and the linked issue body MAY be provided strictly as supporting background material on intended behavior; Stage 2 MAY flag substantive logic gaps, contradictions, or bugs inside those ADRs or specs while ignoring SDD form and rituals.
 
@@ -261,6 +263,11 @@ When `"verdict"` is `"BUGS_FOUND"`, each entry in `"findings"` MUST include `fil
 
 - **WHEN** all three pre/post SHAs match and a dynamic probe leaves an untracked file or accidental edit inside `.sdd/worktrees/{branch-name}`
 - **THEN** the lead SHALL detect it via `git status --porcelain`, run `git reset --hard {pre_local_head_sha}` and `git clean -fd` (without `-x`), emit a one-line warning, and proceed safely
+
+#### Scenario: Dirty lead-workspace after Stage 2 in Case 1 is preserved without reset or clean
+
+- **WHEN** Stage 2 finishes in Case 1 (`{pr-worktree-path}` resolves to `{lead-workspace}`), all three pre/post SHAs match, and `git -C {lead-workspace} status --porcelain` is non-empty (e.g., the user edited a tracked file or created an untracked file during Stage 2 without committing)
+- **THEN** the lead SHALL NOT run `git reset --hard` or `git clean`, SHALL discard the Stage 2 verdict without falling back to Carbon, leave `{lead-workspace}` untouched, report the dirty files, apply `needs-human-follow-up` (when tracker API is reachable), and halt review on that PR with `review_outcome: "needs-human"` (preserving cumulative round and backend counters)
 
 #### Scenario: Stage 2 reports defect with structured JSON and zero SDD nits
 
