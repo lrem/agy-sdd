@@ -405,8 +405,8 @@ The skill MUST persist budget state to `.sdd/loop/{skill}.budget.json` (or the `
 | `tokens_in` | int \| null | Cumulative (`null` when unavailable outside `run_workflow`) |
 | `tokens_out` | int \| null | Cumulative (`null` when unavailable outside `run_workflow`) |
 | `agents_dispatched` | int | Cumulative worker / reviewer / responder subagent spawns |
-| `dollars_estimate` | number \| null | Recomputed when token counts and `#### Loop Cost Rates` are present, else `null` |
-| `rate_table_source` | string | `"{memory-file} SDD config"` or `"none"` |
+| `dollars_estimate` | number \| null | Recomputed from `#### Loop Cost Rates` × exact tokens and/or `claude -p` `total_cost_usd`, else `null` |
+| `rate_table_source` | string | `"{memory-file} SDD config"`, `"claude-cli-json"`, `"{memory-file} SDD config + claude-cli-json"`, or `"none"` |
 | `qmd_failures_consecutive` | int | Resets to 0 on any successful iteration |
 
 On every tick, the **top-level loop lead** (`sdd-work` lead for `work.budget.json`; standalone `sdd-review --loop` lead for `review.budget.json`) — and ONLY that lead — MUST read the file, increment the relevant counters from returned subagent / nested-chain deltas, evaluate stop conditions 3, 4, 5, and 12, and write the file back. Concurrent workers, reviewer-responder pairs, and nested Post-PR Chain `sdd-review` calls MUST NOT write `budget.json` directly. Budgets MUST reset only when the user invokes a fresh loop run (no `--resume`) or deletes the budget file.
@@ -439,7 +439,7 @@ Each iteration MUST emit a stdout status block (visible in the session) summariz
 
 `tracked_prs` MUST be an array of objects, one per PR the iteration interacted with. Each object MUST include at minimum: `number` (int, the PR number), `branch` (string, the head branch name), `head_sha_at_iteration_start` (string, the PR's head SHA observed at iteration entry), `head_sha_at_iteration_end` (string, the PR's head SHA observed at iteration exit, after any pushes by the loop), and `state_at_end` (one of `"open"`, `"merged"`, `"closed"`). These fields are the typed inputs for the resume contract's HEAD-SHA reconciliation and for the `sdd-review` "no new commits since prior iteration" check.
 
-For every PR reviewed by `sdd-review` (either during `sdd-review --loop` or inside `sdd-work`'s Post-PR Chain when `chain_invoked == true`), the PR's `tracked_prs[]` entry MUST additionally record the six ADR-0039 review telemetry fields (omitted when `--no-chain` skipped review):
+On each `tracked_prs[]` entry, the six ADR-0039 review telemetry fields follow an **all-or-none** rule: either include all six (for PRs reviewed this tick and carried-forward open PRs from prior ticks, including on `chain_invoked: false` ticks) or omit all six (for unreviewed `--no-chain` PRs and pre-ADR-0039 historical logs); partial subsets (`1..5` of 6) MUST be rejected:
 
 | Field | Type | Notes |
 |-------|------|-------|
@@ -449,6 +449,8 @@ For every PR reviewed by `sdd-review` (either during `sdd-review --loop` or insi
 | `bug_catcher_backend` | string | One of `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` |
 | `fallback_reason` | string \| null | Non-null reason when Stage 2 fell back (e.g., `"claude-cli-absent"`), else `null` |
 | `post_stage2_ripple_checked` | bool | `true` if a final cold Stage 1 ripple check ran after Stage 2 pushed commits, else `false` |
+
+Per-PR `respond_invoked` (`bool`) and `respond_invocation_status` (`"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"`) are permitted inside `tracked_prs[]` entries **only** when `skill == "work"` and `chain_invoked == true` (MUST be omitted when `skill == "review"` or `chain_invoked` is `false` or absent). When either per-PR respond field is present on an entry, all six ADR-0039 fields above MUST also be present, and the per-PR respond fields MUST satisfy the consistency rules against that entry's own `review_outcome` (`"errored"` → `respond_invoked: false`, `respond_invocation_status` omitted; `"needs-human"` / `"interrupted"` → `respond_invoked: false`, `respond_invocation_status: "skipped"`; respond-eligible outcomes → `respond_invocation_status` required, non-`"skipped"` when `respond_invoked == true`, `"skipped"` when `respond_invoked == false`).
 
 `active_worktrees` MUST be an array of objects, one per worktree the iteration left on disk (whether successful or failed). Each object MUST include at minimum: `path` (string, absolute or repo-relative path to the worktree), `branch` (string, the branch checked out in the worktree), and `head_sha` (string, the worktree branch's HEAD SHA at iteration exit). The array MUST include failed-issue worktrees so the resume contract can re-attach or report them without external probing.
 
@@ -588,20 +590,40 @@ WHEN `sdd-respond` errors THEN `sdd-work` MUST record `respond_invocation_status
 
 Governing: ADR-0028, ADR-0030, ADR-0039.
 
-WHEN `sdd-work` invokes the post-PR chain THEN the per-iteration entry in `history.jsonl` MUST include `chain_invoked: true|false`, `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"`), `respond_invoked: true|false`, and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"`).
+WHEN `sdd-work` invokes the post-PR chain THEN the per-iteration entry in `history.jsonl` MUST include `chain_invoked: true`, `review_outcome` (one of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"`), `respond_invoked: true|false`, and `respond_invocation_status` (one of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"` — omitted when `review_outcome == "errored"` and `respond_invoked == false`), cross-checked against `tracked_prs[]`:
 
-WHEN `--no-chain` is set THEN the per-iteration entry MUST record `chain_invoked: false` and MUST omit the `review_outcome`, `respond_invoked`, and `respond_invocation_status` fields.
+- **Single-PR lines (`len(tracked_prs) == 1`, plus empty or pre-ADR-0039 legacy-bare lines)**:
+  - `review_outcome == "errored"` MUST have `respond_invoked: false` and omit `respond_invocation_status`.
+  - `review_outcome` in `{"needs-human", "interrupted"}` MUST have `respond_invoked: false` and `respond_invocation_status: "skipped"`.
+  - When `len(tracked_prs) == 1` and `tracked_prs[0]` carries `review_outcome`, top-level `review_outcome` MUST match `tracked_prs[0].review_outcome`; when `tracked_prs[0]` carries `respond_invoked`, top-level `respond_invoked` and `respond_invocation_status` MUST match it.
+- **Multi-PR lines (`len(tracked_prs) > 1`, `chain_invoked == true`)**:
+  - Entries **processed this tick** MUST include `respond_invoked` (plus all six ADR-0039 review fields and `respond_invocation_status` unless that entry's `review_outcome == "errored"`); **carried-forward** entries from earlier ticks MUST omit `respond_invoked` and `respond_invocation_status`. At least one entry MUST be processed this tick (except pre-ADR-0039 legacy-bare multi-PR lines whose entries all omit all six ADR-0039 and per-PR respond fields).
+  - Top-level `review_outcome` MUST be the worst `review_outcome` among the **processed** entries using precedence `"errored"` > `"interrupted"` > `"needs-human"` > `"blocked-ci"` > `"changes-requested"` > `"approve"`.
+  - Top-level `respond_invoked` MUST be `true` if and only if at least one **processed** entry has `respond_invoked == true`.
+  - When top-level `respond_invoked == false`, `respond_invocation_status` MUST be omitted if top-level `review_outcome == "errored"` and `"skipped"` otherwise. When top-level `respond_invoked == true`, `respond_invocation_status` MUST equal the worst non-`"skipped"` status among processed entries with `respond_invoked == true` (`"errored"` > `"unavailable"` > `"accepted"` > `"completed"`).
+
+WHEN `--no-chain` is set THEN the per-iteration entry MUST record `chain_invoked: false`, MUST omit top-level `review_outcome`, `respond_invoked`, and `respond_invocation_status`, and MUST omit `respond_invoked` / `respond_invocation_status` from every `tracked_prs[]` entry. Carried-forward `tracked_prs[]` entries MAY still retain all six ADR-0039 review fields (all-or-none).
 
 #### Scenario: Chain runs to completion and all four fields are recorded
 
 - **WHEN** PR #X is created and the chain runs to completion (`sdd-review` returns `approve` and `sdd-respond` is skipped or accepted)
 - **THEN** the iteration's `history.jsonl` line MUST record `chain_invoked: true`, `review_outcome: "approve"`, `respond_invoked`, and `respond_invocation_status`
 
+#### Scenario: Multi-PR chain rolls up worst processed outcome and per-PR respond status
+
+- **WHEN** a single `sdd-work --loop` tick processes PR A (`review_outcome: "errored"`, `respond_invoked: false`, status omitted) and PR B (`review_outcome: "approve"`, `respond_invoked: true`, `respond_invocation_status: "accepted"`)
+- **THEN** the history line MUST record top-level `review_outcome: "errored"`, `respond_invoked: true`, and `respond_invocation_status: "accepted"`, and validation MUST reject any line claiming top-level `review_outcome: "approve"` or `respond_invoked: false`
+
+#### Scenario: Carried-forward PRs omit respond_invoked and do not relax or override this tick's outcome
+
+- **WHEN** a `sdd-work --loop` tick carries forward an older open PR (six ADR-0039 fields, `respond_invoked` omitted) alongside a single PR processed this tick
+- **THEN** top-level `review_outcome`, `respond_invoked`, and `respond_invocation_status` MUST be derived solely from the entry processed this tick — a carried-forward `"approve"` PR MUST NOT allow a `"needs-human"` tick to set `respond_invoked: true`, and a carried-forward `"errored"` PR MUST NOT override a clean `"approve"` tick
+
 #### Scenario: --no-chain omits the per-stage fields
 
 - **WHEN** `--no-chain` is set on the iteration that opens PR #X
 - **THEN** the iteration's `history.jsonl` line MUST record `chain_invoked: false`
-- **AND** MUST NOT include `review_outcome`, `respond_invoked`, or `respond_invocation_status`
+- **AND** MUST NOT include `review_outcome`, `respond_invoked`, or `respond_invocation_status` (nor per-PR `respond_invoked` / `respond_invocation_status` inside `tracked_prs[]`)
 
 ### Requirement: Bounded Review Pipeline Preservation per Loop Iteration
 
