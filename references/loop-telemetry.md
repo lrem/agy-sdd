@@ -1,8 +1,8 @@
-<!-- Governing: ADR-0028 (/loop Autonomous Mode), SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Resume Contract", SPEC-0020 REQ "Resume Contract Reconciliation", SPEC-0020 REQ "Chain Outcome Telemetry" -->
+<!-- Governing: ADR-0010 (Parallel PR Review and Response Skill), ADR-0015 (SDD Configuration), ADR-0028 (/loop Autonomous Mode), ADR-0030 (Post-PR Chain Pattern), ADR-0038 (Antigravity-Native Port), ADR-0039 (Two-Stage PR Review Ritual and Bug Catcher), SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Resume Contract", SPEC-0020 REQ "Resume Contract Reconciliation", SPEC-0020 REQ "Chain Outcome Telemetry" -->
 
 # Loop Telemetry and Resume Contract
 
-This reference defines the **per-iteration telemetry record** (`{sdd-root}/.sdd/loop/{skill}.history.jsonl`, resolved via `$(git rev-parse --path-format=absolute --git-common-dir)/..`), the **stdout status block** every iteration emits, and the **`--resume` reconciliation contract**. Use the bundled stdlib helper `python3 {plugin-root}/scripts/sdd-telemetry.py` (`append` / `validate`) rather than improvising inline JSON scripts. It complements `references/loop-primitives.md` (lease lockfile + `run_workflow` budget).
+This reference defines the **per-iteration telemetry record** (`{sdd-root}/.sdd/loop/{skill}.history.jsonl`, where `{sdd-root}` is resolved via `resolve_sdd_root` in `scripts/sdd-telemetry.py` — the primary non-bare worktree root, using `core.bare` + `git worktree list --porcelain` for bare-repo linked worktrees and `core.worktree` for linked worktrees of git submodules, falling back to `git rev-parse --show-toplevel`), the **stdout status block** every iteration emits, and the **`--resume` reconciliation contract**. Use the bundled stdlib helper `python3 {plugin-root}/scripts/sdd-telemetry.py` (`append` / `validate`) rather than improvising inline JSON scripts. It complements `references/loop-primitives.md` (lease lockfile + `run_workflow` budget).
 
 This is the implementation contract for SPEC-0020 story #140 and feeds the wiring stories #144, #145, and #148.
 
@@ -60,12 +60,14 @@ Each line is a complete JSON object representing one iteration. Required fields 
 | `agents_dispatched_this_iter` | int | Worker / reviewer / responder `invoke_subagent` spawns this iteration |
 | `tokens_in_this_iter` | int \| null | Exact input tokens from `run_workflow` `tokens_used()`, or `null` when unavailable (never fake `0`) |
 | `tokens_out_this_iter` | int \| null | Exact output tokens from `run_workflow` `tokens_used()`, or `null` when unavailable (never fake `0`) |
-| `dollars_this_iter` | number \| null | Cost when `#### Loop Cost Rates` is configured and tokens are known, else `null` |
+| `dollars_this_iter` | number \| null | Cost accumulated from `#### Loop Cost Rates` × known tokens and/or headless `claude -p --output-format json` (`claude-cli-json`) `total_cost_usd` spend (even when `#### Loop Cost Rates` is absent and `tokens_in_this_iter` / `tokens_out_this_iter` remain `null`), else `null` |
 | `budget_snapshot` | object | Mirror of `budget.json` after this iteration's writes |
 | `tracked_prs` | object[] | Typed PR-state input for resume (see below) |
 | `active_worktrees` | object[] | Typed worktree-state input for resume (see below) |
 | `gates` | object[] | Every `ask_question` invocation in this iteration, verbatim |
 | `stop_conditions_fired` | string[] | Stop conditions that triggered this iteration (empty if iteration completed normally) |
+
+Compliant `--loop` writers MUST emit all fields in the table above. To stay compatible with minimal and historical records, `scripts/sdd-telemetry.py` requires the core loop keys (`started_at`, `ended_at`, `skill`, `outcome`, `iteration`, `gates`, `stop_conditions_fired`, `tracked_prs`, `active_worktrees`) and strictly type-checks `prs_touched_this_iter`, `agents_dispatched_this_iter`, `tokens_*`, `dollars_this_iter`, `budget_snapshot`, and chain fields whenever present.
 
 #### Optional post-PR-chain fields (per SPEC-0020 REQ "Chain Outcome Telemetry")
 
@@ -73,12 +75,14 @@ These are emitted by `sdd-work --loop` per ADR-0030. They are part of the `histo
 
 | Field | Type | Presence rule |
 |-------|------|---------------|
-| `chain_invoked` | bool | Always present in `sdd-work` lines (`true` unless `--no-chain` or `--dry-run` skipped the chain) |
-| `review_outcome` | string | Present only when `chain_invoked == true`. One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"errored"` |
-| `respond_invoked` | bool | Present only when `chain_invoked == true` |
-| `respond_invocation_status` | string | Present only when `chain_invoked == true` and `review_outcome != "errored"`. One of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"`. Omitted when `sdd-review` errored (`respond_invoked: false` per SPEC-0020 REQ "Post-PR Chain Invocation") |
+| `chain_invoked` | bool | Present on `sdd-work` lines that opened or drained a PR (`true` unless `--no-chain` or `--dry-run` skipped the chain; omitted on `skipped_lock` or ticks where no PR entered Post-PR Chain evaluation) |
+| `review_outcome` | string | Present only when `chain_invoked == true`. One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"`. On single-PR lines (`len(tracked_prs) == 1`), MUST match `tracked_prs[0].review_outcome` (when present). On multi-PR lines (`len(tracked_prs) > 1`), MUST equal the worst `review_outcome` among entries **processed this tick** (those carrying `respond_invoked`; carried-forward entries omit it): `"errored"` > `"interrupted"` > `"needs-human"` > `"blocked-ci"` > `"changes-requested"` > `"approve"` |
+| `respond_invoked` | bool | Present only when `chain_invoked == true`. On single-PR lines (or empty / pre-ADR-0039 legacy-bare lines), MUST be `false` when `review_outcome` is `"errored"`, `"needs-human"`, or `"interrupted"`, and MUST match `tracked_prs[0].respond_invoked` (when present). On ADR-0039 multi-PR lines, MUST be `true` exactly when at least one processed entry has `respond_invoked == true` |
+| `respond_invocation_status` | string | Required whenever `chain_invoked == true` and (`review_outcome != "errored"` or `respond_invoked == true`). One of `"accepted"`, `"completed"`, `"skipped"`, `"unavailable"`, `"errored"`. Omitted when `review_outcome == "errored"` and `respond_invoked == false`. On single-PR lines, MUST be `"skipped"` when `review_outcome` is `"needs-human"` or `"interrupted"`, and match `tracked_prs[0].respond_invocation_status` (when `respond_invoked` is present). On multi-PR lines, when `respond_invoked == false` it MUST be `"skipped"` (or omitted if `review_outcome == "errored"`); when `respond_invoked == true` it MUST equal the worst non-`"skipped"` status among responded entries (`"errored"` > `"unavailable"` > `"accepted"` > `"completed"`) |
 
-When `--no-chain` is set, the line MUST record `chain_invoked: false` and MUST OMIT `review_outcome`, `respond_invoked`, and `respond_invocation_status` (per SPEC-0020 REQ "Chain Outcome Telemetry"). Deprecated `autofix_*` aliases are rejected by `scripts/sdd-telemetry.py`.
+When `--no-chain` is set, the line MUST record `chain_invoked: false` and MUST OMIT top-level `review_outcome`, `respond_invoked`, and `respond_invocation_status` (per SPEC-0020 REQ "Chain Outcome Telemetry"). Carried-forward `tracked_prs[]` entries from prior ticks may still retain all six ADR-0039 per-PR fields (all-or-none per entry). Deprecated `autofix_*` aliases are rejected by `scripts/sdd-telemetry.py`.
+
+Note: `review_outcome`, `respond_invoked`, and `respond_invocation_status` record the **final** `sdd-review` invocation on a PR in that tick and whether `sdd-respond` ran **after** it (an initial `blocked-ci` CI-fix pass sets `review_outcome: "blocked-ci"`, `respond_invoked: true` only when CI stays red/pending and no re-review runs; once CI turns green and `sdd-review` runs on the fixed SHA, the fields reflect that re-review's outcome and post-re-review respond status).
 
 ### `gates[]` schema
 
@@ -95,12 +99,12 @@ Every `ask_question` invocation in the iteration MUST be captured **verbatim**:
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `name` | string | One of: `backlog-drift`, `ambiguous-criteria`, `budget-escalation`, `post-feedback-merge`, `force-unlock`, `repeated-failure`, `resume-divergence`. Stable identifier across iterations. |
+| `name` | string | One of: `backlog-drift`, `ambiguous-criteria`, `budget-escalation`, `post-feedback-merge`, `force-unlock`, `repeated-failure`, `resume-divergence`, `max-rounds-reached`, `bug-catcher-runtime-error`. Stable identifier across iterations. |
 | `question` | string | The exact prompt text shown to the user, with all interpolations resolved |
-| `answer` | string | The user's option choice or free-text response (e.g., `"continue"`, `"raise"`, `"stop"`, `"42"`) |
+| `answer` | string | The user's option choice or free-text response (e.g., `"continue"`, `"raise"`, `"hold"`, `"stop"`, `"42"`). Per-PR hold-only gates (`max-rounds-reached`, `bug-catcher-runtime-error`) MUST use `"hold"` — never `"stop"` (`scripts/sdd-telemetry.py` rejects `"stop"` on those two gates). |
 | `at` | string (ISO 8601 UTC) | When the gate was answered |
 
-The `gates[]` array is the **most important debug surface** for "why did the loop stop?". A post-mortem can reconstruct exactly which gates fired and what the user answered.
+The `gates[]` array is the **most important debug surface** for "why did the loop stop?". A post-mortem can reconstruct exactly which gates fired and what the user answered. `answer: "hold"` holds **only that PR** without triggering Condition #10 or halting subsequent loop ticks; only `answer: "stop"` halts the loop.
 
 ### `tracked_prs[]` schema
 
@@ -112,19 +116,38 @@ One entry per PR the iteration interacted with. These are the **typed inputs for
   "branch": "feature/123-foo",
   "head_sha_at_iteration_start": "abc1234",
   "head_sha_at_iteration_end": "def5678",
-  "state_at_end": "open"
+  "state_at_end": "open",
+  "review_outcome": "approve",
+  "ritual_rounds": 1,
+  "bug_catcher_rounds": 1,
+  "bug_catcher_backend": "claude-code-opus-high",
+  "fallback_reason": null,
+  "post_stage2_ripple_checked": false
 }
 ```
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `number` | int | PR number |
+| `number` | int | PR number (`>= 1`) |
 | `branch` | string | Head branch name (used for `git ls-remote` on resume) |
 | `head_sha_at_iteration_start` | string | Full or short SHA observed at iteration entry |
 | `head_sha_at_iteration_end` | string | Full or short SHA observed at iteration exit (after any pushes by the loop) |
 | `state_at_end` | string | One of `"open"`, `"merged"`, `"closed"` |
 
-The `head_sha_at_iteration_end` field is also the input for `sdd-review --loop`'s "no new commits since prior iteration" check (per SPEC-0020 REQ "Concurrency Invariants for sdd-review"): SHA equality with the live remote HEAD means no new commits, defer review.
+On each `tracked_prs[]` entry, the six ADR-0039 review telemetry fields follow an **all-or-none** rule: either omit all six (for unreviewed `--no-chain` PRs, legacy pre-ADR-0039 deferred PRs, or historical logs) or include all six (for reviewed PRs and carried-forward outcomes, including on `chain_invoked: false` ticks). Partial subsets (`1..5` of 6) fail validation:
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `review_outcome` | string | One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"` |
+| `ritual_rounds` | int | Stage 1 SDD Ritual Reviewer rounds executed (`>= 0`) |
+| `bug_catcher_rounds` | int | Stage 2 Adversarial Bug Catcher rounds executed (`>= 0`) |
+| `bug_catcher_backend` | string | One of `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` |
+| `fallback_reason` | string \| null | Non-empty reason when Stage 2 fell back (e.g., `"claude-cli-absent"`), else `null` |
+| `post_stage2_ripple_checked` | bool | `true` if a final cold Stage 1 ripple check ran after Stage 2 pushed commits, else `false` |
+
+Per-PR `respond_invoked` (`bool`) and `respond_invocation_status` are permitted inside `tracked_prs[]` only when `skill == "work"` and `chain_invoked == true` (forbidden on `skill == "review"` and when `chain_invoked` is `false` or absent), follow the same consistency rules against that entry's `review_outcome` (omitted when `"errored"`, `"skipped"` when `"needs-human"`/`"interrupted"`), and require all six ADR-0039 fields above. On lines with more than one tracked PR (`len(tracked_prs) > 1`, `chain_invoked == true`), entries **processed this tick** MUST include `respond_invoked` (at least one processed entry is required unless all entries are legacy pre-ADR-0039 bare entries with zero ADR-0039/respond fields); **carried-forward** entries from earlier ticks MUST omit `respond_invoked` and `respond_invocation_status` so they never relax or override this tick's top-level rollup. On lines with one tracked PR, if `tracked_prs[0]` carries `review_outcome` or `respond_invoked`, the top-level fields MUST match it.
+
+The `head_sha_at_iteration_end` field is also the input for `sdd-review --loop`'s "no new commits since prior iteration" check (per SPEC-0020 REQ "Concurrency Invariants for sdd-review"): SHA equality with the live remote HEAD means no new commits, defer review (unless prior `review_outcome` is `"blocked-ci"` / `"interrupted"`, or a hold label was removed on `"needs-human"` / `"errored"`).
 
 ### `active_worktrees[]` schema
 
@@ -132,7 +155,7 @@ One entry per worktree the iteration left on disk (whether successful or **faile
 
 ```json
 {
-  "path": ".sdd/worktrees/feature-123-foo",
+  "path": ".sdd/worktrees/feature/123-foo",
   "branch": "feature/123-foo",
   "head_sha": "def5678"
 }
@@ -174,15 +197,15 @@ A complete `history.jsonl` line from a successful `sdd-work --loop` iteration th
     "rate_table_source": "AGENTS.md SDD config"
   },
   "tracked_prs": [
-    {"number": 142, "branch": "feature/123-foo", "head_sha_at_iteration_start": "abc1234", "head_sha_at_iteration_end": "def5678", "state_at_end": "open"}
+    {"number": 142, "branch": "feature/123-foo", "head_sha_at_iteration_start": "abc1234", "head_sha_at_iteration_end": "def5678", "state_at_end": "open", "review_outcome": "approve", "ritual_rounds": 1, "bug_catcher_rounds": 1, "bug_catcher_backend": "claude-code-opus-high", "fallback_reason": null, "post_stage2_ripple_checked": false}
   ],
   "active_worktrees": [
-    {"path": ".sdd/worktrees/feature-123-foo", "branch": "feature/123-foo", "head_sha": "def5678"}
+    {"path": ".sdd/worktrees/feature/123-foo", "branch": "feature/123-foo", "head_sha": "def5678"}
   ],
   "chain_invoked": true,
   "review_outcome": "approve",
-  "respond_invoked": true,
-  "respond_invocation_status": "accepted",
+  "respond_invoked": false,
+  "respond_invocation_status": "skipped",
   "gates": [],
   "stop_conditions_fired": []
 }
