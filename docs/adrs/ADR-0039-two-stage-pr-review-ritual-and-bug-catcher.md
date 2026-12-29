@@ -46,12 +46,12 @@ Chosen option: **"Option 3 — Staged two-reviewer pipeline with cold-context su
 
 Both reviewers SHALL execute as separate subagents or processes with fresh cold context — never inline inside an `sdd-work` worker or lead turn (including `N == 1` single-issue runs) — **except** when subagent spawning itself fails at the harness level, triggering degraded **comment-only sequential fallback**. In degraded sequential fallback, `sdd-review` MUST warn that cold-context isolation was unavailable, inspect diffs via `--name-only` plus targeted excerpts, post findings strictly as `COMMENT` reviews (never `APPROVE`), MUST NOT auto-fix or merge, and MUST exit with `review_outcome: "needs-human"` (`needs-human-follow-up`, `bug_catcher_backend: "skipped"`).
 
-When subagents are available, reviewers receive zero author narrative or happy-path summaries — only diff, `{pr-worktree-path}`, and artifact pointers. Before Stage 1 Round 1, the lead fetches `git fetch origin +refs/heads/{branch-name}:refs/remotes/origin/{branch-name}` (`+` handles force-pushed PR branches) and resolves `{pr-worktree-path}` (`target_path = {lead-workspace}/.sdd/worktrees/{branch-name}`) via `git worktree list --porcelain`. Before **any** `merge --ff-only`, `reset --hard`, `checkout --detach`, or `git worktree add -B`, the lead verifies clean `git status --porcelain` AND zero unpushed commits (`rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0` for attached/detached worktrees, or `..refs/heads/{branch-name} == 0` when local ref exists in Cases 3–4); if dirty or ahead, it preserves the worktree/ref untouched, emits an actionable error, applies `needs-human-follow-up` (when reachable), and halts that PR with `review_outcome: "needs-human"`:
+When subagents are available, reviewers receive zero author narrative or happy-path summaries — only diff, `{pr-worktree-path}`, and artifact pointers. Before Stage 1 Round 1, the lead rejects cross-repository fork PRs before fetching, fetches `git fetch origin +refs/heads/{branch-name}:refs/remotes/origin/{branch-name}` (`+` handles force-pushed PR branches), verifies `remote_head_sha == {expected-head-sha}` (discovered PR head SHA initially; pushed commit SHA after each Responder push), and resolves `{pr-worktree-path}` (`target_path = {lead-workspace}/{Worktrees > Base Dir}/{branch-name}`, default `.sdd/worktrees/{branch-name}`) via `git worktree list --porcelain` (never global `git worktree prune`; removing only a missing unlocked `prunable` `{target_path}` that is `detached` or attached to `refs/heads/{branch-name}` with `0` unpushed registered-`HEAD` commits, and holding `prunable`-on-disk, wrong-branch, `locked`-missing, or unregistered paths untouched). Before **any** `merge --ff-only`, `checkout --detach`, or `git worktree add -B`: in Cases 1–2, **always** verify clean `git status --porcelain -unormal` (exit `0`) and no active git sequencer operation (`rebase-merge`, `rebase-apply`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`, `BISECT_LOG` under `git rev-parse --git-dir`), even when `HEAD == {remote_head_sha}` (skipping only `rev-list`, added-path collision check, and sync command when SHAs match); when `HEAD != {remote_head_sha}`, verify zero unpushed commits (`rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0` on `{lead-workspace}` in Case 1 or `{target_path}` in Case 2 — detached Case 2 checks `{target_path}`'s own `HEAD`; a pre-force-push diverged `HEAD` holds untouched as `needs-human`) AND no newly-added path collisions with existing/ignored local files (`diff --name-only --no-renames --diff-filter=A HEAD {remote_head_sha}`), then run `merge --ff-only --no-overwrite-ignore` (attached) or `checkout --detach --no-overwrite-ignore` (detached) with **no `reset --hard` fallback**; in Cases 3–4, verify `..refs/heads/{branch-name} == 0` when local ref exists (without inspecting other worktree `W`'s working-tree status in Case 4). If any guard, sync, or `git worktree add` command (never retried with `--force`) exits non-zero, is dirty, collides, or is ahead/diverged, preserve the worktree/ref untouched, emit an actionable error, apply `needs-human-follow-up` (when reachable), and halt that PR with `review_outcome: "needs-human"`:
 
-1. `{lead-workspace}` has `refs/heads/{branch-name}` checked out (`sdd-work` `N == 1` in-place): only when clean and `0` ahead, sync to `remote_head_sha` (`merge --ff-only` / `reset --hard`).
-2. `target_path` already exists in `git worktree list --porcelain` (whether attached to `refs/heads/{branch-name}` OR `detached`): only when clean and `0` ahead, run `git -C {target_path} reset --hard {remote_head_sha}` if attached, or `git -C {target_path} checkout --detach {remote_head_sha}` if detached (never re-run `git worktree add` on an existing `target_path`).
-3. `refs/heads/{branch-name}` is not checked out in any worktree and `target_path` is absent: if local ref exists and has `0` unpushed commits (or does not exist), run `git worktree add -B {branch-name} {target_path} {remote_head_sha}` (`-B` advances only stale local branch refs).
-4. `refs/heads/{branch-name}` is checked out in an external worktree outside `{lead-workspace}` and `target_path` is absent: only when local ref has `0` unpushed commits, run `git worktree add --detach {target_path} {remote_head_sha}`.
+1. `{lead-workspace}` has `refs/heads/{branch-name}` checked out (`sdd-work` `N == 1` in-place): always verify `status --porcelain -unormal` is empty; skip sync if `HEAD == remote_head_sha`; otherwise only when `HEAD` is `0` ahead and added-path collision check passes, sync via `merge --ff-only --no-overwrite-ignore {remote_head_sha}` (no `reset --hard` fallback).
+2. `target_path` already exists in `git worktree list --porcelain` (whether attached to `refs/heads/{branch-name}` OR `detached`): verify `rev-parse --show-toplevel` matches resolved `{target_path}` (holding untouched if attached to a different branch) and always verify `status --porcelain -unormal` is empty; skip sync if `HEAD == remote_head_sha`; otherwise only when `HEAD` is `0` ahead and added-path collision check passes, run `git -C {target_path} merge --ff-only --no-overwrite-ignore {remote_head_sha}` if attached, or `git -C {target_path} checkout --detach --no-overwrite-ignore {remote_head_sha}` if detached (no `reset --hard` fallback; never re-run `git worktree add` on an existing `target_path`).
+3. `refs/heads/{branch-name}` is not checked out in any worktree and `target_path` is absent: if local ref exists and has `0` unpushed commits (or does not exist), run `git worktree add -B {branch-name} {target_path} {remote_head_sha}` (`-B` advances only stale local branch refs; if `worktree add` exits non-zero, never retry with `--force` and hold untouched as `needs-human`).
+4. `refs/heads/{branch-name}` is checked out in any other worktree `W` (`W != {lead-workspace}` and `W != {target_path}`, whether inside or outside `{lead-workspace}`) and `target_path` is absent: without inspecting `W`'s working-tree status, only when local `refs/heads/{branch-name}` has `0` unpushed commits, run `git worktree add --detach {target_path} {remote_head_sha}` (if `worktree add` exits non-zero, never retry with `--force` and hold untouched as `needs-human`).
 
 Because Antigravity `Workspace: "inherit"` starts in the lead workspace rather than `{pr-worktree-path}`, both Stage 1 and Stage 2 prompts MUST pass the absolute `{pr-worktree-path}` and target it on every read, search, and probe. Responders never run `git pull`; they sync via the rules above and push via `git -C {pr-worktree-path} push origin HEAD:refs/heads/{branch-name}` (works identically in attached and detached worktrees).
 
@@ -74,19 +74,19 @@ Because Antigravity `Workspace: "inherit"` starts in the lead workspace rather t
 
 ### Sub-decision 2: Tracker-Agnostic Read/Test-Only Bug Catcher Boundary
 
-The Stage 2 Bug Catcher MUST NOT edit tracked repository files, commit, push, or call GitHub, GitLab, or Gitea review APIs directly (its prompt instructs it not to run mutating git commands against the repo or live tracker API calls, using `/tmp` fixtures via test runners instead). Before and immediately after **every** Stage 2 run (across `claude-code`, `carbon`, and `inherit`), the lead verifies that `local HEAD`, local `refs/heads/{branch-name}` (if present), and a fresh `git ls-remote --heads origin refs/heads/{branch-name}` SHA are all unchanged (plus empty `git status --porcelain`). On any SHA mismatch, discard the verdict and **MUST NOT run `git reset`, move any refs, force-push, or run `git clean`** — leave `{pr-worktree-path}`, local refs, and `origin` completely as-is so concurrent user commits are never orphaned or deleted, report the before/after SHAs, apply `needs-human-follow-up`, and halt with `review_outcome: "needs-human"`; only when all three SHAs match and uncommitted probe residue remains does the lead revert via `reset --hard` + `clean -fd` (never `-x`) with a one-line warning. Both the Claude Code primary backend and the `Gemini Carbon (High)` fallback emit the same structured payload back to the `sdd-review` lead:
+The Stage 2 Bug Catcher MUST NOT edit tracked repository files, commit, push, or call GitHub, GitLab, or Gitea review APIs directly (its prompt instructs it not to run mutating git commands against the repo or live tracker API calls, using `/tmp` fixtures via test runners instead). Immediately **before** each Stage 2 run (across `claude-code`, `carbon`, and `inherit`), the lead verifies `git -C {pr-worktree-path} status --porcelain -unormal` exits `0` with empty output and `pre_local_head_sha == pre_remote_head_sha == {expected-head-sha}` (where `pre_remote_head_sha` is the bare first-field SHA of the single `git ls-remote --heads origin refs/heads/{branch-name}` line matching exact ref `refs/heads/{branch-name}`, plus `pre_branch_ref_sha == {expected-head-sha}` when attached to `refs/heads/{branch-name}`); on any failure, the lead does NOT launch Stage 2, leaves everything untouched, reports the dirty files or SHA mismatch, applies `needs-human-follow-up`, and halts with `review_outcome: "needs-human"` (preserving cumulative counters). Immediately **after** each Stage 2 run finishes — **before** classifying any verdict or envelope `subtype` (including `error_max_budget_usd` or runtime errors) — the lead verifies that `local HEAD`, local `refs/heads/{branch-name}` (if present), and a fresh `git ls-remote --heads origin refs/heads/{branch-name}` bare first-field SHA are all unchanged (plus `git status --porcelain -unormal`). On any SHA mismatch (or empty/unreadable `post_remote_head_sha`), discard the verdict and **MUST NOT run `git reset`, move any refs, force-push, or run `git clean`** — leave `{pr-worktree-path}`, local refs, and `origin` completely as-is so concurrent user commits are never orphaned or deleted, report the before/after SHAs, apply `needs-human-follow-up`, and halt with `review_outcome: "needs-human"` (taking precedence over `"interrupted"` and `"errored"` while still returning `total_cost_usd` for `cost_budget` evaluation, and preserving cumulative counters). When all three SHAs match and `status --porcelain -unormal` is non-empty (or exits non-zero): in **Case 1** (`{pr-worktree-path}` resolves to `{lead-workspace}`, or whenever `status --porcelain -unormal` exits non-zero), the lead **MUST NOT run `reset --hard` or `clean`** — it discards the verdict without falling back, leaves `{lead-workspace}` untouched, reports the dirty files (or status failure), applies `needs-human-follow-up`, and halts with `review_outcome: "needs-human"` (taking precedence over `"interrupted"` and `"errored"` while still returning `total_cost_usd`, and preserving cumulative counters); only in plugin-managed `{target_path}` worktrees (**Cases 2–4**, owned exclusively by the active `sdd-review` pipeline during Stage 2 execution — concurrent user/agent editing inside `{target_path}` during Stage 2 is unsupported — and verified clean immediately before Stage 2 launched) does the lead revert uncommitted probe residue via `reset --hard {pre_local_head_sha}` + `clean -ffd` (never `-x`) and re-verify empty `status --porcelain -unormal` afterward with a one-line warning (holding untouched as `needs-human` if cleanup exits non-zero or leaves residue, still returning `total_cost_usd`). Both the Claude Code primary backend and the `Gemini Carbon (High)` fallback emit the same structured payload back to the `sdd-review` lead:
 
 * `verdict`: `"CLEAN"` or `"BUGS_FOUND"`
 * `findings[]`: list of objects containing `file`, `line`, `title`, `evidence`, and `fix_guidance`
 
-The `sdd-review` lead owns all tracker interactions — posting reviews/comments (including same-author and GitHub App `HTTP 403` `## SDD Review Verdict:` header handling) and dispatching the Responder subagent inside `.sdd/worktrees/{branch-name}` to implement fixes, run tests, commit, push, and reply to threads. This keeps the Bug Catcher prompt completely identical across backends and free of tracker rituals.
+The `sdd-review` lead owns all tracker interactions — posting reviews/comments (including same-author and GitHub App `HTTP 403` `## SDD Review Verdict:` header handling) and dispatching the Responder subagent inside `{pr-worktree-path}` to implement fixes, run tests, commit, push, and reply to threads. This keeps the Bug Catcher prompt completely identical across backends and free of tracker rituals.
 
 ### Sub-decision 3: Claude Code (Opus, High Effort) Primary Backend with Policy-Gated `Gemini Carbon (High)` Fallback
 
 Antigravity's `invoke_subagent.Model` enum (`inherit`, `flash_lite`, `flash`, `pro`, `Gemini Neon/Carbon/Helium/Hydrogen`, `Orchestrator`) does not currently expose Claude models, so a Gemini or Orchestrator parent session cannot cross-spawn an in-harness Claude Opus subagent directly. Therefore:
 
 * **Primary backend**: `sdd-review` invokes Claude Code headlessly via `run_command` (with `BypassSandbox: true`, required for `~/.claude` auth and Anthropic API access) rooted in `cwd = {pr-worktree-path}` as a fresh cold process running **Claude Opus** with **High effort**: `claude -p --model <Bug Catcher Model> --effort <Bug Catcher Effort> --output-format json --json-schema '<verdict-schema>' --no-session-persistence --safe-mode --allowedTools "Read,Grep,Glob,Bash" --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Bash(git push),Bash(git push *),Bash(git commit),Bash(git commit *),Bash(git reset),Bash(git reset *),Bash(git checkout *),Bash(git switch *),Bash(git merge *),Bash(git rebase *),Bash(git cherry-pick *),Bash(git revert *),Bash(git tag *),Bash(git branch -d *),Bash(git branch -D *),Bash(git branch -f *),Bash(git branch -m *),Bash(git branch -M *),Bash(git stash),Bash(git stash *),Bash(git clean *),Bash(git worktree add *),Bash(git worktree remove *),Bash(git worktree prune *),Bash(git worktree move *),Bash(git am *),Bash(git apply *),Bash(git pull),Bash(git pull *),Bash(git fetch *),Bash(git remote *),Bash(git update-ref *),Bash(git config --global *),Bash(git config --system *),Bash(gh),Bash(gh *),Bash(glab),Bash(glab *),Bash(tea),Bash(tea *)"` (plus `--max-budget-usd <remaining_share_usd>` under any active `--loop` budget when `max_dollars > 0` and remaining budget is known, where `remaining_share_usd = reserved_share_usd - chain_spent_usd`; if `<= 0` before launching a round, halt immediately and return `review_outcome: "interrupted"`; `Deny > Ask > Allow`, backed by the non-destructive pre/post SHA integrity check). Wall-clock timeout is enforced via Python `subprocess.run(..., timeout=Bug Catcher Timeout Minutes * 60)` (default `15` minutes), never GNU `timeout`. Before accepting any verdict, inspect the JSON result envelope:
-  * If `subtype == "error_max_budget_usd"`: return `total_cost_usd` and `review_outcome: "interrupted"` to the top-level loop lead — MUST NOT classify as a runtime failure, MUST NOT fall back to Carbon (even under `always`), and MUST NOT prompt to retry. Nested `sdd-review` never touches `work.budget.json` or `work.lock`; `cost_budget` fires when global `dollars_estimate >= max_dollars` or a solo (`k == 1`) run hit the cap.
+  * If `subtype == "error_max_budget_usd"` (and the post-run SHA/status integrity check above passed; integrity failures take precedence as `"needs-human"` while still returning `total_cost_usd` for `cost_budget` evaluation): return `total_cost_usd` and `review_outcome: "interrupted"` to the top-level loop lead — MUST NOT classify as a runtime failure, MUST NOT fall back to Carbon (even under `always`), and MUST NOT prompt to retry. Nested `sdd-review` never touches `work.budget.json` or `work.lock`; `cost_budget` fires when global `dollars_estimate >= max_dollars` or a solo (`k == 1`) run hit the cap.
   * Denials in `permission_denials` matching `--disallowedTools` are expected barrier hits: record them in the report and **keep the verdict** (when `is_error == false`, `subtype == "success"`, `structured_output` is valid, and pre/post SHAs match). Only **unexpected** `permission_denials` (outside `--disallowedTools`), `is_error == true`, `subtype != "success"`, or missing `structured_output` count as runtime errors under the `Bug Catcher Fallback` policy below (never accepting `"CLEAN"` on exit `0`, quoting denied tools/commands).
   * Otherwise parse `total_cost_usd` and `usage` (`input_tokens`, `output_tokens`) for telemetry, `chain_spent_usd` tracking, and `--max-dollars` accounting.
 * **Fallback backend**: `invoke_subagent` with `Model: "Gemini Carbon (High)"` (`Workspace: "inherit"`, explicitly targeting `{pr-worktree-path}`), receiving the identical SDD-free Bug Catcher prompt and structured output schema.
@@ -99,7 +99,7 @@ Antigravity's `invoke_subagent.Model` enum (`inherit`, `flash_lite`, `flash`, `p
 
 ### Sub-decision 4: Staged Gating, Multi-Round Convergence (10-Round Cap), Cold Context, and Bounded Ripple Check
 
-This decision (together with ADR-0038) explicitly amends **ADR-0010**'s 1-round review-response limit, **ADR-0030** Sub-decisions 2, 4, and 6 and Confirmations #2, #6, and #7 (including stopping cleanly on `"needs-human"` without invoking `sdd-respond`, adding `"blocked-ci"` / `"interrupted"`, and updating telemetry fields), and **ADR-0028**'s per-tick 1-round wording: `sdd-work` still invokes `sdd-review` once per PR (or once more after an initial CI fix or later-tick drain of `"blocked-ci"` / `"interrupted"` PRs), and that single `sdd-review` invocation runs the bounded two-stage convergence pipeline below.
+This decision (together with ADR-0038) explicitly amends **ADR-0010**'s 1-round review-response limit, **ADR-0030** Sub-decisions 2, 4, and 6 and Confirmations #2, #6, and #7 (including stopping cleanly on `"needs-human"` without invoking `sdd-respond`, adding `"blocked-ci"` / `"interrupted"`, and updating telemetry fields), and **ADR-0028**'s per-tick 1-round wording: `sdd-work` still invokes `sdd-review` once per PR (plus at most one same-tick re-invocation after an initial `"blocked-ci"` fix, at most one same-tick re-invocation after an `sdd-respond` rebase or conflict-resolution push, at most one same-tick solo retry under remaining tick budget after a partial-slice `"interrupted"` return, or later-tick drain of `"blocked-ci"` / `"interrupted"` PRs — matching `SPEC-0020` "Bounded Review Pipeline Preservation per Loop Iteration"), and each `sdd-review` invocation runs the bounded two-stage convergence pipeline below.
 
 The lead tracks `stage1_approved_sha` (the HEAD SHA that last passed Stage 1 `CLEAN`, or was explicitly overridden at Stage 1 Round `Max Rounds`) and `stage2_approved_sha` (the HEAD SHA that last passed Stage 2 `CLEAN`, or where the user chose `"Approve and merge anyway"` at Stage 2 Round `Max Rounds`). Merge checks run only when `current_head_sha == stage1_approved_sha == stage2_approved_sha` with green CI.
 
@@ -212,26 +212,35 @@ flowchart TD
     S1Check -->|"No, round == Max"| S1Gate["Ask User (continue / hold / override)"]
     S1Gate -->|"Needs human / hold"| Human["Label needs-human-follow-up (answer: hold)"]
     S1Gate -->|"Continue"| S1Fix
-    S1Gate -->|"Override"| Backend{"Claude Code CLI Ready?"}
-    S1Check -->|"Yes"| Backend
+    S1Gate -->|"Override"| PreS2{"Pre-Stage-2 clean &amp; SHAs == expected?"}
+    S1Check -->|"Yes"| PreS2
+    PreS2 -->|"Dirty / SHA drift"| Human
+    PreS2 -->|"Clean"| Backend{"Active Stage 2 Backend?"}
 
-    Backend -->|"Yes"| Opus["Stage 2: claude -p (Opus, High, JSON, scoped deny, reserved $, timeout)"]
+    Backend -->|"remaining_share &lt;= 0"| CostStop["Return interrupted (cost_budget / slice)"]
+    Backend -->|"claude-code &amp; ready"| Opus["Stage 2: claude -p (Opus, High, JSON, scoped deny, reserved $, timeout)"]
     Backend -->|"Absent (never)"| Err["Return errored (+ label)"]
     Backend -->|"Absent (fallback)"| WarnFall["Warn + fallback_reason: claude-cli-absent"]
-    Backend -->|"error_max_budget_usd"| CostStop["Return interrupted (cost_budget stop)"]
-    Backend -->|"Installed error / denials (never)"| Err
-    Backend -->|"Installed error / denials (ask)"| ErrGate{"Interactive?"}
-    ErrGate -->|"No (--loop)"| Human
-    ErrGate -->|"Yes"| AskFall["Ask User (Carbon / retry / hold)"]
-    AskFall -->|"Retry"| Opus
-    AskFall -->|"Stop / hold"| Human
-    AskFall -->|"Fallback"| Carbon["Stage 2: Gemini Carbon (High)"]
+    Backend -->|"carbon / inherit"| Carbon["Stage 2: Gemini Carbon (High) / inherit"]
     WarnFall --> Carbon
 
-    Opus --> S2Check{"Stage 2 CLEAN?"}
-    Carbon --> S2Check
-    S2Check -->|"Bugs found, round &lt; Max"| S2Post["Lead Posts + Responder Fixes + CI (&lt;= 2) + Digest"]
-    S2Post --> Backend
+    Opus --> CleanWT{"Post-Stage-2 SHAs unchanged &amp; status/cleanup OK?"}
+    Carbon --> CleanWT
+    CleanWT -->|"SHA drift / Case 1 dirty / status or cleanup fail"| Human
+    CleanWT -->|"Pass"| Env{"Envelope / verdict"}
+    Env -->|"error_max_budget_usd"| CostStop
+    Env -->|"Installed error / unexpected denials (never)"| Err
+    Env -->|"Installed error / unexpected denials (always)"| SetCarbon["Set active backend = carbon (round or run) + fallback_reason"]
+    SetCarbon --> PreS2
+    Env -->|"Installed error / unexpected denials (ask)"| ErrGate{"Interactive?"}
+    ErrGate -->|"No (--loop)"| Human
+    ErrGate -->|"Yes"| AskFall["Ask User (Carbon / retry / hold)"]
+    AskFall -->|"Fallback (Carbon)"| SetCarbon
+    AskFall -->|"Retry Claude"| PreS2
+    AskFall -->|"Stop / hold"| Human
+    Env -->|"Valid structured_output"| S2Check{"Stage 2 CLEAN?"}
+    S2Check -->|"Bugs found, round &lt; Max"| S2Post["Lead Posts + Responder Fixes + CI (&lt;= 2) + Digest (reset per-round fallback)"]
+    S2Post --> PreS2
     S2Check -->|"Bugs found, round == Max"| S2Gate["Ask User (continue +5 / hold / merge anyway)"]
     S2Gate -->|"Continue"| S2Post
     S2Gate -->|"Needs human / hold"| Human
@@ -243,7 +252,7 @@ flowchart TD
     Ripple --> RippleOk{"Ripple Clean?"}
     RippleOk -->|"Yes"| MergeCheck
     RippleOk -->|"Passive doc only (pass &lt; 2)"| Ripple
-    RippleOk -->|"Non-passive edit (re-entry &lt; 1 &amp; cum &lt; Max)"| Backend
+    RippleOk -->|"Non-passive edit (re-entry &lt; 1 &amp; cum &lt; Max)"| PreS2
     RippleOk -->|"Cap reached"| Human
 
     MergeCheck -->|"Yes"| Pending["Approved, Pending Manual Merge"]
@@ -269,8 +278,10 @@ sequenceDiagram
     end
 
     loop Stage 2 rounds 1..Max Rounds (cumulative)
+        Lead->>Lead: Pre-Stage-2 clean + SHA check
         Lead->>Catcher: Fresh cold code + {pr-worktree-path} + supporting specs/ADRs + digest
         Catcher-->>Lead: Structured JSON (CLEAN or BUGS_FOUND + evidence + cost)
+        Lead->>Lead: Post-Stage-2 SHA + status -unormal check (before subtype)
         Lead->>Tracker: Post Bug Catcher findings
         Lead->>Responder: Fix defects, test, push, CI (&lt;= 2), reply
         Responder-->>Lead: Pushed fix + declined digest + CI green
