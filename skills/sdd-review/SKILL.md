@@ -49,9 +49,9 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
    Use connected Antigravity MCP tools for the tracker if available; otherwise use the tracker CLI (`gh`, `glab`, or `tea`) via `run_command`.
 
 3. **Discover target PRs**: Search the tracker for open PRs matching the target via `run_command` (or connected MCP tools).
-   - **GitHub**: `gh pr list --search "SPEC-XXXX" --json number,title,headRefName,body,url --limit 50` or `gh pr view {number} --json number,title,headRefName,body,url` for explicit PR numbers.
-   - **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=pulls&state=open'` (per `{plugin-root}/references/tracker-gitea.md`). For each PR (search or explicit), also fetch `repos/{owner}/{repo}/pulls/{number}` for `.head.sha` and `.head.ref`.
-   - **GitLab**: `glab mr list -R {owner}/{repo} --search "SPEC-XXXX" --output json --per-page 100`, or `glab mr view {number} -R {owner}/{repo} --output json` for explicit MR numbers (per `{plugin-root}/references/tracker-gitlab.md`).
+   - **GitHub**: `gh pr list --search "SPEC-XXXX" --json number,title,headRefName,headRefOid,isCrossRepository,body,url --limit 50` or `gh pr view {number} --json number,title,headRefName,headRefOid,isCrossRepository,body,url` for explicit PR numbers.
+   - **Gitea**: `tea api --login {login} 'repos/{owner}/{repo}/issues?q=SPEC-XXXX&type=pulls&state=open'` (per `{plugin-root}/references/tracker-gitea.md`). For each PR (search or explicit), also fetch `repos/{owner}/{repo}/pulls/{number}` for `.head.sha`, `.head.ref`, and fork check (`.head.repo.id != .base.repo.id`).
+   - **GitLab**: `glab mr list -R {owner}/{repo} --search "SPEC-XXXX" --output json --per-page 100`, or `glab mr view {number} -R {owner}/{repo} --output json` for explicit MR numbers (per `{plugin-root}/references/tracker-gitlab.md`); inspect `.diff_refs.head_sha` (or `.sha`), `.source_branch`, and fork check (`.source_project_id != .target_project_id`).
 
    Read Step 5 config (`#### Review` and `#### Worktrees`) before running Steps 3a–3b so `CI Wait Minutes` and `Worktrees > Base Dir` are available. If no open PRs are found, inform the user and suggest running `sdd-work` to create PRs from planned issues.
 
@@ -166,14 +166,18 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
 6a. **Pre-Stage-1 worktree resolution (`{pr-worktree-path}`)** (after Step 6; Governing: ADR-0039, SPEC-0009):
 
-    Run `git -C {lead-workspace} fetch origin +refs/heads/{branch-name}:refs/remotes/origin/{branch-name}` (`+` handles force-pushes), `remote_head_sha=$(git -C {lead-workspace} rev-parse refs/remotes/origin/{branch-name})`, `git -C {lead-workspace} worktree prune` (clears stale `prunable` entries when `[ -d {target_path} ]` is absent), and `git -C {lead-workspace} worktree list --porcelain`. Set `target_path = {lead-workspace}/{Worktrees > Base Dir}/{branch-name}` (default `.sdd/worktrees/`):
+    First reject cross-repository forks (`isCrossRepository == true` on GitHub, `.head.repo.id != .base.repo.id` on Gitea, `.source_project_id != .target_project_id` on GitLab) before fetching: apply `needs-human-follow-up`, halt **that PR** (`review_outcome: "needs-human"`, zeroed counters, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`) noting fork PRs are unsupported on `origin`, and continue remaining PRs.
+
+    Run `git -C {lead-workspace} fetch origin +refs/heads/{branch-name}:refs/remotes/origin/{branch-name}` (`+` allows force-pushes) and `remote_head_sha=$(git -C {lead-workspace} rev-parse refs/remotes/origin/{branch-name})`. On fetch failure or `remote_head_sha` mismatch vs Step 3's PR head SHA (`headRefOid` / `.head.sha` / `.diff_refs.head_sha`), touch no worktree/ref, apply `needs-human-follow-up`, halt **that PR** (`review_outcome: "needs-human"`, zeroed counters) citing the failure or expected vs fetched SHA, and continue.
+
+    Set `target_path = {lead-workspace}/{Worktrees > Base Dir}/{branch-name}` (default `.sdd/worktrees/`) and inspect `git -C {lead-workspace} worktree list --porcelain` (never run global `git worktree prune`): if `{target_path}` is `prunable` (not `locked`) and `[ ! -e "{target_path}" ]`, run `git -C {lead-workspace} worktree remove --force {target_path}`; if unregistered yet `[ -e "{target_path}" ]` exists, preserve it, apply `needs-human-follow-up`, halt **that PR** (`review_outcome: "needs-human"`), and continue.
 
     - **Case 1 (`{lead-workspace}` on `refs/heads/{branch-name}`, e.g. `sdd-work` `N == 1` in-place)**: Guard `git -C {lead-workspace} status --porcelain` empty AND `git -C {lead-workspace} rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0`. Sync to `{remote_head_sha}` (`merge --ff-only` / `reset --hard`); never call `git worktree add`; `{pr-worktree-path} = {lead-workspace}`.
-    - **Case 2 (`target_path` in `worktree list --porcelain`, attached or `detached`)**: Guard `git -C {target_path} status --porcelain` empty AND `git -C {target_path} rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0`. Attached specifically to `refs/heads/{branch-name}`: `git -C {target_path} reset --hard {remote_head_sha}`; attached to a **different** branch: preserve untouched and halt **that PR** (`needs-human-follow-up`, `review_outcome: "needs-human"`); `detached`: `git -C {target_path} checkout --detach {remote_head_sha}`. Never re-run `git worktree add`; `{pr-worktree-path} = {target_path}`.
+    - **Case 2 (`target_path` registered, attached or `detached`)**: Guard `git -C {target_path} status --porcelain` empty AND `git -C {target_path} rev-list --count refs/remotes/origin/{branch-name}..HEAD == 0`. Attached to `refs/heads/{branch-name}`: `git -C {target_path} reset --hard {remote_head_sha}`; attached to a **different** branch: preserve untouched and halt **that PR** (`needs-human-follow-up`, `review_outcome: "needs-human"`); `detached`: `git -C {target_path} checkout --detach {remote_head_sha}`. Never re-run `git worktree add`; `{pr-worktree-path} = {target_path}`.
     - **Case 3 (branch not checked out anywhere, `target_path` absent)**: If local ref exists (`git -C {lead-workspace} show-ref --verify --quiet refs/heads/{branch-name}`), guard `git -C {lead-workspace} rev-list --count refs/remotes/origin/{branch-name}..refs/heads/{branch-name} == 0`. Run `git -C {lead-workspace} worktree add -B {branch-name} {target_path} {remote_head_sha}`.
     - **Case 4 (`refs/heads/{branch-name}` checked out in any other worktree `W != {lead-workspace}` and `W != {target_path}`, `target_path` absent)**: Guard `git -C {lead-workspace} rev-list --count refs/remotes/origin/{branch-name}..refs/heads/{branch-name} == 0`. Run `git -C {lead-workspace} worktree add --detach {target_path} {remote_head_sha}` (Responder pushes `HEAD:refs/heads/{branch-name}`).
 
-    **Guard failure (all 4 cases):** If dirty or `rev-list --count != 0`, **never** run `merge --ff-only`, `reset --hard`, `checkout --detach`, `git worktree add -B`, or `clean`. Preserve untouched, report path and dirty files or unpushed count/SHAs, apply `needs-human-follow-up` when reachable, halt review for **that PR** with `review_outcome: "needs-human"` (`ritual_rounds: 0`, `bug_catcher_rounds: 0`, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`), and continue remaining PRs in the batch.
+    **Guard failure (all 4 cases):** If dirty or `rev-list --count != 0`, **never** run `merge --ff-only`, `reset --hard`, `checkout --detach`, `git worktree add -B`, or `clean`. Preserve untouched, report path and dirty files or unpushed count/SHAs, apply `needs-human-follow-up` when reachable, halt **that PR** (`review_outcome: "needs-human"`, zeroed counters, `bug_catcher_backend: "skipped"`, `post_stage2_ripple_checked: false`), and continue remaining PRs.
 
 7. **Spawn reviewer-responder pairs** (Governing: SPEC-0009 REQ "Team Formation"):
 
@@ -200,21 +204,16 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
    Each reviewer receives their assigned PRs and processes them sequentially:
 
-   **Reviewer steps:**
+   **Reviewer steps** (Entry CI is already gated by Step 3b before Stage 1):
    1. Fetch the PR diff using the tracker's API or CLI via `run_command`.
    2. Read the linked issue body to extract acceptance criteria.
-   3. **Check CI status**: Before reviewing the diff, verify all status checks are green:
-      - **GitHub**: `gh pr checks {number}` or `gh pr view {number} --json statusCheckRollup` — ALL checks MUST pass.
-      - **Gitea**: `tea api --login {login} repos/{owner}/{repo}/commits/{sha}/status` — `.state` MUST be `success`.
-      - **GitLab**: `glab mr view {number} -R {owner}/{repo} --output json` — `.head_pipeline.status` MUST be `success`.
-      - If any checks are failing or pending, do NOT proceed with code review. Report to lead via `send_message`: "PR #{number} has failing CI checks — skipping review until checks pass." The lead should retry after checks complete or report it as blocked.
-   4. Check the diff against:
+   3. Check the diff against:
       - Spec acceptance criteria (from the issue body's `## Requirements` or `## Acceptance Criteria` section)
       - Governing ADR compliance
       - General code quality (tests, regressions, clean diffs)
-      - Owner rule citations, when `{constitution}` exists and the PR body carries a `### Owner Rules Applied` section (step 4a)
+      - Owner rule citations, when `{constitution}` exists and the PR body carries a `### Owner Rules Applied` section (step 3a)
 
-   4a. **Verify cited owner rules** (Governing: ADR-0037).
+   3a. **Verify cited owner rules** (Governing: ADR-0037).
 
        For each `Owner rule applied: Rule N — {title}` line in the PR body, read Rule N in `{constitution}` and check the citation against what the diff actually does:
 
@@ -229,12 +228,12 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
        Where the diff makes a decision that appears under the constitution's `## Always ask the owner` and no owner answered it in the thread, raise a **blocking** finding: `Standing rule says ask: {bullet}`. The list exists precisely so that no rule citation can talk past it.
 
        A blocking owner-rule finding is submitted as `REQUEST_CHANGES` with the rule number, the decision text quoted, and the file/line evidence, like any other blocking finding; it is not a comment on the side.
-   5. Submit a review via the tracker's review API:
+   4. Submit a review via the tracker's review API:
       - **GitHub**: Compare the cached viewer identity (`gh api user --jq .login`, fetched once per run; `HTTP 403` indicates a GitHub App installation token) against `pr.author` (`gh pr view {number} --json author`) **before** submitting. When `viewer == pr.author.login` OR (`gh api user` returned `HTTP 403` AND (`pr.author.is_bot == true` or `pr.author.login` matches `app/*` / `*[bot]`)), submit `event=COMMENT` **directly** with a standardized first-line verdict header (`## SDD Review Verdict: APPROVE` or `## SDD Review Verdict: REQUEST_CHANGES`) — never call `event=APPROVE` or `event=REQUEST_CHANGES` first (avoids HTTP 422). Otherwise submit native `APPROVE`, `COMMENT`, or `REQUEST_CHANGES` via `gh api repos/{owner}/{repo}/pulls/{number}/reviews` (line-level comments where applicable; same header optional for consistency).
       - **Gitea**: `tea api --login {login} -X POST repos/{owner}/{repo}/pulls/{number}/reviews -d @-` with `{"event":"APPROVED"|"COMMENT"|"REQUEST_CHANGES","body":"...","comments":[...]}` on stdin; re-read `.../reviews` to confirm it posted.
       - **GitLab**: line comments with `glab mr note create {number} -R {owner}/{repo} --file {path} --line {n} -m "..."`, a summary thread with `glab mr note create {number} -m "..."`, then `glab mr approve {number}` for `APPROVE`, or for `REQUEST_CHANGES` leave the findings as unresolved threads (and `glab mr revoke {number}` any earlier approval). Re-read `glab mr note list {number} --output json` to confirm they posted (see `{plugin-root}/references/tracker-gitlab.md`).
-   6. If the PR is clean (no issues found), submit `APPROVE` (or `event=COMMENT` with `## SDD Review Verdict: APPROVE` when same-author / bot per Step 9.5) and skip the response round for that PR.
-   7. Report outcome to lead via `send_message`.
+   5. If the PR is clean (no issues found), submit `APPROVE` (or `event=COMMENT` with `## SDD Review Verdict: APPROVE` when same-author / bot per Step 9.4) and skip the response round for that PR.
+   6. Report outcome to lead via `send_message`.
 
    **Review quality rules:**
    - Reviews MUST reference specific spec acceptance criteria or ADR decisions when identifying issues.
@@ -246,10 +245,10 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
     For PRs that received `REQUEST_CHANGES`, the lead routes the review findings to the pair's responder subagent via `send_message`:
 
     **Responder steps:**
-    1. **Locate or create worktree**: Check if a worktree from `sdd-work` still exists at `.sdd/worktrees/{branch-name}`. If so, reuse it (run `git pull` first). If not, create a new one: `git worktree add .sdd/worktrees/{branch-name} {branch-name}` (unless the responder is already running in an isolated `Workspace: "share"`/`"branch"` checkout with the PR branch checked out).
+    1. **Reuse `{pr-worktree-path}`**: Operate inside `{pr-worktree-path}` resolved by Step 6a (never run `git pull`; if creating or syncing a worktree, follow Step 6a's fetch, SHA, and dirty/unpushed guards).
     2. Read each review comment from the tracker API.
-    3. Make the requested code changes in the worktree using `read_file`, `edit_file`, and `write_file`.
-    4. Commit with a descriptive message and push to the PR branch via `run_command`.
+    3. Make the requested code changes in `{pr-worktree-path}` using `read_file`, `edit_file`, and `write_file`.
+    4. Commit with a descriptive message and push via `git -C {pr-worktree-path} push origin HEAD:refs/heads/{branch-name}` (safe for bare-SHA / detached worktrees with no upstream branch).
     5. Reply to each review comment indicating how it was addressed (e.g., "Fixed in commit abc1234") using the tracker's comment reply API.
     6. If a comment cannot be resolved (conflicting requirements, unclear feedback), reply explaining why and report to the lead via `send_message`.
     7. Report outcome to lead via `send_message`.
@@ -260,7 +259,7 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
     1. Fetch the updated PR diff.
     2. **Re-check CI status**: Verify all status checks are green after the responder's push. If checks are failing, report as blocked (do not approve or merge).
-    3. If all issues are addressed and CI is green, submit `APPROVE` (using the same viewer-vs-author / bot pre-check as Step 9.5 — `event=COMMENT` directly with `## SDD Review Verdict: APPROVE` on same-author / bot PRs, never calling `APPROVE` first).
+    3. If all issues are addressed and CI is green, submit `APPROVE` (using the same viewer-vs-author / bot pre-check as Step 9.4 — `event=COMMENT` directly with `## SDD Review Verdict: APPROVE` on same-author / bot PRs, never calling `APPROVE` first).
     4. If unresolved issues remain or CI is failing, leave a summary comment listing what remains (include `## SDD Review Verdict: REQUEST_CHANGES` on same-author PRs) and report to the lead that the PR requires human follow-up.
     5. If approved and `--no-merge` is NOT set:
        - **GitHub pre-check**: Before calling `gh pr merge`, inspect `gh pr view {number} --json mergeStateStatus,mergeable`. If `mergeStateStatus == "BLOCKED"` (e.g., branch protection requires non-author approval or external checks), **skip** `gh pr merge` cleanly and report `"Approved — ready for human merge (branch protection: BLOCKED)"`.
@@ -339,12 +338,12 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 | No tracker detected | Error: tracker with PR/MR support is required |
 | Responder cannot resolve feedback | Reply explaining why, report to lead, leave for human |
 | Push fails during response | Responder reports error, PR skipped for that round |
-| Worktree in unexpected state | `git pull` and verify correct branch; if unrecoverable, create fresh worktree |
+| Worktree in unexpected state | Follow Step 6a's dirty/unpushed guards (never `git pull` or reset dirty/unpushed state); preserve untouched and hold that PR as `needs-human-follow-up` (`review_outcome: "needs-human"`) |
 | CI checks failing or pending | Skip review for that PR; report as blocked until checks pass |
 | CI checks pass after re-evaluation but code issues remain | Report as "CI green, code changes requested" — do not merge |
 | Epic closure fails (API error) | Log warning, report in final summary — epic remains open for manual closure |
 | Cannot determine parent epic from PR body | Skip epic closure check for that PR — no error |
-| Conflict markers detected in PR diff | Reject with `REQUEST_CHANGES` (or `event=COMMENT` with `## SDD Review Verdict: REQUEST_CHANGES` if same-author / bot per Step 9.5) listing file paths and line numbers; skip all further review for that PR |
+| Conflict markers detected in PR diff | Reject with `REQUEST_CHANGES` (or `event=COMMENT` with `## SDD Review Verdict: REQUEST_CHANGES` if same-author / bot per Step 9.4) listing file paths and line numbers; skip all further review for that PR |
 | Same-author / bot PR (`viewer == pr.author.login`, or `gh api user` HTTP 403 + `is_bot` / `app/*` / `*[bot]`) | Submit `event=COMMENT` directly with `## SDD Review Verdict: APPROVE` or `REQUEST_CHANGES` header — never call `APPROVE` / `REQUEST_CHANGES` first |
 | Branch protection blocks merge (`mergeStateStatus: BLOCKED`) | Skip `gh pr merge` cleanly and report `"Approved — ready for human merge (branch protection: BLOCKED)"` |
 
