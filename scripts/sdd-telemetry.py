@@ -18,17 +18,35 @@ Enforces:
   `respond_invoked`, and `respond_invocation_status` (carried-forward
   ADR-0039 fields inside `tracked_prs[]` remain permitted on an all-or-none
   basis per entry).
-- When `review_outcome == "errored"` on a single-PR line (or multi-PR line
-  with no respond-eligible PR), requires `respond_invoked == false` and omits
-  `respond_invocation_status`. On multi-PR lines where another PR is
-  respond-eligible (`"approve"`, `"changes-requested"`, `"blocked-ci"`),
-  top-level `respond_invoked` may be `true` with a non-`"skipped"` status.
-- When `review_outcome` is `"needs-human"` or `"interrupted"` on a single-PR
-  line (or multi-PR line with no respond-eligible PR), requires
-  `respond_invoked == false` and `respond_invocation_status == "skipped"`.
-- When `chain_invoked == true` and (`review_outcome != "errored"` or
-  `respond_invoked == true`), requires `respond_invocation_status` to be
-  present.
+- When `chain_invoked == true` on a single-PR (or empty / pre-ADR-0039
+  legacy-bare) line:
+  - When `review_outcome == "errored"`, requires `respond_invoked == false`
+    and omits `respond_invocation_status`.
+  - When `review_outcome` is `"needs-human"` or `"interrupted"`, requires
+    `respond_invoked == false` and `respond_invocation_status == "skipped"`.
+  - When `len(tracked_prs) == 1`, requires top-level `review_outcome` to
+    match `tracked_prs[0].review_outcome` (when present) and top-level
+    `respond_invoked` / `respond_invocation_status` to match
+    `tracked_prs[0]` (when `respond_invoked` is present).
+- When `chain_invoked == true` on an ADR-0039 multi-PR line
+  (`len(tracked_prs) > 1` with any ADR-0039/respond field):
+  - Entries processed this tick MUST include `respond_invoked` (plus all
+    six ADR-0039 fields); carried-forward entries MUST omit
+    `respond_invoked` and `respond_invocation_status`. At least one
+    processed entry is required.
+  - Top-level `review_outcome` MUST equal the worst `review_outcome` among
+    the processed entries (`errored` > `interrupted` > `needs-human` >
+    `blocked-ci` > `changes-requested` > `approve`).
+  - Top-level `respond_invoked` MUST be `true` iff at least one processed
+    entry has `respond_invoked == true`.
+  - When top-level `respond_invoked` is `false`, `respond_invocation_status`
+    MUST be omitted if `review_outcome == "errored"` else `"skipped"`;
+    when `true`, it MUST equal the worst non-`"skipped"` status among
+    responded entries (`errored` > `unavailable` > `accepted` >
+    `completed`).
+- Per-PR `respond_invoked` / `respond_invocation_status` inside
+  `tracked_prs[]` are forbidden unless `skill == "work"` and
+  `chain_invoked == true`.
 - Validates `tracked_prs[]` (enforcing all-or-none for the six ADR-0039
   fields, plus optional per-PR `respond_invoked` /
   `respond_invocation_status`), `active_worktrees[]`, `gates[]` (enforcing
@@ -84,6 +102,20 @@ VALID_GATE_NAMES = {
 HOLD_ONLY_GATE_NAMES = {"max-rounds-reached", "bug-catcher-runtime-error"}
 RESPOND_HOLD_OUTCOMES = {"needs-human", "interrupted"}
 RESPOND_ELIGIBLE_OUTCOMES = {"approve", "changes-requested", "blocked-ci"}
+REVIEW_OUTCOME_PRECEDENCE = {
+    "approve": 0,
+    "changes-requested": 1,
+    "blocked-ci": 2,
+    "needs-human": 3,
+    "interrupted": 4,
+    "errored": 5,
+}
+RESPOND_STATUS_PRECEDENCE = {
+    "completed": 1,
+    "accepted": 2,
+    "unavailable": 3,
+    "errored": 4,
+}
 ADR0039_TRACKED_PR_KEYS = (
     "review_outcome",
     "ritual_rounds",
@@ -438,55 +470,180 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
                 errors.append("respond_invoked must be a boolean when chain_invoked is true")
             ri = record.get("respond_invoked")
             tracked_prs_val = record.get("tracked_prs")
-            is_multi_pr = isinstance(tracked_prs_val, list) and len(tracked_prs_val) > 1
-            has_respond_eligible_pr = is_multi_pr and any(
-                isinstance(e, dict) and _in_enum(e.get("review_outcome"), RESPOND_ELIGIBLE_OUTCOMES)
+            is_dict_list = isinstance(tracked_prs_val, list) and all(
+                isinstance(e, dict) for e in tracked_prs_val
+            )
+            all_legacy_bare = is_dict_list and all(
+                not any(k in e for k in (*ADR0039_TRACKED_PR_KEYS, *PER_PR_RESPOND_KEYS))
                 for e in tracked_prs_val
             )
-            if ro == "errored" and not (has_respond_eligible_pr and ri is True):
-                if ri is not False:
-                    errors.append("respond_invoked MUST be false when review_outcome is 'errored'")
-                if "respond_invocation_status" in record:
-                    errors.append(
-                        "respond_invocation_status MUST be omitted when review_outcome is 'errored'"
-                    )
-            else:
-                if (
-                    _in_enum(ro, RESPOND_HOLD_OUTCOMES)
-                    and not (has_respond_eligible_pr and ri is True)
-                    and ri is not False
-                ):
-                    errors.append(
-                        f"respond_invoked MUST be false when review_outcome is {ro!r}"
-                    )
-                if "respond_invocation_status" not in record:
-                    errors.append(
-                        "respond_invocation_status is required when chain_invoked is true "
-                        "and review_outcome is not 'errored' (or respond_invoked is true)"
-                    )
+            if not is_dict_list or len(tracked_prs_val) <= 1 or all_legacy_bare:
+                if ro == "errored":
+                    if ri is not False:
+                        errors.append("respond_invoked MUST be false when review_outcome is 'errored'")
+                    if "respond_invocation_status" in record:
+                        errors.append(
+                            "respond_invocation_status MUST be omitted when review_outcome is 'errored'"
+                        )
                 else:
-                    rs = record["respond_invocation_status"]
+                    if _in_enum(ro, RESPOND_HOLD_OUTCOMES) and ri is not False:
+                        errors.append(
+                            f"respond_invoked MUST be false when review_outcome is {ro!r}"
+                        )
+                    if "respond_invocation_status" not in record:
+                        errors.append(
+                            "respond_invocation_status is required when chain_invoked is true "
+                            "and review_outcome is not 'errored' (or respond_invoked is true)"
+                        )
+                    else:
+                        rs = record["respond_invocation_status"]
+                        if _in_enum(ro, RESPOND_HOLD_OUTCOMES) and rs != "skipped":
+                            errors.append(
+                                f"respond_invocation_status MUST be 'skipped' when review_outcome is {ro!r}"
+                            )
+                        elif not _in_enum(rs, VALID_RESPOND_STATUSES):
+                            errors.append(
+                                f"invalid respond_invocation_status: {rs!r} "
+                                f"(expected one of {sorted(VALID_RESPOND_STATUSES)})"
+                            )
+                        elif ri is True and rs == "skipped":
+                            errors.append(
+                                "respond_invocation_status MUST NOT be 'skipped' when respond_invoked is true"
+                            )
+                        elif ri is False and rs != "skipped":
+                            errors.append(
+                                f"respond_invocation_status MUST be 'skipped' when respond_invoked is false (got {rs!r})"
+                            )
+                if is_dict_list and len(tracked_prs_val) == 1:
+                    entry0 = tracked_prs_val[0]
                     if (
-                        _in_enum(ro, RESPOND_HOLD_OUTCOMES)
-                        and not (has_respond_eligible_pr and ri is True)
-                        and rs != "skipped"
+                        "review_outcome" in entry0
+                        and _in_enum(ro, VALID_REVIEW_OUTCOMES)
+                        and _in_enum(entry0["review_outcome"], VALID_REVIEW_OUTCOMES)
+                        and ro != entry0["review_outcome"]
                     ):
                         errors.append(
-                            f"respond_invocation_status MUST be 'skipped' when review_outcome is {ro!r}"
+                            f"review_outcome ({ro!r}) must match tracked_prs[0].review_outcome "
+                            f"({entry0['review_outcome']!r})"
                         )
-                    elif not _in_enum(rs, VALID_RESPOND_STATUSES):
+                    if (
+                        "respond_invoked" in entry0
+                        and isinstance(ri, bool)
+                        and isinstance(entry0["respond_invoked"], bool)
+                    ):
+                        if ri != entry0["respond_invoked"]:
+                            errors.append(
+                                f"respond_invoked ({ri!r}) must match tracked_prs[0].respond_invoked "
+                                f"({entry0['respond_invoked']!r})"
+                            )
+                        if (
+                            "respond_invocation_status" in record
+                            or "respond_invocation_status" in entry0
+                        ) and record.get("respond_invocation_status") != entry0.get(
+                            "respond_invocation_status"
+                        ):
+                            errors.append(
+                                f"respond_invocation_status ({record.get('respond_invocation_status')!r}) "
+                                "must match tracked_prs[0].respond_invocation_status "
+                                f"({entry0.get('respond_invocation_status')!r})"
+                            )
+            else:
+                processed_entries = [
+                    e for e in tracked_prs_val if any(k in e for k in PER_PR_RESPOND_KEYS)
+                ]
+                if not processed_entries:
+                    errors.append(
+                        "multi-PR record with chain_invoked=true requires at least one "
+                        "processed tracked_prs entry carrying respond_invoked"
+                    )
+                if ri is False:
+                    if ro == "errored":
+                        if "respond_invocation_status" in record:
+                            errors.append(
+                                "respond_invocation_status MUST be omitted when review_outcome is 'errored' "
+                                "and respond_invoked is false"
+                            )
+                    else:
+                        if "respond_invocation_status" not in record:
+                            errors.append(
+                                "respond_invocation_status is required when chain_invoked is true "
+                                "and review_outcome is not 'errored'"
+                            )
+                        elif record["respond_invocation_status"] != "skipped":
+                            errors.append(
+                                "respond_invocation_status MUST be 'skipped' when respond_invoked is false "
+                                f"(got {record['respond_invocation_status']!r})"
+                            )
+                elif ri is True:
+                    if "respond_invocation_status" not in record:
                         errors.append(
-                            f"invalid respond_invocation_status: {rs!r} "
-                            f"(expected one of {sorted(VALID_RESPOND_STATUSES)})"
+                            "respond_invocation_status is required when chain_invoked is true "
+                            "and respond_invoked is true"
                         )
-                    elif ri is True and rs == "skipped":
-                        errors.append(
-                            "respond_invocation_status MUST NOT be 'skipped' when respond_invoked is true"
+                    else:
+                        rs = record["respond_invocation_status"]
+                        if not _in_enum(rs, VALID_RESPOND_STATUSES):
+                            errors.append(
+                                f"invalid respond_invocation_status: {rs!r} "
+                                f"(expected one of {sorted(VALID_RESPOND_STATUSES)})"
+                            )
+                        elif rs == "skipped":
+                            errors.append(
+                                "respond_invocation_status MUST NOT be 'skipped' when respond_invoked is true"
+                            )
+                if processed_entries:
+                    if _in_enum(ro, VALID_REVIEW_OUTCOMES) and all(
+                        _in_enum(e.get("review_outcome"), VALID_REVIEW_OUTCOMES)
+                        for e in processed_entries
+                    ):
+                        expected_ro = max(
+                            (e["review_outcome"] for e in processed_entries),
+                            key=lambda x: REVIEW_OUTCOME_PRECEDENCE[x],
                         )
-                    elif ri is False and rs != "skipped":
-                        errors.append(
-                            f"respond_invocation_status MUST be 'skipped' when respond_invoked is false (got {rs!r})"
-                        )
+                        if ro != expected_ro:
+                            errors.append(
+                                f"review_outcome ({ro!r}) must equal worst outcome among "
+                                f"processed tracked_prs ({expected_ro!r})"
+                            )
+                    if isinstance(ri, bool) and all(
+                        isinstance(e.get("respond_invoked"), bool) for e in processed_entries
+                    ):
+                        expected_ri = any(e["respond_invoked"] is True for e in processed_entries)
+                        if ri != expected_ri:
+                            if expected_ri is False:
+                                errors.append(
+                                    "respond_invoked MUST be false when no processed tracked_prs "
+                                    "entry has respond_invoked=true"
+                                )
+                            else:
+                                errors.append(
+                                    "respond_invoked MUST be true when at least one processed "
+                                    "tracked_prs entry has respond_invoked=true"
+                                )
+                        non_skipped = VALID_RESPOND_STATUSES - {"skipped"}
+                        if (
+                            ri is True
+                            and expected_ri is True
+                            and _in_enum(record.get("respond_invocation_status"), non_skipped)
+                        ):
+                            responded_statuses = [
+                                e.get("respond_invocation_status")
+                                for e in processed_entries
+                                if e.get("respond_invoked") is True
+                            ]
+                            if responded_statuses and all(
+                                _in_enum(s, non_skipped) for s in responded_statuses
+                            ):
+                                expected_rs = max(
+                                    responded_statuses,
+                                    key=lambda s: RESPOND_STATUS_PRECEDENCE[s],
+                                )
+                                if record["respond_invocation_status"] != expected_rs:
+                                    errors.append(
+                                        f"respond_invocation_status ({record['respond_invocation_status']!r}) "
+                                        "must equal worst status among responded tracked_prs "
+                                        f"({expected_rs!r})"
+                                    )
     else:
         for forbidden in NON_CHAIN_OUTCOME_KEYS:
             if forbidden in record:
@@ -544,6 +701,11 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
                     ):
                         errors.append(f"{prefix}.post_stage2_ripple_checked must be a boolean")
                 if present_respond:
+                    if not (skill == "work" and record.get("chain_invoked") is True):
+                        errors.append(
+                            f"{prefix}: {', '.join(present_respond)} is forbidden unless "
+                            "skill='work' and chain_invoked is true"
+                        )
                     if "respond_invoked" not in entry or not isinstance(
                         entry["respond_invoked"], bool
                     ):

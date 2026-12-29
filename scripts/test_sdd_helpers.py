@@ -935,6 +935,295 @@ class TestTelemetry(unittest.TestCase):
             )
             self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
 
+            # Table row 1: PR A errored + PR B approve, top-level says 'approve' -> rejected
+            pr_approve_skipped = self._valid_adr0039_pr(
+                number=142,
+                branch="feature/142-b",
+                review_outcome="approve",
+                respond_invoked=False,
+                respond_invocation_status="skipped",
+            )
+            multi_hide_err = self._valid_loop_record(
+                review_outcome="approve",
+                respond_invoked=False,
+                respond_invocation_status="skipped",
+                tracked_prs=[pr_errored, pr_approve_skipped],
+            )
+            res_hide_err = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(multi_hide_err),
+            )
+            self.assertEqual(res_hide_err.returncode, 1)
+            self.assertIn("worst outcome among processed tracked_prs ('errored')", res_hide_err.stderr)
+
+            # Table row 2: PR B responded, top-level says respond_invoked=false -> rejected
+            pr_a_skipped = self._valid_adr0039_pr(
+                number=141,
+                branch="feature/141-a",
+                review_outcome="approve",
+                respond_invoked=False,
+                respond_invocation_status="skipped",
+            )
+            multi_hide_respond = self._valid_loop_record(
+                review_outcome="approve",
+                respond_invoked=False,
+                respond_invocation_status="skipped",
+                tracked_prs=[pr_a_skipped, pr_approve],
+            )
+            res_hide_resp = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(multi_hide_respond),
+            )
+            self.assertEqual(res_hide_resp.returncode, 1)
+            self.assertIn("respond_invoked MUST be true", res_hide_resp.stderr)
+
+            # Table row 3: Only processed PR is needs-human + carried-forward older approve PR
+            pr_needs_human_bad = self._valid_adr0039_pr(
+                number=145,
+                branch="feature/145-e",
+                review_outcome="needs-human",
+                respond_invoked=True,
+                respond_invocation_status="accepted",
+            )
+            pr_needs_human_ok = self._valid_adr0039_pr(
+                number=145,
+                branch="feature/145-e",
+                review_outcome="needs-human",
+                respond_invoked=False,
+                respond_invocation_status="skipped",
+            )
+            pr_carried_approve = self._valid_adr0039_pr(
+                number=140,
+                branch="feature/140-old",
+                review_outcome="approve",
+            )
+            multi_nh_responded = self._valid_loop_record(
+                review_outcome="needs-human",
+                respond_invoked=True,
+                respond_invocation_status="accepted",
+                tracked_prs=[pr_needs_human_bad, pr_carried_approve],
+            )
+            res_nh_bad = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(multi_nh_responded),
+            )
+            self.assertEqual(res_nh_bad.returncode, 1)
+            self.assertIn("tracked_prs[0].respond_invoked MUST be false", res_nh_bad.stderr)
+
+            multi_nh_top_true = self._valid_loop_record(
+                review_outcome="needs-human",
+                respond_invoked=True,
+                respond_invocation_status="accepted",
+                tracked_prs=[pr_needs_human_ok, pr_carried_approve],
+            )
+            res_nh_top_true = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(multi_nh_top_true),
+            )
+            self.assertEqual(res_nh_top_true.returncode, 1)
+            self.assertIn("respond_invoked MUST be false", res_nh_top_true.stderr)
+
+            multi_nh_top_approve = self._valid_loop_record(
+                review_outcome="approve",
+                respond_invoked=False,
+                respond_invocation_status="skipped",
+                tracked_prs=[pr_needs_human_ok, pr_carried_approve],
+            )
+            res_nh_top_app = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(multi_nh_top_approve),
+            )
+            self.assertEqual(res_nh_top_app.returncode, 1)
+            self.assertIn("worst outcome among processed tracked_prs ('needs-human')", res_nh_top_app.stderr)
+
+            # Valid processed + carried-forward mix: carried-forward older 'errored' does not override
+            pr_carried_errored = self._valid_adr0039_pr(
+                number=139,
+                branch="feature/139-old-err",
+                review_outcome="errored",
+                ritual_rounds=0,
+                bug_catcher_rounds=0,
+                bug_catcher_backend="skipped",
+            )
+            multi_carried_mix = self._valid_loop_record(
+                review_outcome="approve",
+                respond_invoked=False,
+                respond_invocation_status="skipped",
+                tracked_prs=[pr_carried_errored, pr_approve_skipped],
+            )
+            res_carried_mix = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(multi_carried_mix),
+            )
+            self.assertEqual(res_carried_mix.returncode, 0, res_carried_mix.stderr)
+
+            # Multi-PR with ADR-0039 fields where ALL entries omit respond_invoked -> rejected
+            multi_no_processed = self._valid_loop_record(
+                review_outcome="approve",
+                respond_invoked=False,
+                respond_invocation_status="skipped",
+                tracked_prs=[pr_carried_approve, dict(pr_carried_approve, number=146, branch="feature/146-f")],
+            )
+            res_no_proc = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(multi_no_processed),
+            )
+            self.assertEqual(res_no_proc.returncode, 1)
+            self.assertIn("at least one processed tracked_prs entry", res_no_proc.stderr)
+
+            # Pre-ADR-0039 legacy-bare multi-PR record (0 ADR-0039 / respond fields) still validates
+            bare_a = {
+                "number": 141,
+                "branch": "feature/141-a",
+                "head_sha_at_iteration_start": "abc1234",
+                "head_sha_at_iteration_end": "def5678",
+                "state_at_end": "open",
+            }
+            bare_b = dict(bare_a, number=142, branch="feature/142-b")
+            multi_legacy_bare = self._valid_loop_record(
+                review_outcome="approve",
+                respond_invoked=False,
+                respond_invocation_status="skipped",
+                tracked_prs=[bare_a, bare_b],
+            )
+            res_legacy_multi = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(multi_legacy_bare),
+            )
+            self.assertEqual(res_legacy_multi.returncode, 0, res_legacy_multi.stderr)
+
+            # Two responded PRs: worst non-skipped status wins ('errored' > 'unavailable' > 'accepted' > 'completed')
+            pr_resp_completed = self._valid_adr0039_pr(
+                number=147,
+                branch="feature/147-g",
+                review_outcome="approve",
+                respond_invoked=True,
+                respond_invocation_status="completed",
+            )
+            pr_resp_errored = self._valid_adr0039_pr(
+                number=148,
+                branch="feature/148-h",
+                review_outcome="approve",
+                respond_invoked=True,
+                respond_invocation_status="errored",
+            )
+            multi_rs_bad = self._valid_loop_record(
+                review_outcome="approve",
+                respond_invoked=True,
+                respond_invocation_status="completed",
+                tracked_prs=[pr_resp_completed, pr_resp_errored],
+            )
+            res_rs_bad = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(multi_rs_bad),
+            )
+            self.assertEqual(res_rs_bad.returncode, 1)
+            self.assertIn("worst status among responded tracked_prs ('errored')", res_rs_bad.stderr)
+
+            multi_rs_ok = dict(multi_rs_bad, respond_invocation_status="errored")
+            res_rs_ok = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(multi_rs_ok),
+            )
+            self.assertEqual(res_rs_ok.returncode, 0, res_rs_ok.stderr)
+
+            # Single-PR mismatch between top-level and tracked_prs[0] -> rejected
+            single_ro_mismatch = self._valid_loop_record(
+                review_outcome="approve",
+                respond_invoked=False,
+                respond_invocation_status="skipped",
+                tracked_prs=[self._valid_adr0039_pr(review_outcome="changes-requested")],
+            )
+            res_single_ro = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(single_ro_mismatch),
+            )
+            self.assertEqual(res_single_ro.returncode, 1)
+            self.assertIn("must match tracked_prs[0].review_outcome", res_single_ro.stderr)
+
+            single_ri_mismatch = self._valid_loop_record(
+                review_outcome="approve",
+                respond_invoked=False,
+                respond_invocation_status="skipped",
+                tracked_prs=[
+                    self._valid_adr0039_pr(
+                        review_outcome="approve",
+                        respond_invoked=True,
+                        respond_invocation_status="accepted",
+                    )
+                ],
+            )
+            res_single_ri = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(single_ri_mismatch),
+            )
+            self.assertEqual(res_single_ri.returncode, 1)
+            self.assertIn("must match tracked_prs[0].respond_invoked", res_single_ri.stderr)
+
+            single_rs_mismatch = self._valid_loop_record(
+                review_outcome="approve",
+                respond_invoked=True,
+                respond_invocation_status="completed",
+                tracked_prs=[
+                    self._valid_adr0039_pr(
+                        review_outcome="approve",
+                        respond_invoked=True,
+                        respond_invocation_status="accepted",
+                    )
+                ],
+            )
+            res_single_rs = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(single_rs_mismatch),
+            )
+            self.assertEqual(res_single_rs.returncode, 1)
+            self.assertIn("must match tracked_prs[0].respond_invocation_status", res_single_rs.stderr)
+
+            # Per-PR respond fields forbidden on chain_invoked=false and skill='review'
+            no_chain_per_pr_respond = self._valid_loop_record(
+                chain_invoked=False,
+                tracked_prs=[
+                    self._valid_adr0039_pr(
+                        review_outcome="approve",
+                        respond_invoked=False,
+                        respond_invocation_status="skipped",
+                    )
+                ],
+            )
+            for key in ("review_outcome", "respond_invoked", "respond_invocation_status"):
+                no_chain_per_pr_respond.pop(key, None)
+            res_nc_resp = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(no_chain_per_pr_respond),
+            )
+            self.assertEqual(res_nc_resp.returncode, 1)
+            self.assertIn("forbidden unless skill='work' and chain_invoked is true", res_nc_resp.stderr)
+
+            review_per_pr_respond = {
+                "started_at": "2026-12-28T20:10:00Z",
+                "ended_at": "2026-12-28T20:15:00Z",
+                "skill": "review",
+                "mode": "loop",
+                "iteration": 1,
+                "outcome": "ok",
+                "gates": [],
+                "stop_conditions_fired": [],
+                "tracked_prs": [
+                    self._valid_adr0039_pr(
+                        review_outcome="approve",
+                        respond_invoked=False,
+                        respond_invocation_status="skipped",
+                    )
+                ],
+                "active_worktrees": [],
+            }
+            res_rev_resp = run_script(
+                TELEMETRY, "append", "--skill", "review", "--root", tmp,
+                "--record-json", json.dumps(review_per_pr_respond),
+            )
+            self.assertEqual(res_rev_resp.returncode, 1)
+            self.assertIn("forbidden unless skill='work' and chain_invoked is true", res_rev_resp.stderr)
+
             # Multi-PR where ALL PRs are errored + top-level respond_invoked=true -> rejected
             pr_errored_2 = dict(pr_errored, number=143, branch="feature/143-c")
             multi_all_errored = self._valid_loop_record(
