@@ -2221,6 +2221,168 @@ class TestTelemetry(unittest.TestCase):
                     self.assertEqual(res.returncode, 1, f"{label}: {res.stdout} {res.stderr}")
                     self.assertIn(expected, res.stderr)
 
+    def test_optional_loop_counter_types_canonical_and_cli_flags_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_cases: list[tuple[str, dict[str, object], str]] = [
+                (
+                    "iteration_zero",
+                    self._valid_loop_record(iteration=0),
+                    "loop record requires integer iteration >= 1",
+                ),
+                (
+                    "respond_invoked_non_bool",
+                    self._valid_loop_record(
+                        review_outcome="approve",
+                        respond_invoked="yes",
+                        respond_invocation_status="accepted",
+                    ),
+                    "respond_invoked must be a boolean",
+                ),
+                (
+                    "prs_touched_not_list",
+                    self._valid_loop_record(prs_touched_this_iter="x"),
+                    "prs_touched_this_iter must be a list of non-empty strings",
+                ),
+                (
+                    "prs_touched_empty_elem",
+                    self._valid_loop_record(prs_touched_this_iter=[""]),
+                    "prs_touched_this_iter must be a list of non-empty strings",
+                ),
+                (
+                    "agents_dispatched_negative",
+                    self._valid_loop_record(agents_dispatched_this_iter=-4),
+                    "agents_dispatched_this_iter must be an integer >= 0",
+                ),
+                (
+                    "agents_dispatched_bool",
+                    self._valid_loop_record(agents_dispatched_this_iter=True),
+                    "agents_dispatched_this_iter must be an integer >= 0",
+                ),
+                (
+                    "stop_conditions_bad_elem",
+                    self._valid_loop_record(stop_conditions_fired=[None, 3]),
+                    "stop_conditions_fired elements must be non-empty strings",
+                ),
+                (
+                    "single_shot_stop_conditions_not_list",
+                    {
+                        "started_at": "2026-12-28T20:00:00Z",
+                        "ended_at": "2026-12-28T20:05:00Z",
+                        "skill": "work",
+                        "mode": "single-shot",
+                        "outcome": "ok",
+                        "stop_conditions_fired": "bad",
+                    },
+                    "stop_conditions_fired must be a list when present",
+                ),
+            ]
+            for label, bad_rec, expected in bad_cases:
+                with self.subTest(label=label):
+                    res = run_script(
+                        TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                        "--record-json", json.dumps(bad_rec),
+                    )
+                    self.assertEqual(res.returncode, 1, f"{label}: {res.stdout} {res.stderr}")
+                    self.assertIn(expected, res.stderr)
+
+            # Canonical example round-trip with non-null tokens, dollars, and full budget_snapshot
+            canonical = {
+                "iteration": 2,
+                "skill": "work",
+                "started_at": "2026-05-09T14:50:00Z",
+                "ended_at": "2026-05-09T14:58:00Z",
+                "outcome": "ok",
+                "prs_touched_this_iter": ["#142"],
+                "agents_dispatched_this_iter": 1,
+                "tokens_in_this_iter": 412300,
+                "tokens_out_this_iter": 98417,
+                "dollars_this_iter": 3.21,
+                "budget_snapshot": {
+                    "iterations_used": 2,
+                    "prs_touched": ["#141", "#142"],
+                    "minutes_elapsed": 18,
+                    "tokens_in": 1843210,
+                    "tokens_out": 412057,
+                    "dollars_estimate": 14.92,
+                    "comments_pushed": 0,
+                    "merges_attempted": 0,
+                    "agents_dispatched": 4,
+                    "qmd_failures_consecutive": 0,
+                    "rate_table_source": "AGENTS.md SDD config",
+                },
+                "tracked_prs": [self._valid_adr0039_pr()],
+                "active_worktrees": [
+                    {
+                        "path": ".sdd/worktrees/feature/123-foo",
+                        "branch": "feature/123-foo",
+                        "head_sha": "def5678",
+                    }
+                ],
+                "chain_invoked": True,
+                "review_outcome": "approve",
+                "respond_invoked": False,
+                "respond_invocation_status": "skipped",
+                "gates": [],
+                "stop_conditions_fired": [],
+            }
+            res_canon = run_script(
+                TELEMETRY, "append", "--skill", "work", "--root", tmp,
+                "--record-json", json.dumps(canonical),
+            )
+            self.assertEqual(res_canon.returncode, 0, res_canon.stderr)
+            self.assertEqual(json.loads(res_canon.stdout), canonical)
+
+            # CLI --mode loop with all five structured payload flags persists values identically
+            gates_payload = [
+                {
+                    "name": "budget-escalation",
+                    "question": "Continue?",
+                    "answer": "continue",
+                    "at": "2026-12-28T20:04:00Z",
+                }
+            ]
+            prs_payload = [self._valid_adr0039_pr(number=150, branch="feature/150-cli")]
+            wts_payload = [
+                {
+                    "path": ".sdd/worktrees/feature/150-cli",
+                    "branch": "feature/150-cli",
+                    "head_sha": "def5678",
+                }
+            ]
+            bs_payload = {
+                "iterations_used": 3,
+                "rate_table_source": "claude-cli-json",
+                "tokens_in": None,
+                "tokens_out": None,
+                "dollars_estimate": 1.25,
+            }
+            res_cli = run_script(
+                TELEMETRY, "append",
+                "--skill", "work",
+                "--root", tmp,
+                "--mode", "loop",
+                "--iteration", "3",
+                "--tokens-in", "null",
+                "--tokens-out", "null",
+                "--dollars", "1.25",
+                "--chain-invoked", "true",
+                "--review-outcome", "approve",
+                "--respond-invoked", "false",
+                "--gates-json", json.dumps(gates_payload),
+                "--stop-conditions", "wall_clock_budget,cost_budget",
+                "--tracked-prs-json", json.dumps(prs_payload),
+                "--active-worktrees-json", json.dumps(wts_payload),
+                "--budget-snapshot-json", json.dumps(bs_payload),
+            )
+            self.assertEqual(res_cli.returncode, 0, res_cli.stderr)
+            cli_rec = json.loads(res_cli.stdout)
+            self.assertEqual(cli_rec["iteration"], 3)
+            self.assertEqual(cli_rec["gates"], gates_payload)
+            self.assertEqual(cli_rec["stop_conditions_fired"], ["wall_clock_budget", "cost_budget"])
+            self.assertEqual(cli_rec["tracked_prs"], prs_payload)
+            self.assertEqual(cli_rec["active_worktrees"], wts_payload)
+            self.assertEqual(cli_rec["budget_snapshot"], bs_payload)
+
     def test_append_inserts_newline_when_existing_file_lacks_trailing_newline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             history = Path(tmp) / ".sdd" / "loop" / "work.history.jsonl"

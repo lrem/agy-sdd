@@ -67,6 +67,8 @@ Each line is a complete JSON object representing one iteration. Required fields 
 | `gates` | object[] | Every `ask_question` invocation in this iteration, verbatim |
 | `stop_conditions_fired` | string[] | Stop conditions that triggered this iteration (empty if iteration completed normally) |
 
+Compliant `--loop` writers MUST emit all fields in the table above. To stay compatible with minimal and historical records, `scripts/sdd-telemetry.py` requires the core loop keys (`started_at`, `ended_at`, `skill`, `outcome`, `iteration`, `gates`, `stop_conditions_fired`, `tracked_prs`, `active_worktrees`) and strictly type-checks `prs_touched_this_iter`, `agents_dispatched_this_iter`, `tokens_*`, `dollars_this_iter`, `budget_snapshot`, and chain fields whenever present.
+
 #### Optional post-PR-chain fields (per SPEC-0020 REQ "Chain Outcome Telemetry")
 
 These are emitted by `sdd-work --loop` per ADR-0030. They are part of the `history.jsonl` schema but their presence depends on whether the chain ran:

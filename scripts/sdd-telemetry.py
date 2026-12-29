@@ -466,6 +466,23 @@ def validate_record(record: dict[str, Any], expected_skill: str | None = None) -
             if not isinstance(record.get(list_field), list):
                 errors.append(f"loop record requires list field {list_field!r}")
 
+    if "prs_touched_this_iter" in record:
+        pti = record["prs_touched_this_iter"]
+        if not isinstance(pti, list) or not all(_is_non_empty_str(el) for el in pti):
+            errors.append("prs_touched_this_iter must be a list of non-empty strings")
+
+    if "agents_dispatched_this_iter" in record:
+        if not _is_non_negative_int(record["agents_dispatched_this_iter"]):
+            errors.append("agents_dispatched_this_iter must be an integer >= 0")
+
+    if "stop_conditions_fired" in record:
+        scf = record["stop_conditions_fired"]
+        if isinstance(scf, list):
+            if not all(_is_non_empty_str(el) for el in scf):
+                errors.append("stop_conditions_fired elements must be non-empty strings")
+        elif record.get("mode") == "single-shot":
+            errors.append("stop_conditions_fired must be a list when present")
+
     for key in ("tokens_in_this_iter", "tokens_out_this_iter"):
         if key in record and record[key] is not None and not _is_non_negative_int(record[key]):
             errors.append(f"{key} must be an integer >= 0 or null, got {record[key]!r}")
