@@ -289,7 +289,7 @@ You are reviewing PRs produced by `sdd-work` using reviewer-responder subagent p
 
     **12.1: Finish subagents.** Once all pairs report completion, terminate active helper subagents if needed via `manage_subagents` (`kill` or `kill_all`).
 
-    **12.2: Offer worktree cleanup.** If `Review > Auto Cleanup` is `true`, clean up only worktrees where `{pr-worktree-path} == {target_path}` (Cases 2–4) for successfully-processed PRs via `shared-patterns.md` § "Worktree Cleanup": always preserve Case 1 (`{pr-worktree-path} == {lead-workspace}`) and its branch; for Case 4 (`detached`), remove only `{target_path}` and skip branch deletion. Otherwise preserve them.
+    **12.2: Offer worktree cleanup.** If `Review > Auto Cleanup` is `true`, clean up only worktrees where `{pr-worktree-path} == {target_path}` (Cases 2–4) for successfully-processed PRs via `shared-patterns.md` § "Worktree Cleanup": always preserve Case 1 (`{pr-worktree-path} == {lead-workspace}`) and its branch; for any detached `{pr-worktree-path}` (Case 4 or Case 2 `detached`), remove only `{target_path}` and skip branch deletion (deleting the branch only when attached to `refs/heads/{branch-name}`). Otherwise preserve them.
 
     **12.3: Final report.**
 
