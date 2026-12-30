@@ -13,9 +13,9 @@ description: Pick up tracker issues and implement them in parallel using git wor
 
 You are picking up tracker issues and implementing them in git worktrees. For `N >= 2` issues, each gets its own worktree and worker subagent; for `N == 1`, execute directly in-session and reuse an isolated linked worktree when already inside one.
 
-<!-- Governing: ADR-0028 (/loop Autonomous Mode), SPEC-0020 REQ "Lockfile Schema and Acquisition", SPEC-0020 REQ "Budget Schema and Persistence", SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Resume Contract", SPEC-0020 REQ "Resume Contract Reconciliation" -->
+<!-- Governing: ADR-0028 (/loop Autonomous Mode), ADR-0039 (Two-Stage Cold-Context Review Pipeline), SPEC-0020 REQ "Lockfile Schema and Acquisition", SPEC-0020 REQ "Budget Schema and Persistence", SPEC-0020 REQ "Telemetry Schema", SPEC-0020 REQ "Resume Contract", SPEC-0020 REQ "Resume Contract Reconciliation" -->
 
-> **Loop Mode (opt-in).** Load `{plugin-root}/references/loop-mode-work.md` (plus `loop-primitives.md` and `loop-telemetry.md`) **only** when `--loop`, `--resume`, `--status`, or `--cancel` is passed. Without those flags, do not load them and create no `.sdd/loop/` lock or budget files.
+> **Loop Mode (opt-in).** Load `{plugin-root}/references/loop-mode-work.md` (plus `loop-primitives.md` and `loop-telemetry.md`) when `--loop`, `--resume`, `--status`, or `--cancel` is passed. Single-shot runs without those flags may read only `loop-mode-work.md § "Post-PR Chain"` and `loop-telemetry.md` for Post-PR Chain telemetry and MUST create no `.sdd/loop/` lock or budget files (`--dry-run` writes zero files).
 
 ## Process
 
@@ -188,7 +188,7 @@ You are picking up tracker issues and implementing them in git worktrees. For `N
    ```
 
 8. **Execution / parallel orchestration**: Coordinate up to the resolved limit (`{plugin-root}/references/shared-patterns.md` § "Multi-Agent Team Protocols"):
-   - **`N == 1` (direct Executor path):** Run step 10 **directly in-session** (no worker subagent; avoids cold-start overhead on the same model). Keep clean-context read-only review subagents in `sdd-review` / Post-PR Chain.
+   - **`N == 1` (direct Executor path):** Run step 10 **directly in-session** (no worker subagent; avoids cold-start overhead). Post-PR Chain MUST still invoke `sdd-review`'s separate cold-context Stage 1 (`flash`) and Stage 2 Adversarial Bug Catcher subagents/processes — never inline self-review.
    - **`N >= 2`:** Spawn workers with `invoke_subagent` (`.sdd/worktrees/{branch-name}` or `Workspace: "share"`/`"branch"`), message via `send_message`, track via `manage_subagents` (or `run_workflow` for large independent batches).
    - Never invoke `swarm` unless `/swarm` was requested. Track queue/status with `update_steps` / `update_focus`.
    - If subagents are unavailable for `N >= 2`, fall back sequentially per `antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene" (read diffs via `--name-only` + excerpts; carry forward compact outcome summaries only).
@@ -271,14 +271,13 @@ You are picking up tracker issues and implementing them in git worktrees. For `N
     - On `BUNDLE_REQUEST`, assign additional unblocked queued issues to the same worktree if available, or tell the worker to open the small PR as-is.
     - Log queue status after each change: `Active: {N}/{limit}, Queued: {Q}, Completed: {C}, Failed: {F}, Blocked: {B}`.
 
-11a. **Compute topological merge order** (Governing: SPEC-0015 REQ "Topological Merge Ordering"):
+11a. **Compute topological merge order** (Governing: SPEC-0015 REQ "Topological Merge Ordering"; skip merge orchestration when `--no-chain` or `--draft` is set):
 
    After PRs reach `in-review`, follow `{plugin-root}/references/parallel-coordination.md` § "Topological Merge Ordering":
-   1. Collect modified files per PR (`gh pr diff {number} --name-only`; GitLab/Gitea: `references/tracker-*.md`), build the overlap graph, and classify into **Tier 0 (isolated)**, **Tier 1 (foundation)**, and **Tier N (dependent)**.
-   2. On any cycle, halt merging the cycle and ask the user which PR merges first.
-   3. When PR B depends on PR A AND shares files, offer PR stacking (`Y/n`).
-   4. Present the `### Merge Order` table (`Order | PR | Issue | Overlapping Files | Action`) and ask `Proceed with this merge order? (Y/n)`.
-   5. After approval, merge Tier 0 first, auto-rebase remaining PRs (`git fetch origin main && git -C {worktree-path} rebase origin/main && git -C {worktree-path} push --force-with-lease`), preserve worktrees on rebase conflict, and transition merged issues to `merged`.
+   1. Collect modified files per PR (`gh pr diff {number} --name-only`), build overlap graph, classify **Tier 0** (isolated), **Tier 1** (foundation), **Tier N** (dependent).
+   2. Halt cycles and ask user; offer PR stacking when dependent PRs share files.
+   3. Present `### Merge Order` and ask `Proceed with this merge order? (Y/n)`.
+   4. Merge only `APPROVE` + green-CI PRs (skip `needs-human`, `blocked-ci`, `interrupted`, `errored`, `BLOCKED`). Review in tier order (or rebase/re-review dependent PRs once when their tier is ready, skipping non-overlapping Tier 0 merges); re-run cold `sdd-review` on any rebased `new_head_sha` before merging.
 
 12. **Cleanup and report**:
 
@@ -352,23 +351,26 @@ You are picking up tracker issues and implementing them in git worktrees. For `N
 - Open regular (non-draft) PRs by default (`--draft` for drafts). On split-host setups, write `Tracker: {tracker-owner}/{tracker-repo}#{issue-number}` instead of bare close keywords. Skip push/PR/labels in local-only or `tasks.md` fallback mode.
 - Assess PR size before opening (<30 substantive lines or comments-only → send `BUNDLE_REQUEST` to lead; proceed small only when queue is empty and note why).
 - Run `--dry-run` with zero side effects (no worktrees, branches, PRs, or labels). Preserve worktrees for failed issues (max 2 test-fix attempts per worker).
-- Compute topological merge order (`references/parallel-coordination.md`) after PRs reach `in-review`: merge Tier 0 first, detect cycles, offer PR stacking when dependent PRs share files, ask approval before merging, and auto-rebase remaining PRs after each merge.
+- Step 11a (skip on `--no-chain`/`--draft`): merge only `APPROVE` + green-CI PRs in tier order; skip rebase after isolated Tier 0 merges; re-review any rebased `new_head_sha` before merging.
 - Do NOT invoke `swarm` unless the user explicitly requested `/swarm`. If subagents are unavailable, fall back sequentially following `antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene".
-- Post-PR chain runs unconditionally in both non-loop and `--loop` mode unless `--no-chain` or `--dry-run` is set (ADR-0030, ADR-0010: exactly one `sdd-review` round per PR; `errored` applies `chain-failed-pre-autofix` and skips `sdd-respond`; `needs-human` applies `needs-human-follow-up` and proceeds).
+- Post-PR chain runs unconditionally (incl. `N == 1`) unless `--no-chain` or `--dry-run` is set (ADR-0030, ADR-0039): cold two-stage `sdd-review` (never inline self-review), prior-tick `"blocked-ci"`/`"interrupted"` drain before `Backlog-Empty Stop` under `--loop`, single-lead `work.lock`/`work.budget.json` ownership, and `sdd-respond` skipped on `"errored"`, `"needs-human"`, and `"interrupted"`. Details: `references/loop-mode-work.md`.
 
 ## Post-PR Chain
 
-<!-- Governing: ADR-0030 (Post-PR Chain Pattern in sdd-work), ADR-0010 (bounded one-round invariant), ADR-0024 (qmd as Hard Dependency), SPEC-0020 REQ "Post-PR Chain Invocation", SPEC-0020 REQ "Chain Outcome Telemetry" -->
+<!-- Governing: ADR-0030 (Post-PR Chain Pattern in sdd-work), ADR-0010, ADR-0039 (Two-Stage Cold-Context Review Pipeline), ADR-0024 (qmd as Hard Dependency), SPEC-0020 REQ "Post-PR Chain Invocation", SPEC-0020 REQ "Chain Outcome Telemetry", SPEC-0020 REQ "Bounded Review Pipeline Preservation per Loop Iteration" -->
 
-Applies to **both** standard single-shot and `--loop` invocations of `sdd-work`. For each PR opened:
+Applies to single-shot (incl. `N == 1`) and `--loop` runs. Record each newly opened PR's initial HEAD SHA as `head_sha_at_iteration_start` *before* chain commits.
 
-1. **`--no-chain` or `--dry-run`**: Skip both stages; record `chain_invoked: false` in `history.jsonl` and omit `review_outcome`, `respond_invoked`, and `respond_invocation_status`.
-2. **Invoke `sdd-review`** on PR #{N} (one bounded architectural round per ADR-0010). Treat standardized `COMMENTED` review headers (`## SDD Review Verdict: APPROVE` / `## SDD Review Verdict: REQUEST_CHANGES`, used on same-author or bot PRs) equivalently to native GitHub `APPROVED` / `CHANGES_REQUESTED` states. Branch on outcome:
-   - `"approve"` or `"changes-requested"` (resolved in round) → proceed to step 3.
-   - `"needs-human"` → apply `needs-human-follow-up` label to PR #{N}; proceed to step 3.
-   - `"errored"` (e.g., qmd unreachable) → apply `chain-failed-pre-autofix` label to PR #{N}; **skip** step 3; record `respond_invoked: false` and omit `respond_invocation_status`.
-3. **Run `sdd-respond` / inline CI-fix loop** on PR #{N}: if CI is green with no conflicts or unresolved comments, record `respond_invoked: false`, `respond_invocation_status: "skipped"`. Otherwise fix failing checks/conflicts/comments inside the existing worktree (bounded, never spin on `sleep`; record `"accepted"`, `"completed"`, or `"errored"`).
-4. **Telemetry**: Append via `python3 {plugin-root}/scripts/sdd-telemetry.py append --skill work ...` to `{sdd-root}/.sdd/loop/work.history.jsonl` (records `chain_invoked`, `review_outcome`, `respond_invoked`, `respond_invocation_status`, and `null` for unavailable token/dollar fields outside `run_workflow`). Full failure-mode table, concurrency, and cost-accounting details live in `{plugin-root}/references/loop-mode-work.md` § "Post-PR Chain".
+1. **`--no-chain` / `--dry-run`**: Skip chains and drains. `--dry-run` exits pre-lock with zero `.sdd/loop/` writes; `--no-chain` records `chain_invoked: false`, omits top-level `review_outcome`/`respond_*` and per-PR `respond_*` (omit 6 ADR-0039 fields on new unreviewed PRs; keep all 6 on carried-forward PRs), and lists pending PRs in the final report.
+2. **Prior-tick drain (`--loop`)**: Unless `--no-chain`/`--dry-run`, drain open prior-tick PRs whose latest `tracked_prs[].review_outcome` is `"blocked-ci"` or `"interrupted"` before `Backlog-Empty Stop`.
+3. **Cold two-stage `sdd-review`**: Never inline self-review (incl. `N == 1`); invoke separate cold Stage 1 (`flash`) + Stage 2 subagents/processes (waiting up to `CI Wait Minutes`; pass `--no-merge` when Step 11a orders multi-PR merges). Treat `COMMENTED` headers (`## SDD Review Verdict: APPROVE` / `REQUEST_CHANGES`) like native states. Under `--loop`, `sdd-work` lead owns `work.lock`/`work.budget.json` (no `review.budget.json`); when `max_dollars > 0`, reserve `available_dollars / M` (`spent_dollars = dollars_estimate ?? 0.0`), pass `--max-budget-usd <round_budget_usd>` (`min(effective_max_round_usd, remaining_share_usd)`, default `5.00`), fold `claude -p` / conservative `round_budget_usd` deltas, and drain siblings on `"interrupted"` before report/unlock (`max_dollars == 0` skips share reservation and passes `effective_max_round_usd` only if `> 0`).
+4. **Branch on outcome**:
+   - `"approve"` / `"changes-requested"` → clean: `respond_invoked: false`, `respond_invocation_status: "skipped"`. Conflicted/unresolved: max `1` post-review `sdd-respond` rebase/conflict push per PR per tick (pre-check `--loop` ceilings → `"interrupted"` if blocked), and **always** re-invoke `sdd-review` on `new_head_sha` in the same tick (never merge unreviewed).
+   - `"blocked-ci"` → pending timeout: skip `sdd-respond` (`false`, `"skipped"`), stay open `in-review`. Initial red CI eligible per persisted `work.history.jsonl` predicate (`references/loop-mode-work.md` § "Post-PR Chain"): max `1` CI-fix pass + `1` `sdd-review` if green within `CI Wait Minutes` (else stay `"blocked-ci"`, `respond_invoked: true`, actual non-`"skipped"` status; label `needs-human-follow-up` if red). Non-eligible red CI: ensure `needs-human-follow-up`, skip `sdd-respond`, record `"needs-human"`, `false`, `"skipped"`.
+   - `"needs-human"` → ensure `needs-human-follow-up`, **skip `sdd-respond`** (no unreviewed push after Stage 2 halt), `false`, `"skipped"`.
+   - `"interrupted"` → skip `sdd-respond`, `false`, `"skipped"`, leave open `in-review` for next-tick drain (or bounded `k > 1` solo retry).
+   - `"errored"` → ensure `chain-failed-pre-autofix`, **skip `sdd-respond`**, `false`, omit `respond_invocation_status`.
+5. **Telemetry**: Pipe complete JSON (`mode: "loop"` or `"single-shot"`) to `python3 {plugin-root}/scripts/sdd-telemetry.py append --skill work --record-json -` (writes `{sdd-root}/.sdd/loop/work.history.jsonl`): 6 ADR-0039 per-PR fields in `tracked_prs[]`, multi-PR worst-outcome rollup, and zero-PR-entered-chain omission. Full schema/predicate: `references/loop-mode-work.md § "Post-PR Chain"` and `references/loop-telemetry.md`.
 
 ## Loop Mode (autonomous)
 
@@ -377,4 +379,4 @@ Applies to **both** standard single-shot and `--loop` invocations of `sdd-work`.
 On-demand autonomous loop support paired with Antigravity's `schedule` tool.
 
 - **When `--loop`, `--resume`, `--status`, or `--cancel` is passed**: Read `{plugin-root}/references/loop-mode-work.md` (along with `{plugin-root}/references/loop-primitives.md` and `{plugin-root}/references/loop-telemetry.md`) before executing. That reference defines the full CLI surface (`--max-iterations`, `--max-prs`, `--max-minutes`, `--max-dollars`, `--lock`, `--resume`, `--budget-file`, `--no-chain`), per-tick flow, stop conditions, gates (including constitution pre-emption on Ambiguous Criteria and multi-budget batching), concurrency invariants, final report, resume reconciliation, and Loop Mode Rules.
-- **Without those flags**: Do **not** load `loop-mode-work.md`, `loop-primitives.md`, or `loop-telemetry.md`, and create no `.sdd/loop/` lock or budget files (only the single-line Post-PR Chain telemetry above applies).
+- **Without those flags**: Read only `references/loop-mode-work.md § "Post-PR Chain"` and `references/loop-telemetry.md` during Post-PR Chain execution (skipping all other loop sections); create no `.sdd/loop/` lock or budget files (and zero files on `--dry-run`).
