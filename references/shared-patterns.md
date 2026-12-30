@@ -160,7 +160,7 @@ For any keys not found in either project memory file, apply these defaults:
 - **Tracker**: (none — fall through to auto-detection)
 - **Branch Conventions**: `prefix`=`feature`, `epic_prefix`=`epic`, `slug_max_length`=50, `enabled`=true
 - **PR Conventions**: `close_keyword`=(tracker-specific default), `ref_keyword`="Part of", `include_spec_reference`=true, `enabled`=true
-- **Review**: `max_pairs`=2, `merge_strategy`="squash", `auto_cleanup`=false, `ritual_model`="flash", `bug_catcher_backend`="claude-code", `bug_catcher_model`="opus", `bug_catcher_effort`="high", `bug_catcher_fallback`="ask-on-error", `bug_catcher_timeout_minutes`=15, `ci_wait_minutes`=10, `passive_doc_globs`=`docs/**, README.md, CHANGELOG.md, LICENSE*`, `max_rounds`=10
+- **Review**: `max_pairs`=2, `merge_strategy`="squash", `auto_cleanup`=false, `ritual_model`="flash", `bug_catcher_backend`="carbon-then-claude-code", `bug_catcher_opus_max_rounds`=3, `bug_catcher_max_round_usd`=5.00, `bug_catcher_model`="opus", `bug_catcher_effort`="high", `bug_catcher_fallback`="ask-on-error", `bug_catcher_timeout_minutes`=15, `ci_wait_minutes`=10, `passive_doc_globs`=`docs/**, README.md, CHANGELOG.md, LICENSE*`, `max_rounds`=10
 - **Worktrees**: `base_dir`=`.sdd/worktrees/`, `max_agents`=3, `auto_cleanup`=false, `pr_mode`="ready", `assign_issues`=true
 - **Projects**: `default_mode`="per-epic", `views`=["All Work", "Board", "Roadmap"], `columns`=["Todo", "In Progress", "In Review", "Done"], `iteration_weeks`=2
 - **Sizing**: `enabled`=true, anchors per `skills/sdd-triage/SKILL.md` § "The size ladder"
@@ -199,7 +199,9 @@ The `### SDD Configuration` section in the active project memory file (`AGENTS.m
 - **Merge Strategy**: squash
 - **Auto Cleanup**: false
 - **Ritual Model**: flash
-- **Bug Catcher Backend**: claude-code
+- **Bug Catcher Backend**: carbon-then-claude-code
+- **Bug Catcher Opus Max Rounds**: 3
+- **Bug Catcher Max Round USD**: 5.00
 - **Bug Catcher Model**: opus
 - **Bug Catcher Effort**: high
 - **Bug Catcher Fallback**: ask-on-error
