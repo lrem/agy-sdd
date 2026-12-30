@@ -133,6 +133,7 @@ One entry per PR the iteration interacted with. These are the **typed inputs for
 | `head_sha_at_iteration_start` | string | Full or short SHA observed at iteration entry (for newly opened PRs, the initial PR HEAD SHA captured at creation *before* any Post-PR Chain commits) |
 | `head_sha_at_iteration_end` | string | Full or short SHA observed at iteration exit (after any pushes by the loop) |
 | `state_at_end` | string | One of `"open"`, `"merged"`, `"closed"` |
+| `is_cross_repository` | bool (optional) | Optional; defaults to `false` when omitted. Set `true` for cross-repo fork PRs so `--resume` defers SHA comparison until Step 5 fetch (zero external tracker API probing on resume entry). |
 
 On each `tracked_prs[]` entry, the six ADR-0039 review telemetry fields follow an **all-or-none** rule: either omit all six (for unreviewed `--no-chain` PRs, legacy pre-ADR-0039 deferred PRs, or historical logs) or include all six (for reviewed PRs and carried-forward outcomes, including on `chain_invoked: false` ticks). Partial subsets (`1..5` of 6) fail validation:
 
@@ -290,8 +291,8 @@ When no `#### Loop Logging` block is present, no redaction is applied — the fi
 | `dollars_estimate` | `budget_snapshot.dollars_estimate` |
 | `qmd_failures_consecutive` | `budget_snapshot.qmd_failures_consecutive` (reset to `0` on resume when the prior run halted with `"qmd_unreachable"` in `stop_conditions_fired` or the restored value is `>= 2`) |
 | Iteration counter | `iteration` (next iteration is `iteration + 1`) |
-| `tracked_prs` (typed inputs) | `tracked_prs` from the **most recent non-`skipped_lock` history line** (since `skipped_lock` ticks record `tracked_prs: []`) |
-| `active_worktrees` (typed inputs) | `active_worktrees` from the **most recent non-`skipped_lock` history line** |
+| `tracked_prs` (typed inputs) | Reconstructed from the **latest loop record per distinct `pr.number`** across `history.jsonl` (filtering `mode != "single-shot"`, ignoring `skipped_lock` and Step 3 entry-time `"halted"` `[]` lines; skipping terminal `merged`/`closed`) |
+| `active_worktrees` (typed inputs) | Reconstructed from the **latest loop state per `wt.path`** from non-`skipped_lock` loop records that reached worktree tracking (ignoring `single-shot`, `skipped_lock`, and entry-halt `[]` lines) |
 | Recorded `gates[]` | `gates` (audit context only — see no-replay rule) |
 
 ### Recomputed on resume entry
@@ -322,12 +323,12 @@ The resume run MUST NOT proceed to the iteration body in this case.
 
 ## Resume Reconciliation
 
-Per SPEC-0020 REQ "Resume Contract Reconciliation", on resume entry the wrapped skill MUST reconcile prior-iteration artifacts using the typed inputs in the **most recent non-`skipped_lock` `history.jsonl` line** (falling back to the latest record per PR; `skipped_lock` ticks carry empty `tracked_prs: []`). **External probing of GitHub or the filesystem to discover prior PRs or worktrees MUST NOT substitute for the typed inputs**; the recorded fields are authoritative.
+Per SPEC-0020 REQ "Resume Contract Reconciliation", on resume entry the wrapped skill MUST reconcile prior-iteration artifacts using the typed inputs reconstructed from **loop records** (`record.get("mode") != "single-shot"`, ignoring `skipped_lock` ticks and Step 3 entry-time `"halted"` `[]` lines). **External probing of GitHub or the filesystem to discover prior PRs or worktrees MUST NOT substitute for the typed inputs**; the recorded fields are authoritative.
 
 ### PR reconciliation
 
 ```
-for pr in last_non_skipped_history_line.tracked_prs:
+for pr in latest_loop_record_per_pr(history):
 
     if pr.state_at_end == "merged" or pr.state_at_end == "closed":
         emit_one_line(f"PR #{pr.number} was already {pr.state_at_end} at prior iteration end — not re-attaching")
@@ -335,9 +336,15 @@ for pr in last_non_skipped_history_line.tracked_prs:
 
     # state_at_end == "open"
     recorded_sha = pr.head_sha_at_iteration_end
-    # Cross-repo fork PRs: tracker-reported PR head SHA (headRefOid / .head.sha / .sha).
+
+    # Cross-repo fork PRs: defer SHA comparison until Step 5 PR fetch (no tracker API probe on resume entry)
+    if pr.get("is_cross_repository"):
+        emit_one_line(f"PR #{pr.number}: cross-repo fork PR — deferring SHA reconciliation until Step 5 fetch")
+        register_pr_for_deferred_step5_reconciliation(pr)
+        continue
+
     # Same-repo PRs: exit-checked single 40-char `git ls-remote --heads origin refs/heads/{pr.branch}`.
-    current_sha, ok = resolve_remote_head_sha(pr)
+    current_sha, ok = resolve_origin_branch_sha(pr.branch)
 
     if not ok:
         # Transient remote read error — skip with warning rather than firing a false divergence gate
@@ -367,7 +374,7 @@ The drift gate MUST appear in the resumed iteration's `gates[]` array exactly li
 ### Worktree reconciliation
 
 ```
-for wt in last_non_skipped_history_line.active_worktrees:
+for wt in latest_loop_worktree_per_path(history):
     actual_branch = current_branch(wt.path) if exists(wt.path) else None
     actual_sha    = current_head(wt.path)   if exists(wt.path) else None
 
