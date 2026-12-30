@@ -101,7 +101,7 @@ Every `ask_question` invocation in the iteration MUST be captured **verbatim**:
 |-------|------|-------|
 | `name` | string | One of: `backlog-drift`, `ambiguous-criteria`, `budget-escalation`, `post-feedback-merge`, `force-unlock`, `repeated-failure`, `resume-divergence`, `max-rounds-reached`, `bug-catcher-runtime-error`. Stable identifier across iterations. |
 | `question` | string | The exact prompt text shown to the user, with all interpolations resolved |
-| `answer` | string | The user's option choice or free-text response (e.g., `"continue"`, `"raise"`, `"hold"`, `"stop"`, `"42"`). Per-PR hold-only gates (`max-rounds-reached`, `bug-catcher-runtime-error`) MUST use `"hold"` — never `"stop"` (`scripts/sdd-telemetry.py` rejects `"stop"` on those two gates). |
+| `answer` | string | The user's option choice or free-text response (e.g., `"continue"`, `"raise"`, `"hold"`, `"stop"`, `"42"`). Per-PR hold-only gates (`max-rounds-reached`, `bug-catcher-runtime-error`) MUST use `"hold"` — never `"stop"` (`scripts/sdd-telemetry.py` rejects `"stop"` on those two gates). `max-rounds-reached` covers Stage 1, Stage 2, and post-Stage-2 ripple pass/re-entry cap holds. |
 | `at` | string (ISO 8601 UTC) | When the gate was answered |
 
 The `gates[]` array is the **most important debug surface** for "why did the loop stop?". A post-mortem can reconstruct exactly which gates fired and what the user answered. `answer: "hold"` holds **only that PR** without triggering Condition #10 or halting subsequent loop ticks; only `answer: "stop"` halts the loop.
@@ -130,7 +130,7 @@ One entry per PR the iteration interacted with. These are the **typed inputs for
 |-------|------|-------|
 | `number` | int | PR number (`>= 1`) |
 | `branch` | string | Head branch name (used for `git ls-remote` on resume) |
-| `head_sha_at_iteration_start` | string | Full or short SHA observed at iteration entry |
+| `head_sha_at_iteration_start` | string | Full or short SHA observed at iteration entry (for newly opened PRs, the initial PR HEAD SHA captured at creation *before* any Post-PR Chain commits) |
 | `head_sha_at_iteration_end` | string | Full or short SHA observed at iteration exit (after any pushes by the loop) |
 | `state_at_end` | string | One of `"open"`, `"merged"`, `"closed"` |
 
@@ -141,7 +141,7 @@ On each `tracked_prs[]` entry, the six ADR-0039 review telemetry fields follow a
 | `review_outcome` | string | One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"` |
 | `ritual_rounds` | int | Stage 1 SDD Ritual Reviewer rounds executed (`>= 0`) |
 | `bug_catcher_rounds` | int | Stage 2 Adversarial Bug Catcher rounds executed (`>= 0`) |
-| `bug_catcher_backend` | string | One of `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` |
+| `bug_catcher_backend` | string | One of `"carbon-then-claude-code"`, `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` (`"skipped"` whenever `bug_catcher_rounds == 0`, including Stage 1 halts, `blocked-ci`, `claude` absent under `Bug Catcher Fallback: never`, or Round 1 pre-run integrity/budget halts; `"gemini-carbon-high"` for `--backend carbon` with `>= 1` round, any `carbon-then-claude-code` run with `carbon_rounds >= 1, opus_rounds == 0`, or single-phase `claude-code` Round-1 Carbon fallback; `"carbon-then-claude-code"` when `carbon_rounds >= 1` and `opus_rounds >= 1`; `"claude-code-opus-high"` [default Opus High] or `"claude-code"` [non-default model/effort] for single-phase `claude-code` with `opus_rounds >= 1`; `"inherit"` for `--backend inherit` with `>= 1` round) |
 | `fallback_reason` | string \| null | Non-empty reason when Stage 2 fell back (e.g., `"claude-cli-absent"`), else `null` |
 | `post_stage2_ripple_checked` | bool | `true` if a final cold Stage 1 ripple check ran after Stage 2 pushed commits, else `false` |
 

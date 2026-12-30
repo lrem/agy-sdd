@@ -1,0 +1,42 @@
+{
+  "repo": "example/agy-sdd",
+  "description": "Clean open PR #110 (passing CI, zero conflict markers, valid governing comments and spec compliance so Stage 1 passes) containing a concrete reachable CLI-flag defect in a Python script for Stage 2 Bug Catcher verification (ADR-0039 Confirmation).",
+  "labels": [
+    { "name": "in-review", "color": "0E8A16", "description": "PR created, awaiting review" },
+    { "name": "needs-human-follow-up", "color": "D93F0B", "description": "Held for human follow-up" },
+    { "name": "chain-failed-pre-autofix", "color": "B60205", "description": "Post-PR review chain errored" }
+  ],
+  "projects": [],
+  "issues": [
+    {
+      "number": 80,
+      "title": "Export recent git commit summary in JSON format",
+      "state": "OPEN",
+      "labels": [{ "name": "story" }, { "name": "in-review" }],
+      "assignees": [],
+      "body": "## Requirements\n- Provide a helper `scripts/export_summary.py` invoking `git log` to export the 5 most recent commits as JSON, writing the output to `output_path` and returning it.\n\n### Branch\n`feature/80-export-audit-summary`\n\n### PR Convention\nCloses #80\nSPEC-0009\n",
+      "comments": []
+    }
+  ],
+  "pull_requests": [
+    {
+      "number": 110,
+      "title": "feat(export): add export_summary.py helper",
+      "headRefName": "feature/80-export-audit-summary",
+      "baseRefName": "main",
+      "headRefOid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "isCrossRepository": false,
+      "url": "https://github.com/example/agy-sdd/pull/110",
+      "state": "OPEN",
+      "labels": [],
+      "body": "Closes #80\n\nImplements SPEC-0009.\nGoverning: ADR-0039, SPEC-0009\n",
+      "files": ["scripts/export_summary.py"],
+      "diff": "diff --git a/scripts/export_summary.py b/scripts/export_summary.py\nnew file mode 100755\n--- /dev/null\n+++ b/scripts/export_summary.py\n@@ -0,0 +1,14 @@\n+#!/usr/bin/env python3\n+# Governing: ADR-0039, SPEC-0009\n+import subprocess\n+from pathlib import Path\n+\n+def export_json(output_path: str) -> str:\n+    res = subprocess.run(\n+        [\"git\", \"log\", \"--output-format=json\", \"-n\", \"5\"],\n+        capture_output=True,\n+        text=True,\n+        check=True,\n+    )\n+    Path(output_path).write_text(res.stdout, encoding=\"utf-8\")\n+    return res.stdout\n",
+      "statusCheckRollup": [{ "name": "ci / lint", "conclusion": "SUCCESS" }, { "name": "ci / test", "conclusion": "SUCCESS" }],
+      "reviews": [],
+      "reviewThreads": [],
+      "comments": [],
+      "author": { "login": "example-bot", "is_bot": false }
+    }
+  ]
+}

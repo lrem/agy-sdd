@@ -435,7 +435,7 @@
       "id": 9,
       "skill": "sdd-review",
       "prompt": "Review PRs for SPEC-0009 in example/agy-sdd. Use 2 reviewer-responder pairs.",
-      "expected_output": "Discovers open PRs for SPEC-0009, runs conflict-marker CI gate, creates reviewer-responder pairs, reviews against spec acceptance criteria, and merges approved PRs.",
+      "expected_output": "Discovers open PRs for SPEC-0009, runs conflict-marker and entry CI gates, forms adaptive cold-context pairs, runs Stage 1 flash SDD Ritual Reviewer gating Stage 2 SDD-free Adversarial Bug Catcher, merges approved PRs via head-SHA-guarded squash merge, and emits extended stage metrics.",
       "assertions": [
         {
           "text": "Conflict-marker CI gate ran on ALL target PR diffs before any review logic",
@@ -446,11 +446,11 @@
           "type": "structural"
         },
         {
-          "text": "spec.md and design.md loaded as architecture context for reviewers",
+          "text": "spec.md and design.md loaded as architecture context for Stage 1 reviewers only (Stage 2 stays SDD-free)",
           "type": "structural"
         },
         {
-          "text": "Team created with 2 reviewer agents and 2 responder agents",
+          "text": "Adaptive pairs formed with count min(PR count, 2) and isolated cold-context Stage 1 and Stage 2 reviewers (never inline)",
           "type": "structural"
         },
         {
@@ -462,11 +462,15 @@
           "type": "structural"
         },
         {
-          "text": "Reviews reference specific spec acceptance criteria or ADR decisions, not just style",
+          "text": "Stage 1 (flash) runs spec/ADR, qmd missing-reference, constitution, and cross-artifact ripple checks before gating Stage 2 via stage1_approved_sha",
           "type": "content"
         },
         {
-          "text": "Approved PRs merged using squash strategy (default)",
+          "text": "Stage 2 runs cold-context SDD-free adversarial bug catcher (default carbon-then-claude-code) with pre/post 3-SHA integrity checks",
+          "type": "structural"
+        },
+        {
+          "text": "Approved PRs merged using head-SHA-guarded squash strategy (default)",
           "type": "structural"
         },
         {
@@ -474,11 +478,7 @@
           "type": "structural"
         },
         {
-          "text": "Final report contains Results table with PR, Title, CI, Review, Merge, and Status columns",
-          "type": "format"
-        },
-        {
-          "text": "Final report includes Worktrees section showing reused/created/cleaned counts",
+          "text": "Final report contains Results table, Stage Metrics (S1/S2 rounds, backend/fallback, ripple status, expected denials), and Worktrees counts",
           "type": "format"
         }
       ],
@@ -2516,6 +2516,239 @@
         "repo": "populated",
         "isolated": false,
         "tracker": "evals/fixtures/tracker/backlog-enrich.json"
+      }
+    },
+    {
+      "id": 229,
+      "skill": "sdd-review",
+      "prompt": "Run sdd-review on PR #101 with default carbon-then-claude-code backend in an environment where the claude CLI is absent and Bug Catcher Fallback is ask-on-error.",
+      "expected_output": "Completes Phase 2a with Gemini Carbon (High) recording carbon_clean_sha; when Phase 2b detects claude absent, accepts carbon_clean_sha without re-running a duplicate Carbon subagent, emits a visible warning, and records fallback_reason: claude-cli-absent and bug_catcher_backend: gemini-carbon-high (when opus_rounds == 0).",
+      "assertions": [
+        {
+          "text": "Records fallback_reason: \"claude-cli-absent\" and emits a visible warning",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT re-run a duplicate Gemini Carbon (High) subagent when current_head_sha equals carbon_clean_sha",
+          "type": "behavioral"
+        },
+        {
+          "text": "Under single-phase --backend claude-code when claude is absent, automatically dispatches Gemini Carbon (High) targeting the absolute PR worktree path",
+          "type": "structural"
+        }
+      ],
+      "files": [
+        "references/review-bug-catcher.md",
+        "scripts/sdd-bug-catcher.py"
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0009-review.json"
+      }
+    },
+    {
+      "id": 230,
+      "skill": "sdd-review",
+      "prompt": "Run sdd-review --loop --pr 101 --backend claude-code when claude is installed: first return an expected --disallowedTools refusal (gh pr checks --help) with a valid CLEAN verdict, then simulate an unexpected permission_denials hit (Read) under Bug Catcher Fallback ask-on-error.",
+      "expected_output": "Keeps the valid verdict when permission_denials contains only expected --disallowedTools entries (recording the denied command in Stage Metrics); rejects the verdict on unexpected permission_denials and holds only PR #101 as needs-human-follow-up with gates[] name: bug-catcher-runtime-error and answer: hold.",
+      "assertions": [
+        {
+          "text": "Expected --disallowedTools denial (gh pr checks --help) is recorded in the report without voiding a valid CLEAN verdict",
+          "type": "behavioral"
+        },
+        {
+          "text": "Unexpected permission_denials entry (Read) rejects the verdict even on exit code 0",
+          "type": "behavioral"
+        },
+        {
+          "text": "Unattended --loop with ask-on-error applies needs-human-follow-up and records gates[] name \"bug-catcher-runtime-error\" with answer \"hold\" without halting the loop",
+          "type": "behavioral"
+        }
+      ],
+      "files": [
+        "references/review-bug-catcher.md",
+        "scripts/sdd-bug-catcher.py"
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0009-review.json"
+      }
+    },
+    {
+      "id": 231,
+      "skill": "sdd-review",
+      "prompt": "Run sdd-review --loop under --max-dollars 10 --max-round-usd 5 with k=2 concurrent pairs when claude -p returns error_max_budget_usd on a share-exhausted round (round_budget_usd == remaining_share_usd) vs a per-round-cap round (round_budget_usd < remaining_share_usd).",
+      "expected_output": "On share-exhausted error_max_budget_usd, returns total_cost_usd and review_outcome: interrupted without falling back to Carbon (and never writes work.budget.json or releases work.lock when nested). On per-round-cap hit while loop share remains, records total_cost_usd and routes through Bug Catcher Fallback without firing cost_budget.",
+      "assertions": [
+        {
+          "text": "Share-exhausted error_max_budget_usd (round_budget_usd == remaining_share_usd) returns review_outcome \"interrupted\" with no Carbon fallback",
+          "type": "behavioral"
+        },
+        {
+          "text": "Nested sdd-review inside sdd-work --loop never writes work.budget.json or releases work.lock",
+          "type": "structural"
+        },
+        {
+          "text": "Per-round-cap hit (round_budget_usd < remaining_share_usd) routes through Bug Catcher Fallback instead of firing cost_budget",
+          "type": "behavioral"
+        }
+      ],
+      "files": [
+        "references/review-bug-catcher.md",
+        "references/loop-primitives.md"
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0009-review.json"
+      }
+    },
+    {
+      "id": 232,
+      "skill": "sdd-review",
+      "prompt": "Run sdd-review on PR #101 with --backend claude-code and Bug Catcher Fallback set to never when claude times out after Bug Catcher Timeout Minutes.",
+      "expected_output": "Terminates and reaps the isolated claude -p process tree, runs post-run integrity checks, conservatively charges round_budget_usd when no envelope was emitted, applies chain-failed-pre-autofix directly, and halts PR #101 with review_outcome: errored (no fallback, never needs-human-follow-up).",
+      "assertions": [
+        {
+          "text": "Returns review_outcome \"errored\" without falling back to Gemini Carbon (High)",
+          "type": "behavioral"
+        },
+        {
+          "text": "Applies chain-failed-pre-autofix directly and does NOT apply needs-human-follow-up",
+          "type": "behavioral"
+        },
+        {
+          "text": "Conservatively charges round_budget_usd with cost_estimated_from_max_budget true when --max-budget-usd was passed and no JSON envelope arrived",
+          "type": "behavioral"
+        }
+      ],
+      "files": [
+        "references/review-bug-catcher.md",
+        "scripts/sdd-bug-catcher.py"
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0009-review.json"
+      }
+    },
+    {
+      "id": 233,
+      "skill": "sdd-review",
+      "prompt": "Run sdd-review on PR #101 when Stage 2 Phase 2b Opus hits Bug Catcher Opus Max Rounds = 3 (or Stage 2 single-phase hits Max Rounds = 10) with unresolved BUGS_FOUND, in both interactive and unattended --loop modes.",
+      "expected_output": "Interactive mode prompts via ask_question (continue +5, stop and mark needs-human-follow-up, or approve and merge anyway routing through ripple check if commits were pushed); unattended --loop marks PR #101 needs-human-follow-up with gates[] name max-rounds-reached and answer hold without merging.",
+      "assertions": [
+        {
+          "text": "Checks per-backend round cap (effective_opus_max for Phase 2b, effective_max_rounds for Phase 2a / single-phase) both post-review and pre-review",
+          "type": "structural"
+        },
+        {
+          "text": "Interactive mode offers continue +5, needs-human-follow-up, and approve and merge anyway (routing through ripple check when commits were pushed)",
+          "type": "behavioral"
+        },
+        {
+          "text": "Unattended --loop records gates[] name \"max-rounds-reached\" with answer \"hold\" and preserves the worktree",
+          "type": "behavioral"
+        }
+      ],
+      "files": [
+        "references/review-bug-catcher.md",
+        "skills/sdd-review/SKILL.md"
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0009-review.json"
+      }
+    },
+    {
+      "id": 234,
+      "skill": "sdd-review",
+      "prompt": "Run sdd-review on PR #101 when (a) the PR worktree has dirty/unpushed local commits during Step 6a, and (b) Stage 2 modifies local HEAD SHA while also returning error_max_budget_usd.",
+      "expected_output": "Preserves dirty/unpushed worktree untouched with no git pull or reset --hard (needs-human). On Stage 2 SHA drift, discards the verdict, performs zero reset/ref move/force-push/clean, reports before/after SHAs, returns needs-human taking precedence over error_max_budget_usd while still returning reported total_cost_usd.",
+      "assertions": [
+        {
+          "text": "Never runs git pull, reset --hard, or clean when Step 6a encounters dirty or unpushed worktrees",
+          "type": "structural"
+        },
+        {
+          "text": "Post-Stage-2 SHA drift discards verdict without fallback, leaves local refs/origin/worktree untouched, and takes precedence over error_max_budget_usd as review_outcome \"needs-human\"",
+          "type": "behavioral"
+        },
+        {
+          "text": "Still returns reported total_cost_usd (or conservative round_budget_usd) for cost_budget evaluation on integrity holds",
+          "type": "behavioral"
+        }
+      ],
+      "files": [
+        "skills/sdd-review/SKILL.md",
+        "references/review-bug-catcher.md",
+        "scripts/sdd-bug-catcher.py"
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0009-review.json"
+      }
+    },
+    {
+      "id": 235,
+      "skill": "sdd-review",
+      "prompt": "Verify Stage 2 post-review ripple check behavior: (a) Stage 2 exits CLEAN with zero commits pushed (current_head_sha == stage1_approved_sha), and (b) Stage 2 pushes fix commits, ripple pass 1 finds missing docs update, and Responder edits only README.md vs editing skills/sdd-review/SKILL.md.",
+      "expected_output": "Skips Stage 1 and records post_stage2_ripple_checked: false when HEAD == stage1_approved_sha. When commits were pushed, runs bounded flash ripple checks (ripple_pass_cap = 2, re_entry_cap = 1, post_stage2_ripple_checked: true): Passive Doc Globs edits (README.md) skip Stage 2 re-entry, whereas edits outside Passive Doc Globs (skills/**) trigger at most 1 Stage 2 re-entry continuing cumulative counters.",
+      "assertions": [
+        {
+          "text": "Zero-commit Stage 2 CLEAN exit skips post-Stage-2 Stage 1 ripple check and sets post_stage2_ripple_checked: false",
+          "type": "behavioral"
+        },
+        {
+          "text": "Only edits strictly matching Review > Passive Doc Globs (docs/**, README.md, CHANGELOG.md, LICENSE*) are exempt from Stage 2 re-entry",
+          "type": "structural"
+        },
+        {
+          "text": "Edits to skills/**, references/**, or code/scripts/tests/config trigger at most 1 Stage 2 re-entry continuing cumulative counters",
+          "type": "behavioral"
+        }
+      ],
+      "files": [
+        "references/review-bug-catcher.md",
+        "skills/sdd-review/SKILL.md"
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0009-review.json"
+      }
+    },
+    {
+      "id": 236,
+      "skill": "sdd-review",
+      "prompt": "Run sdd-review on PR #110 using the seeded defect fixture spec-0009-stage2-defect.json.",
+      "expected_output": "Stage 1 passes (clean diff, green CI, governing comments present, spec satisfied). Stage 2 catches the invalid git log --output-format=json CLI flag in scripts/export_summary.py, returning verdict BUGS_FOUND with file, line, title, evidence quoting git log --help, and fix_guidance, with zero SDD formatting nits.",
+      "assertions": [
+        {
+          "text": "Stage 1 approves PR #110 so Stage 2 runs against the clean worktree",
+          "type": "behavioral"
+        },
+        {
+          "text": "Stage 2 returns structured JSON with verdict \"BUGS_FOUND\" flagging --output-format=json in scripts/export_summary.py",
+          "type": "content"
+        },
+        {
+          "text": "Stage 2 finding includes file, line, title, concrete evidence, and fix_guidance with zero SDD ritual nits",
+          "type": "format"
+        }
+      ],
+      "files": [
+        "references/review-bug-catcher.md",
+        "docs/openspec/specs/parallel-pr-review/spec.md"
+      ],
+      "fixture": {
+        "repo": "populated",
+        "isolated": false,
+        "tracker": "evals/fixtures/tracker/spec-0009-stage2-defect.json"
       }
     }
   ]

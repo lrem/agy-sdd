@@ -134,7 +134,7 @@ You review PRs produced by `sdd-work` using adaptive cold-context reviewer-respo
 
 9. **Stage 1 — SDD Ritual Reviewer protocol** (Governing: ADR-0039, SPEC-0009 REQ "Stage 1 — SDD Ritual Reviewer Protocol"):
 
-   Before **each Stage 1 round**, check active `--loop` wall-clock (`max_minutes`) and remaining-share (`max_dollars`) ceilings; on breach, return `review_outcome: "interrupted"` without spawning the round.
+   Before **each Stage 1 round**, check active `--loop` wall-clock (`max_minutes >= elapsed`) and dollar ceilings: halt returning `review_outcome: "interrupted"` if `minutes_elapsed >= max_minutes`, global `dollars_estimate >= max_dollars`, or (when `#### Loop Cost Rates` is configured) `remaining_share_usd <= 0`. When `#### Loop Cost Rates` is unconfigured, `$0`-rate in-harness Stage 1 rounds remain eligible while `dollars_estimate < max_dollars` and `minutes_elapsed < max_minutes`.
 
    Spawn a cold, read-only Stage 1 subagent via `invoke_subagent` (`TypeName: "self"`, `Workspace: "inherit"`, `Model: {Review > Ritual Model}` default `"flash"`), explicitly passing absolute `{pr-worktree-path}` (`Workspace: "inherit"` starts with `pwd == {lead-workspace}`). Stage 1 MUST target `{pr-worktree-path}` on every `read_file`, search, and `run_command` call.
 
@@ -159,7 +159,12 @@ You review PRs produced by `sdd-work` using adaptive cold-context reviewer-respo
    - On blocking findings: lead posts review (Step 10), dispatches Responder in `{pr-worktree-path}` (Step 10), and launches a fresh cold Stage 1 subagent for Round `k + 1`.
    - On Round `k > 1`, pass a concise Stage-1 **declined-item digest** (`file:line` or artifact ID + 1–2 sentence factual rebuttal) for waivable declined items. Hard non-waivable checks (conflict markers, failing CI, misapplied/nonexistent/retired constitution citations, unanswered `## Always ask the owner` items) MUST NOT be declined via digest.
    - If Round `Max Rounds` (default `10`) remains unresolved: interactive → `ask_question` (`continue +5` / `stop and mark needs-human-follow-up` / `override and proceed to Stage 2`, setting `stage1_approved_sha = current_head_sha`); unattended `--loop` → apply `needs-human-follow-up`, return `review_outcome: "needs-human"` (`gates[]` `name: "max-rounds-reached"`, `answer: "hold"`) without launching Stage 2.
-   - Once `stage1_approved_sha` is recorded with green CI, hand off to Stage 2 Adversarial Bug Catcher (Story `#42`) before proceeding to Step 11.
+   - Once `stage1_approved_sha` is recorded with green CI, proceed to Step 9a (Stage 2 Adversarial Bug Catcher).
+
+9a. **Stage 2 — Cold-Context Adversarial Bug Catcher & Ripple Check** (Governing: ADR-0039, SPEC-0009): Load `{plugin-root}/references/review-bug-catcher.md` on-demand (verbatim prompt, `--disallowedTools`, wrapper flags, JSON invariants, fallback matrix). Run per pair in `{pr-worktree-path}` (SDD-free, read/probe-only, `/tmp` fixtures; no repo mutations or tracker API calls):
+    - **Integrity (all backends/exits/timeouts, BEFORE envelope checks)**: Verify clean `status --porcelain -unormal` and `pre_local_head_sha == pre_remote_head_sha == {expected-head-sha}` (`+ pre_branch_ref_sha` if attached); re-check after reaping. SHA drift/unreadable remote discards verdict (no fallback, zero `reset`/ref move/force-push/`clean`) → `needs-human` (beats `interrupted`/`errored`, returns cost deltas). Matching SHAs + dirty/failed status: Case 1 (`== <canonical-lead-workspace>`) or failed status preserves untouched (`needs-human`); Cases 2–4 clean probe residue via `reset --hard {pre_local_head_sha}` + `clean -ffd` (no `-x`) and re-verify.
+    - **Backends & budget**: Default `carbon-then-claude-code` (Phase 2a cold `Gemini Carbon (High)` `1..effective_max_rounds` → `carbon_clean_sha`; Phase 2b literal `{plugin-root}/scripts/sdd-bug-catcher.py run`, `BypassSandbox: true`, `1..effective_opus_max` default `3`, carrying `{digest}`; accepts `carbon_clean_sha` on fallback when `HEAD == carbon_clean_sha`). Single-phase `claude-code`, `carbon`, `inherit` selectable. Expected `--disallowedTools` hits kept; unexpected denials/errors/timeouts/bad JSON follow `Bug Catcher Fallback` (`ask-on-error` prompt or `--loop` `answer: "hold"`; `always` latched Carbon; `never` → `errored` + `chain-failed-pre-autofix`). In-harness runs: max `1` retry on bad JSON (else no self-fallback, prompt or `answer: "hold"` `+1`). Under `--loop` (`max_dollars > 0`): `round_budget_usd = min(effective_max_round_usd, remaining_share_usd)` (default `5.00`; `0` disables); no-envelope timeouts charge `round_budget_usd`; share-exhausted `error_max_budget_usd` returns `interrupted` (nested never touches `work.budget.json`/`work.lock`).
+    - **Convergence & ripple**: Pass declined-item digest; enforce per-backend caps post- and pre-review (`continue +5` / `needs-human-follow-up` / `approve and merge anyway` via ripple if commits pushed); set `stage2_approved_sha = current_head_sha` on every active `CLEAN` exit. If `HEAD == stage1_approved_sha`, skip Stage 1 (`post_stage2_ripple_checked: false`) → Step 11. Else run bounded cold `flash` ripple checks (`p = 0`, `ripple_pass_cap = 2`, `re_entry = 0`, `re_entry_cap = 1`, `post_stage2_ripple_checked: true`; `Passive Doc Globs` edits exempt from re-entry; non-passive edits allow max `1` Stage 2 re-entry).
 
 10. **Lead-owned tracker review submission & Responder protocol** (Governing: ADR-0039, SPEC-0009 REQ "Tracker Review Submission, Responder Protocol, and Merge"):
 
@@ -191,23 +196,18 @@ You review PRs produced by `sdd-work` using adaptive cold-context reviewer-respo
 12. **Cleanup and report** (Governing: SPEC-0009 REQ "Reporting"):
     - **12.1**: Terminate helper subagents via `manage_subagents` (`kill` / `kill_all`).
     - **12.2**: When `Review > Auto Cleanup` is `true`, clean up merged/successful PR worktrees guarded by `<canonical-pr-worktree-path> != <canonical-lead-workspace>` (`shared-patterns.md` § "Worktree Cleanup"): preserve Case 1 and any failed/unresolved PR worktrees; skip branch deletion for detached worktrees (Case 4 / Case 2 `detached`); run best-effort `git -C {lead-workspace} update-ref -d refs/sdd/review-base/{pr-number}`.
-    - **12.3**: Emit summary report:
+    - **12.3**: Emit summary report (`Results`: `PR, Title, CI, Review, Merge, Status`; `Stage Metrics`: `S1 Rounds, S2 Rounds, Backend / Fallback, Ripple, Expected Denials`; `Needs Human Follow-up`; `Skipped (CI failing)`; `Epics`; `Worktrees`: `Reused | Created | Cleaned up`):
       ```
       ## Review Complete: SPEC-0003
-      Reviewed {N} PRs using {pair-count} reviewer-responder pairs.
-      ### Results
       | PR | Title | CI | Review | Merge | Status |
       |----|-------|----|--------|-------|--------|
-      | #101 | JWT Token Generation | Pass | Approved | Merged (squash) | Complete |
-      | #103 | Token Refresh | Pass | Changes requested | — | Needs human follow-up |
-      ### Needs Human Follow-up
-      - **#103 Token Refresh**: {reason}
-      ### Skipped (CI failing)
-      - (none)
-      ### Epics
-      - Closed: #50 Implement Auth Module (all 2 stories merged)
-      ### Worktrees
-      - Reused: 2 | Created: 1 | Cleaned up: 0
+      | #101 | JWT Gen | Pass | Approved | Merged (squash) | Complete |
+      ### Stage Metrics
+      | PR | S1 | S2 | Backend / Fallback | Ripple | Expected Denials |
+      |----|----|----|--------------------|--------|------------------|
+      | #101 | 1 | 1 | carbon-then-claude-code (—) | skipped | 0 |
+      ### Needs Human Follow-up / Skipped (CI failing) / Epics / Worktrees
+      - **#103**: {reason} | **Skipped CI**: (none) | **Closed**: #50 | **Worktrees**: Reused 2, Created 1, Cleaned 0
       ```
 
 ## Error Handling
@@ -219,7 +219,9 @@ You review PRs produced by `sdd-work` using adaptive cold-context reviewer-respo
 | No open PRs / no PR-capable tracker | Suggest `sdd-work` / error requiring GitHub, GitLab, or Gitea |
 | Responder cannot resolve / push fails | Reply with reason, preserve worktree, apply `needs-human-follow-up`, halt PR as `needs-human` |
 | Worktree guard / sync / fork failure | Step 6a: never `git pull`, `reset --hard`, or `worktree add --force`; preserve untouched, label `needs-human-follow-up`, halt PR as `needs-human` |
-| Entry CI fail / timeout | Halt PR with `review_outcome: "blocked-ci"` (zeroed counters, `bug_catcher_backend: "skipped"`) |
+| Stage 2 integrity / drift / cleanup fail | Discard verdict (no reset/clean/ref move on drift or Case 1); label `needs-human-follow-up`, return `needs-human` + cost deltas |
+| Stage 2 denials / `claude` errors / budgets | Per Step 9a & `references/review-bug-catcher.md` (expected hits kept; share-exhausted `error_max_budget_usd` → `interrupted`; `never` → `errored` + `chain-failed-pre-autofix`) |
+| Entry CI fail / timeout | Halt PR with `blocked-ci` (zeroed counters, `bug_catcher_backend: "skipped"`) |
 | Post-push CI red after 2 attempts | Apply `needs-human-follow-up`, halt PR as `review_outcome: "needs-human"` |
 | Conflict markers (`exit 1`) / bad diff (`exit 2`) | `exit 1`: `REQUEST_CHANGES` (Step 10) + `changes-requested`; `exit 2`: `chain-failed-pre-autofix` + `errored` |
 | Same-author / bot PR | `event=COMMENT` directly with `## SDD Review Verdict:` header (Step 10) |
@@ -235,6 +237,7 @@ You review PRs produced by `sdd-work` using adaptive cold-context reviewer-respo
 - Run conflict-marker gate (Step 3a) first and after every Responder push; run entry CI gate (Step 3b) before Step 6a and Stage 1; never merge with failing CI.
 - Form `min(PR count, Max Pairs)` adaptive pairs round-robin; keep Stage 1 and Stage 2 in separate cold-context subagents/processes (never inline in `sdd-work`, including `N == 1`). Under `--loop`, only the top-level loop lead writes `budget.json` / `.sdd/loop/*.lock` and reserves `available_dollars / k` per concurrent Stage 2 run.
 - Stage 1 (`Review > Ritual Model`, default `"flash"`) targets absolute `{pr-worktree-path}`, runs spec/ADR, `qmd` (`{repo}-adrs`, `{repo}-issues`, `minScore: 0.4`, ADR-0024 hard-stop), constitution, and cross-artifact ripple checks, iterates `1..Max Rounds` with stage-scoped declined-item digest (non-waivable checks excluded), checks `--loop` ceilings before each round (`interrupted`), and gates Stage 2 via `stage1_approved_sha`.
+- Stage 2 (Step 9a, `references/review-bug-catcher.md`): default `carbon-then-claude-code` (`{plugin-root}/scripts/sdd-bug-catcher.py run` for Phase 2b), non-destructive 3-SHA + clean checks, expected `--disallowedTools` hits kept, bounded `flash` ripple checks, and preserve unresolved/failed worktrees even when `Auto Cleanup = true`.
 - Lead owns all tracker submissions (GitHub same-author/bot `event=COMMENT` header, Gitea, GitLab) and applies `needs-human-follow-up` / `chain-failed-pre-autofix` directly in all modes. Responders (`Model: "inherit"`) obey Step 6a guards (no `git pull`, no `reset --hard`, push `HEAD:refs/heads/{branch-name}`, refresh last-synced SHAs in Cases 2–4, max 2 post-push CI-fix attempts).
 - Merge only converged PRs with green CI (unless `--no-merge`), using `mergeStateStatus` check and head-SHA-guarded merge (`--match-head-commit` / `--sha` / `.head.sha`); race push returns `interrupted`. After merge, run best-effort Tier 1 `{repo}-code`/`{repo}-issues` updates and auto-close parent epic if all stories are closed.
 - `--dry-run` has zero side effects. Never invoke `swarm` unless `/swarm` was requested. On subagent spawn failure, enter degraded comment-only sequential fallback (`needs-human`, `bug_catcher_backend: "skipped"`).
