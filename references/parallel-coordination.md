@@ -236,8 +236,9 @@ Run this after all PRs in a `sdd-work` batch are ready (status `in-review`), bef
 
    1. Merge all `APPROVE` + green-CI non-draft **Tier 0** (isolated) PRs in parallel using **head-SHA-guarded merges** against `{reviewed_head_sha}` (`--match-head-commit` / `.head.sha` / `--sha`; skip draft/`isDraft`, `BLOCKED`, and non-`APPROVE` PRs; on a race push, abort unmerged without retrying unguarded and record `review_outcome: "interrupted"`). **Do not rebase remaining PRs after Tier 0 merges.**
    2. Walk all remaining non-Tier-0 `APPROVE` + green-CI non-draft PRs **sequentially** in topological tier + Step 4 secondary order. Immediately before each PR's own merge turn:
-      - If `>= 1` earlier overlapping PR in the batch merged since `{reviewed_head_sha}`, rebase **at most once** onto `origin/{default-branch}`:
+      - If `>= 1` earlier overlapping PR in the batch merged since `{reviewed_head_sha}` **OR** the PR is conflicted against `origin/{default-branch}` (Step 4/5 defers base-branch conflict rebasing to Step 11a whenever Step 11a is active so each PR rebases at most once per tick), rebase **at most once** onto `origin/{default-branch}`:
         - Under `--loop`, pre-check wall-clock/dollar ceilings (`"interrupted"` if exhausted) and reserve/settle a fresh unshared share if `max_dollars > 0`.
+        - **Pre-rebase guard**: verify `{worktree-path}` has empty `git status --porcelain -unormal`, no active sequencer operation, and `HEAD == {reviewed_head_sha}` (if dirty, mid-sequencer, or wrong local HEAD, do NOT rebase — preserve untouched and hold as `"needs-human"` + `needs-human-follow-up`).
         - Run:
           ```bash
           git -C {worktree-path} fetch origin {default-branch}
@@ -248,8 +249,8 @@ Run this after all PRs in a `sdd-work` batch are ready (status `in-review`), bef
           ```bash
           git -C {worktree-path} push --force-with-lease=refs/heads/{branch-name}:{reviewed_head_sha} origin HEAD:refs/heads/{branch-name}
           ```
-          If the lease fails because remote HEAD moved, preserve the worktree and record `review_outcome: "interrupted"`.
-        - Wait for CI and invoke cold two-stage `sdd-review --no-merge` on `new_head_sha` (passing `--no-merge` preserves Step 4 sequential order; never merge an unreviewed rebased SHA).
+          If the lease fails because remote HEAD moved, rewind `{worktree-path}` via `git -C {worktree-path} reset --hard {reviewed_head_sha}` (safe because clean `HEAD == {reviewed_head_sha}` was verified pre-rebase) and keep `head_sha_at_iteration_end = {reviewed_head_sha}` before recording `review_outcome: "interrupted"` so `unpushed_count` remains `0` for next-tick Step 6a sync.
+        - Wait for CI and invoke cold two-stage `sdd-review --no-merge` on `new_head_sha` (passing `--no-merge` preserves Step 4 sequential order; never merge an unreviewed rebased SHA). If that post-rebase review returns red-CI `"blocked-ci"`, convert directly to `review_outcome: "needs-human"` + `needs-human-follow-up` (ineligible for a pre-review CI-fix pass per the same-tick post-rebase predicate).
       - Once `APPROVE` + green CI holds on `{current_reviewed_head_sha}`, execute the **head-SHA-guarded merge** against `{current_reviewed_head_sha}` (race push → `"interrupted"`).
 
 ### PR Stacking
