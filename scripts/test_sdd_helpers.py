@@ -3529,6 +3529,86 @@ print(json.dumps({
             self.assertEqual(out_exec["total_cost_usd"], 0.0)
             self.assertFalse(out_exec["cost_estimated_from_max_budget"])
 
+    def test_heredoc_commented_subst_backtick_procsub_and_redir_bash_denials(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("sdd_bug_catcher", BUG_CATCHER)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        expected_cmds = [
+            "cat <<EOF > /tmp/msg\nDon't break\nEOF\ngit commit -F /tmp/msg",
+            "out=$(echo ok # Don't break\n# 1)\n) && gh pr checks --help",
+            'echo "`git commit -m \\"hi\\"`"',
+            "diff -u <(gh pr checks --help) /tmp/expected",
+            "(git stash) 2>&1",
+        ]
+        denials = [{"tool_name": "Bash", "tool_input": {"command": c}} for c in expected_cmds]
+        exp, unexp = mod.classify_permission_denials(denials)
+        self.assertEqual(unexp, [], f"unexpected denials: {unexp!r}")
+        self.assertEqual(len(exp), len(expected_cmds))
+
+    def test_fast_exit_start_new_session_tracks_setpgrp_child_when_root_getsid_none(self) -> None:
+        import importlib.util
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("sdd_bug_catcher", BUG_CATCHER)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            pid_file = Path(tmp_str) / "setpgrp_child.pid"
+            child_code = (
+                "import os, subprocess, sys; "
+                "c = subprocess.Popen(['/bin/sleep', '30'], preexec_fn=os.setpgrp, "
+                "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+                f"open({str(pid_file)!r}, 'w', encoding='utf-8').write(str(c.pid))"
+            )
+            proc = subprocess.Popen(
+                [sys.executable, "-c", child_code],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            # Wait until child PID file is written and root has exited (macOS zombie state).
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not pid_file.exists():
+                time.sleep(0.02)
+            self.assertTrue(pid_file.exists(), "stub failed to write child pid")
+            child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            real_get_sid = mod._get_sid
+
+            def fake_get_sid(pid: int) -> int | None:
+                if pid == proc.pid:
+                    return None
+                return real_get_sid(pid)
+
+            try:
+                with mock.patch.object(mod, "_get_sid", side_effect=fake_get_sid):
+                    tracker = mod._ProcessTracker(proc, "run-r4-test", start_new_session=True)
+                    self.assertEqual(tracker._root_sid, proc.pid)
+                    self.assertIn(proc.pid, tracker.recorded_sids)
+                    tracker.snapshot()
+                    self.assertIn(child_pid, tracker.recorded_pids)
+                    survivors = tracker.reap_all(proc)
+                    self.assertEqual(survivors, [])
+                deadline = time.monotonic() + 1.0
+                while time.monotonic() < deadline and self._pid_alive(child_pid):
+                    time.sleep(0.05)
+                self.assertFalse(self._pid_alive(child_pid), f"setpgrp child {child_pid} survived reap")
+            finally:
+                try:
+                    proc.wait(timeout=1.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                if self._pid_alive(child_pid):
+                    try:
+                        os.kill(child_pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+
 
 if __name__ == "__main__":
     unittest.main()

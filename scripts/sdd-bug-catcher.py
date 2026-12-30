@@ -184,6 +184,9 @@ _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\s
 _POSIX_KEYWORD_RE = re.compile(r"^(?:if|then|elif|else|do|while|until|time|!)\s+")
 _COMMAND_PREFIX_RE = re.compile(r"^command(?:\s+(?:-p|--))*\s+")
 _ENV_PREFIX_RE = re.compile(r"^env(?:\s+(?:-i|--|-u\s+\S+))*\s+")
+_TRAILING_REDIR_RE = re.compile(
+    r"\s*(?:[0-9]*>&[0-9-]+|[0-9]*<&[0-9-]+|&>>?\s*\S+|[0-9]*>>?\s*\S+)$"
+)
 
 # macOS libSystem constants for sandbox-safe process/env inspection
 _DARWIN_PROC_PIDTBSDINFO = 3
@@ -257,12 +260,138 @@ def _read_optional_file(path: str | None) -> str:
     return text or "None."
 
 
+def _scan_balanced_paren(command: str, open_idx: int) -> int | None:
+    """Return the index of the ')' matching command[open_idx] == '(', or None."""
+    n = len(command)
+    depth = 1
+    j = open_idx + 1
+    s_in = False
+    d_in = False
+    esc = False
+    tok_start = True
+    while j < n and depth > 0:
+        c2 = command[j]
+        if esc:
+            esc = False
+            tok_start = False
+        elif c2 == "\\" and not s_in:
+            esc = True
+            tok_start = False
+        elif c2 == "'" and not d_in:
+            s_in = not s_in
+            tok_start = False
+        elif c2 == '"' and not s_in:
+            d_in = not d_in
+            tok_start = False
+        elif not s_in and not d_in:
+            if c2 == "#" and tok_start:
+                while j < n and command[j] != "\n":
+                    j += 1
+                tok_start = True
+                continue
+            if c2 == "(":
+                depth += 1
+                tok_start = True
+            elif c2 == ")":
+                depth -= 1
+                if depth == 0:
+                    return j
+                tok_start = False
+            elif c2 in (" ", "\t", "\n", ";", "&", "|", "{"):
+                tok_start = True
+            else:
+                tok_start = False
+        j += 1
+    return None
+
+
+def _extract_heredoc_substitutions(body: str, _depth: int) -> list[str]:
+    """Extract $(...) and backtick substitutions from an unquoted heredoc body."""
+    if _depth > 8 or not body:
+        return []
+    extra: list[str] = []
+    i = 0
+    n = len(body)
+    while i < n:
+        ch = body[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "$" and i + 1 < n and body[i + 1] == "(":
+            close_idx = _scan_balanced_paren(body, i + 1)
+            if close_idx is not None:
+                inner = body[i + 2 : close_idx]
+                extra.extend(_split_shell_subcommands(inner, _depth + 1))
+                i = close_idx + 1
+                continue
+        if ch == "`":
+            j = i + 1
+            esc = False
+            while j < n:
+                c2 = body[j]
+                if esc:
+                    esc = False
+                elif c2 == "\\":
+                    esc = True
+                elif c2 == "`":
+                    break
+                j += 1
+            if j < n and body[j] == "`":
+                inner = re.sub(r'\\([\\"$`])', r"\1", body[i + 1 : j])
+                extra.extend(_split_shell_subcommands(inner, _depth + 1))
+                i = j + 1
+                continue
+        i += 1
+    return extra
+
+
+def _parse_heredoc_delim(command: str, start: int) -> tuple[str, bool, int]:
+    """Parse a heredoc delimiter token starting at start. Returns (delim, quoted, end_idx)."""
+    n = len(command)
+    k = start
+    while k < n and command[k] in (" ", "\t"):
+        k += 1
+    delim_chars: list[str] = []
+    quoted = False
+    s_in = False
+    d_in = False
+    esc = False
+    while k < n:
+        c = command[k]
+        if esc:
+            delim_chars.append(c)
+            esc = False
+            k += 1
+            continue
+        if c == "\\" and not s_in:
+            quoted = True
+            esc = True
+            k += 1
+            continue
+        if c == "'" and not d_in:
+            quoted = True
+            s_in = not s_in
+            k += 1
+            continue
+        if c == '"' and not s_in:
+            quoted = True
+            d_in = not d_in
+            k += 1
+            continue
+        if not s_in and not d_in and c in (" ", "\t", "\n", ";", "&", "|", "<", ">", "(", ")"):
+            break
+        delim_chars.append(c)
+        k += 1
+    return "".join(delim_chars), quoted, k
+
+
 def _split_shell_subcommands(command: str, _depth: int = 0) -> list[str]:
-    """Split a shell command on unquoted &&, ||, ;, |, &, newlines; skip # comments; extract $() and backticks."""
+    """Split a shell command on unquoted &&, ||, ;, |, &, newlines; skip # comments/heredocs; extract substitutions."""
     if _depth > 8:
         return [command]
     parts: list[str] = []
     extra_subs: list[str] = []
+    pending_heredocs: list[tuple[str, bool, bool]] = []
     buf: list[str] = []
     in_single = False
     in_double = False
@@ -299,34 +428,14 @@ def _split_shell_subcommands(command: str, _depth: int = 0) -> list[str]:
         if not in_single:
             # Extract $(...) command substitutions (active both unquoted and double-quoted).
             if ch == "$" and i + 1 < n and command[i + 1] == "(":
-                depth = 1
-                j = i + 2
-                s_in = False
-                d_in = False
-                esc = False
-                while j < n and depth > 0:
-                    c2 = command[j]
-                    if esc:
-                        esc = False
-                    elif c2 == "\\" and not s_in:
-                        esc = True
-                    elif c2 == "'" and not d_in:
-                        s_in = not s_in
-                    elif c2 == '"' and not s_in:
-                        d_in = not d_in
-                    elif not s_in and not d_in:
-                        if c2 == "(":
-                            depth += 1
-                        elif c2 == ")":
-                            depth -= 1
-                    j += 1
-                if depth == 0:
-                    inner = command[i + 2 : j - 1]
+                close_idx = _scan_balanced_paren(command, i + 1)
+                if close_idx is not None:
+                    inner = command[i + 2 : close_idx]
                     extra_subs.extend(_split_shell_subcommands(inner, _depth + 1))
-                buf.append(command[i:j])
-                i = j
-                at_token_start = False
-                continue
+                    buf.append(command[i : close_idx + 1])
+                    i = close_idx + 1
+                    at_token_start = False
+                    continue
             # Extract backtick command substitutions (active both unquoted and double-quoted).
             if ch == "`":
                 j = i + 1
@@ -342,28 +451,108 @@ def _split_shell_subcommands(command: str, _depth: int = 0) -> list[str]:
                     j += 1
                 if j < n and command[j] == "`":
                     inner = command[i + 1 : j]
+                    if in_double:
+                        inner = re.sub(r'\\([\\"$`])', r"\1", inner)
                     extra_subs.extend(_split_shell_subcommands(inner, _depth + 1))
                     buf.append(command[i : j + 1])
                     i = j + 1
                     at_token_start = False
                     continue
         if not in_single and not in_double:
+            # Extract <(...) and >(...) process substitutions.
+            if ch in ("<", ">") and i + 1 < n and command[i + 1] == "(":
+                close_idx = _scan_balanced_paren(command, i + 1)
+                if close_idx is not None:
+                    inner = command[i + 2 : close_idx]
+                    extra_subs.extend(_split_shell_subcommands(inner, _depth + 1))
+                    buf.append(command[i : close_idx + 1])
+                    i = close_idx + 1
+                    at_token_start = False
+                    continue
+            # Recognize unquoted << / <<- heredocs (excluding <<< here-strings).
+            if (
+                ch == "<"
+                and i + 1 < n
+                and command[i + 1] == "<"
+                and not (i + 2 < n and command[i + 2] == "<")
+            ):
+                k = i + 2
+                strip_tabs = False
+                if k < n and command[k] == "-":
+                    strip_tabs = True
+                    k += 1
+                delim, quoted, end_k = _parse_heredoc_delim(command, k)
+                if delim:
+                    pending_heredocs.append((delim, strip_tabs, quoted))
+                buf.append(command[i:end_k])
+                i = end_k
+                at_token_start = False
+                continue
             # Skip unquoted `#` comments to end of line.
             if ch == "#" and at_token_start:
                 while i < n and command[i] != "\n":
                     i += 1
                 continue
-            if ch in (";", "\n"):
+            if ch == "\n":
+                parts.append("".join(buf))
+                buf = []
+                at_token_start = True
+                i += 1
+                if pending_heredocs:
+                    for delim, strip_tabs, quoted in pending_heredocs:
+                        body_lines: list[str] = []
+                        while i < n:
+                            nl = command.find("\n", i)
+                            if nl == -1:
+                                line = command[i:]
+                                i = n
+                            else:
+                                line = command[i:nl]
+                                i = nl + 1
+                            cmp_line = line.lstrip("\t") if strip_tabs else line
+                            if cmp_line == delim:
+                                break
+                            body_lines.append(line)
+                        if not quoted and body_lines:
+                            extra_subs.extend(
+                                _extract_heredoc_substitutions(
+                                    "\n".join(body_lines), _depth + 1
+                                )
+                            )
+                    pending_heredocs.clear()
+                continue
+            if ch == ";":
                 parts.append("".join(buf))
                 buf = []
                 at_token_start = True
                 i += 1
                 continue
-            if ch in ("&", "|"):
+            if ch == "&":
+                # Keep & inside fd redirections (>&, <&, &>, &>>) attached to the command.
+                if i > 0 and command[i - 1] in (">", "<"):
+                    buf.append(ch)
+                    at_token_start = False
+                    i += 1
+                    continue
+                if i + 1 < n and command[i + 1] == ">":
+                    end_r = i + 3 if (i + 2 < n and command[i + 2] == ">") else i + 2
+                    buf.append(command[i:end_r])
+                    at_token_start = False
+                    i = end_r
+                    continue
                 parts.append("".join(buf))
                 buf = []
                 at_token_start = True
-                if i + 1 < n and command[i + 1] == ch:
+                if i + 1 < n and command[i + 1] == "&":
+                    i += 2
+                else:
+                    i += 1
+                continue
+            if ch == "|":
+                parts.append("".join(buf))
+                buf = []
+                at_token_start = True
+                if i + 1 < n and command[i + 1] == "|":
                     i += 2
                 else:
                     i += 1
@@ -387,6 +576,8 @@ def _normalize_subcommand(sub: str) -> str:
         # Strip wrapping subshell/group delimiters.
         while s and s[0] in ("(", "{"):
             s = s[1:].lstrip()
+        # Strip trailing fd/output redirections before closing ) / }.
+        s = _TRAILING_REDIR_RE.sub("", s).rstrip()
         while s and s[-1] in (")", "}"):
             s = s[:-1].rstrip()
         # Strip leading POSIX control keywords (if, then, elif, else, do, while, until, !, time).
@@ -958,7 +1149,12 @@ def _pid_exists(pid: int) -> bool:
 class _ProcessTracker:
     """Polls own-UID process table to record descendants, pgids, and sids."""
 
-    def __init__(self, proc: subprocess.Popen[bytes], run_id: str) -> None:
+    def __init__(
+        self,
+        proc: subprocess.Popen[bytes],
+        run_id: str,
+        start_new_session: bool = True,
+    ) -> None:
         self._proc = proc
         self.root_pid = proc.pid
         self.run_id = run_id
@@ -974,6 +1170,8 @@ class _ProcessTracker:
         if self.root_pid != self.own_pid:
             self.recorded_pgids.add(self.root_pid)
             root_sid = _get_sid(self.root_pid)
+            if root_sid is None and start_new_session:
+                root_sid = self.root_pid
             if root_sid is not None and root_sid != self.own_sid:
                 self._root_sid = root_sid
                 self.recorded_sids.add(root_sid)
@@ -989,10 +1187,11 @@ class _ProcessTracker:
         self._thread.join(timeout=1.0)
 
     def snapshot(self) -> None:
+        # Read returncode without calling poll() from the background thread.
+        root_alive = self._proc.returncode is None
         procs = _list_own_processes(self.uid)
         children_map = _build_children_map(procs)
         ancestors = _ancestor_pids(self.own_pid, procs)
-        root_alive = self._proc.poll() is None
         with self._lock:
             # Prune dead PIDs, PGIDs, and SIDs to prevent PID-reuse adoption.
             if procs:
@@ -1060,6 +1259,7 @@ class _ProcessTracker:
     def _collect_live_matches(
         self, proc: subprocess.Popen[bytes]
     ) -> tuple[set[int], set[int]]:
+        root_alive = proc.poll() is None
         procs = _list_own_processes(self.uid)
         children_map = _build_children_map(procs)
         ancestors = _ancestor_pids(self.own_pid, procs)
@@ -1099,7 +1299,7 @@ class _ProcessTracker:
         # Fallback when process table listing is empty/unavailable: keep root_pid
         # and recorded PIDs alive-probed via os.kill(pid, 0) so SIGTERM grace runs.
         if not procs:
-            if proc.poll() is None and self.root_pid not in ancestors:
+            if root_alive and self.root_pid not in ancestors:
                 all_targets.add(self.root_pid)
                 if self.root_pid != self.own_pgid and self.root_pid > 1:
                     target_pgids.add(self.root_pid)
@@ -1107,7 +1307,7 @@ class _ProcessTracker:
                 if pid not in ancestors and _pid_exists(pid):
                     all_targets.add(pid)
         else:
-            if proc.poll() is None and self.root_pid not in ancestors:
+            if root_alive and self.root_pid not in ancestors:
                 root_info = procs.get(self.root_pid)
                 if root_info is None or not root_info[2].startswith("Z"):
                     all_targets.add(self.root_pid)

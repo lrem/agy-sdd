@@ -101,7 +101,7 @@ Every `ask_question` invocation in the iteration MUST be captured **verbatim**:
 |-------|------|-------|
 | `name` | string | One of: `backlog-drift`, `ambiguous-criteria`, `budget-escalation`, `post-feedback-merge`, `force-unlock`, `repeated-failure`, `resume-divergence`, `max-rounds-reached`, `bug-catcher-runtime-error`. Stable identifier across iterations. |
 | `question` | string | The exact prompt text shown to the user, with all interpolations resolved |
-| `answer` | string | The user's option choice or free-text response (e.g., `"continue"`, `"raise"`, `"hold"`, `"stop"`, `"42"`). Per-PR hold-only gates (`max-rounds-reached`, `bug-catcher-runtime-error`) MUST use `"hold"` — never `"stop"` (`scripts/sdd-telemetry.py` rejects `"stop"` on those two gates). |
+| `answer` | string | The user's option choice or free-text response (e.g., `"continue"`, `"raise"`, `"hold"`, `"stop"`, `"42"`). Per-PR hold-only gates (`max-rounds-reached`, `bug-catcher-runtime-error`) MUST use `"hold"` — never `"stop"` (`scripts/sdd-telemetry.py` rejects `"stop"` on those two gates). `max-rounds-reached` covers Stage 1, Stage 2, and post-Stage-2 ripple pass/re-entry cap holds. |
 | `at` | string (ISO 8601 UTC) | When the gate was answered |
 
 The `gates[]` array is the **most important debug surface** for "why did the loop stop?". A post-mortem can reconstruct exactly which gates fired and what the user answered. `answer: "hold"` holds **only that PR** without triggering Condition #10 or halting subsequent loop ticks; only `answer: "stop"` halts the loop.
