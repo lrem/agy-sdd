@@ -223,26 +223,34 @@ Run this after all PRs in a `sdd-work` batch are ready (status `in-review`), bef
    |-------|----|-------|-------------------|--------|
    | 1 | #142 | #42 Isolated feature | (none) | Merge |
    | 1 | #145 | #45 Another isolated | (none) | Merge |
-   | 2 | #141 | #41 Foundation types | main.go, sync.go | Merge, then rebase #143 #144 |
+   | 2 | #141 | #41 Foundation types | main.go, sync.go | Merge (dependent PRs rebase once at their own turn) |
    | 3 | #143 | #43 Depends on #141 | sync.go | Rebase, then merge |
    | 4 | #144 | #44 Touches everything | main.go, sync.go, generator.go, config.go | Rebase, then merge |
 
    Proceed with this merge order? (Y/n)
    ```
 
-   In unattended `sdd-work --loop` runs, skip the interactive confirmation (`Proceed with this merge order? (Y/n)`) and PR stacking prompts — execute tier-ordered merges automatically and hold only file-overlap cycles with `needs-human-follow-up` (never recording an unregistered `gates[]` entry).
+   In unattended `sdd-work --loop` runs, skip the interactive confirmation (`Proceed with this merge order? (Y/n)`) and PR stacking prompts — execute tier-ordered merges automatically and hold only file-overlap cycles with `needs-human-follow-up` (updating their `tracked_prs[].review_outcome` to `"needs-human"`, `respond_invoked: false`, `respond_invocation_status: "skipped"`, and never recording an unregistered `gates[]` entry).
 
 7. **Execute the merge sequence:**
 
-   For each tier, in order:
-   1. Merge only `APPROVE` + green-CI PRs in the current tier (parallel-safe within a tier for Tier 0) using **head-SHA-guarded merges** against `{reviewed_head_sha}` (`--match-head-commit` / `.head.sha` / `--sha`; if remote HEAD moved, abort without retrying unguarded and record `review_outcome: "interrupted"`).
-   2. **Skip rebasing remaining PRs after isolated Tier 0 merges.** Only after an overlapping predecessor tier merges, rebase dependent Tier `N` PRs onto `origin/{default-branch}`:
-      ```bash
-      git -C {worktree-path} fetch origin {default-branch}
-      git -C {worktree-path} rebase origin/{default-branch}
-      ```
-   3. If a rebase fails, abort/preserve the worktree, report the failure, and skip that PR for manual resolution (`needs-human-follow-up`).
-   4. After each clean rebase, force-push safely with lease (`git -C {worktree-path} push --force-with-lease origin {branch-name}`; if lease fails because remote HEAD moved, preserve worktree and record `"interrupted"`), wait for CI, and invoke cold two-stage `sdd-review` on `new_head_sha` before merging (never merge an unreviewed rebased SHA).
+   1. Merge all `APPROVE` + green-CI non-draft **Tier 0** (isolated) PRs in parallel using **head-SHA-guarded merges** against `{reviewed_head_sha}` (`--match-head-commit` / `.head.sha` / `--sha`; skip draft/`isDraft`, `BLOCKED`, and non-`APPROVE` PRs; on a race push, abort unmerged without retrying unguarded and record `review_outcome: "interrupted"`). **Do not rebase remaining PRs after Tier 0 merges.**
+   2. Walk all remaining non-Tier-0 `APPROVE` + green-CI non-draft PRs **sequentially** in topological tier + Step 4 secondary order. Immediately before each PR's own merge turn:
+      - If `>= 1` earlier overlapping PR in the batch merged since `{reviewed_head_sha}`, rebase **at most once** onto `origin/{default-branch}`:
+        - Under `--loop`, pre-check wall-clock/dollar ceilings (`"interrupted"` if exhausted) and reserve/settle a fresh unshared share if `max_dollars > 0`.
+        - Run:
+          ```bash
+          git -C {worktree-path} fetch origin {default-branch}
+          git -C {worktree-path} rebase origin/{default-branch}
+          ```
+        - On rebase conflict: run `git -C {worktree-path} rebase --abort`, preserve the worktree, apply `needs-human-follow-up`, update `tracked_prs[].review_outcome` to `"needs-human"` (`respond_invoked: false`, `respond_invocation_status: "skipped"`), and continue to the next PR.
+        - Force-push with an **explicit lease pinned to `{reviewed_head_sha}`** and detached-safe refspec (in Step 6a Cases 2–4, refresh `sdd-last-synced-sha` and `<git-common-dir>/sdd-last-synced/<sha256>` for `new_head_sha`):
+          ```bash
+          git -C {worktree-path} push --force-with-lease=refs/heads/{branch-name}:{reviewed_head_sha} origin HEAD:refs/heads/{branch-name}
+          ```
+          If the lease fails because remote HEAD moved, preserve the worktree and record `review_outcome: "interrupted"`.
+        - Wait for CI and invoke cold two-stage `sdd-review --no-merge` on `new_head_sha` (passing `--no-merge` preserves Step 4 sequential order; never merge an unreviewed rebased SHA).
+      - Once `APPROVE` + green CI holds on `{current_reviewed_head_sha}`, execute the **head-SHA-guarded merge** against `{current_reviewed_head_sha}` (race push → `"interrupted"`).
 
 ### PR Stacking
 
