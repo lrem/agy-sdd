@@ -288,10 +288,10 @@ When no `#### Loop Logging` block is present, no redaction is applied — the fi
 | `tokens_in`, `tokens_out` | `budget_snapshot.{tokens_in,tokens_out}` |
 | `agents_dispatched` | `budget_snapshot.agents_dispatched` |
 | `dollars_estimate` | `budget_snapshot.dollars_estimate` |
-| `qmd_failures_consecutive` | `budget_snapshot.qmd_failures_consecutive` |
+| `qmd_failures_consecutive` | `budget_snapshot.qmd_failures_consecutive` (reset to `0` on resume when the prior run halted with `"qmd_unreachable"` in `stop_conditions_fired` or the restored value is `>= 2`) |
 | Iteration counter | `iteration` (next iteration is `iteration + 1`) |
-| `tracked_prs` (typed inputs) | `tracked_prs` |
-| `active_worktrees` (typed inputs) | `active_worktrees` |
+| `tracked_prs` (typed inputs) | `tracked_prs` from the **most recent non-`skipped_lock` history line** (since `skipped_lock` ticks record `tracked_prs: []`) |
+| `active_worktrees` (typed inputs) | `active_worktrees` from the **most recent non-`skipped_lock` history line** |
 | Recorded `gates[]` | `gates` (audit context only — see no-replay rule) |
 
 ### Recomputed on resume entry
@@ -322,12 +322,12 @@ The resume run MUST NOT proceed to the iteration body in this case.
 
 ## Resume Reconciliation
 
-Per SPEC-0020 REQ "Resume Contract Reconciliation", on resume entry the wrapped skill MUST reconcile prior-iteration artifacts using the typed inputs in the last `history.jsonl` line. **External probing of GitHub or the filesystem to discover prior PRs or worktrees MUST NOT substitute for the typed inputs**; the recorded fields are authoritative.
+Per SPEC-0020 REQ "Resume Contract Reconciliation", on resume entry the wrapped skill MUST reconcile prior-iteration artifacts using the typed inputs in the **most recent non-`skipped_lock` `history.jsonl` line** (falling back to the latest record per PR; `skipped_lock` ticks carry empty `tracked_prs: []`). **External probing of GitHub or the filesystem to discover prior PRs or worktrees MUST NOT substitute for the typed inputs**; the recorded fields are authoritative.
 
 ### PR reconciliation
 
 ```
-for pr in last_history_line.tracked_prs:
+for pr in last_non_skipped_history_line.tracked_prs:
 
     if pr.state_at_end == "merged" or pr.state_at_end == "closed":
         emit_one_line(f"PR #{pr.number} was already {pr.state_at_end} at prior iteration end — not re-attaching")
@@ -335,9 +335,15 @@ for pr in last_history_line.tracked_prs:
 
     # state_at_end == "open"
     recorded_sha = pr.head_sha_at_iteration_end
-    current_sha  = git_ls_remote_origin_branch(pr.branch)
+    # Cross-repo fork PRs: tracker-reported PR head SHA (headRefOid / .head.sha / .sha).
+    # Same-repo PRs: exit-checked single 40-char `git ls-remote --heads origin refs/heads/{pr.branch}`.
+    current_sha, ok = resolve_remote_head_sha(pr)
 
-    if recorded_sha == current_sha:
+    if not ok:
+        # Transient remote read error — skip with warning rather than firing a false divergence gate
+        emit_one_line(f"PR #{pr.number}: unable to read remote HEAD — skipping reconciliation this tick")
+        continue
+    elif sha_prefix_equal(recorded_sha, current_sha):  # case-insensitive hex-prefix match
         # Silent re-attach — no new commits since prior iteration ended
         register_pr_for_this_run(pr)
     else:
@@ -361,11 +367,11 @@ The drift gate MUST appear in the resumed iteration's `gates[]` array exactly li
 ### Worktree reconciliation
 
 ```
-for wt in last_history_line.active_worktrees:
+for wt in last_non_skipped_history_line.active_worktrees:
     actual_branch = current_branch(wt.path) if exists(wt.path) else None
     actual_sha    = current_head(wt.path)   if exists(wt.path) else None
 
-    if exists(wt.path) and actual_branch == wt.branch and actual_sha == wt.head_sha:
+    if exists(wt.path) and actual_branch == wt.branch and sha_prefix_equal(actual_sha, wt.head_sha):
         # Silent re-attach
         register_worktree_for_this_run(wt)
     else:

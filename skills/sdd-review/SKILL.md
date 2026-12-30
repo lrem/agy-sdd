@@ -134,7 +134,7 @@ You review PRs produced by `sdd-work` using adaptive cold-context reviewer-respo
 
 9. **Stage 1 — SDD Ritual Reviewer protocol** (Governing: ADR-0039, SPEC-0009 REQ "Stage 1 — SDD Ritual Reviewer Protocol"):
 
-   Before **each Stage 1 round**, check active `--loop` wall-clock (`max_minutes >= elapsed`) and dollar ceilings: halt returning `review_outcome: "interrupted"` if `minutes_elapsed >= max_minutes`, global `dollars_estimate >= max_dollars`, or (when `#### Loop Cost Rates` is configured) `remaining_share_usd <= 0`. When `#### Loop Cost Rates` is unconfigured, `$0`-rate in-harness Stage 1 rounds remain eligible while `dollars_estimate < max_dollars` and `minutes_elapsed < max_minutes`.
+   Before **each Stage 1 round**, check active `--loop` wall-clock (`minutes_elapsed >= max_minutes`) and dollar ceilings: halt returning `review_outcome: "interrupted"` if `minutes_elapsed >= max_minutes`, or when `max_dollars > 0` if `(dollars_estimate is not None and dollars_estimate >= max_dollars)` or (when `#### Loop Cost Rates` is configured) `remaining_share_usd <= 0`. When `#### Loop Cost Rates` is unconfigured, `$0`-rate in-harness Stage 1 rounds remain eligible while `(max_dollars == 0 or dollars_estimate is None or dollars_estimate < max_dollars)` and `minutes_elapsed < max_minutes`.
 
    Spawn a cold, read-only Stage 1 subagent via `invoke_subagent` (`TypeName: "self"`, `Workspace: "inherit"`, `Model: {Review > Ritual Model}` default `"flash"`), explicitly passing absolute `{pr-worktree-path}` (`Workspace: "inherit"` starts with `pwd == {lead-workspace}`). Stage 1 MUST target `{pr-worktree-path}` on every `read_file`, search, and `run_command` call.
 
