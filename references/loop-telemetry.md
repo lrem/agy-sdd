@@ -130,7 +130,7 @@ One entry per PR the iteration interacted with. These are the **typed inputs for
 |-------|------|-------|
 | `number` | int | PR number (`>= 1`) |
 | `branch` | string | Head branch name (used for `git ls-remote` on resume) |
-| `head_sha_at_iteration_start` | string | Full or short SHA observed at iteration entry |
+| `head_sha_at_iteration_start` | string | Full or short SHA observed at iteration entry (for newly opened PRs, the initial PR HEAD SHA captured at creation *before* any Post-PR Chain commits) |
 | `head_sha_at_iteration_end` | string | Full or short SHA observed at iteration exit (after any pushes by the loop) |
 | `state_at_end` | string | One of `"open"`, `"merged"`, `"closed"` |
 
@@ -141,7 +141,7 @@ On each `tracked_prs[]` entry, the six ADR-0039 review telemetry fields follow a
 | `review_outcome` | string | One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"` |
 | `ritual_rounds` | int | Stage 1 SDD Ritual Reviewer rounds executed (`>= 0`) |
 | `bug_catcher_rounds` | int | Stage 2 Adversarial Bug Catcher rounds executed (`>= 0`) |
-| `bug_catcher_backend` | string | One of `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` |
+| `bug_catcher_backend` | string | One of `"carbon-then-claude-code"`, `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` |
 | `fallback_reason` | string \| null | Non-empty reason when Stage 2 fell back (e.g., `"claude-cli-absent"`), else `null` |
 | `post_stage2_ripple_checked` | bool | `true` if a final cold Stage 1 ripple check ran after Stage 2 pushed commits, else `false` |
 

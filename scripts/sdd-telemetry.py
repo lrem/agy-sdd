@@ -81,6 +81,7 @@ VALID_REVIEW_OUTCOMES = {
 }
 VALID_RESPOND_STATUSES = {"accepted", "completed", "skipped", "unavailable", "errored"}
 VALID_BUG_CATCHER_BACKENDS = {
+    "carbon-then-claude-code",
     "claude-code-opus-high",
     "claude-code",
     "gemini-carbon-high",

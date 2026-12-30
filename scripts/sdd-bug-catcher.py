@@ -1,0 +1,1138 @@
+#!/usr/bin/env python3
+# Governing: ADR-0039, SPEC-0009
+"""Prefix-matchable Stage 2 Adversarial Bug Catcher wrapper for sdd-review.
+
+Governing: ADR-0039 (Two-Stage PR Review — Cheap SDD Ritual Gate and Iterative
+Cold-Context Bug Catcher), SPEC-0009 REQ "Stage 2 — Cold-Context Adversarial
+Bug Catcher Protocol", SPEC-0009 REQ "Bug Catcher Backend Selection and
+Fallback Policy".
+
+Runs headless `claude -p` in an isolated session (`start_new_session=True`),
+tracks and unconditionally reaps all descendant/env-marked processes before
+checking repository integrity, enforces non-destructive pre/post 3-SHA and
+`status --porcelain -unormal` checks, classifies expected vs unexpected
+`permission_denials`, validates the structured JSON verdict, and extracts or
+conservatively charges `total_cost_usd`.
+
+Python 3 stdlib only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from typing import Any
+
+# Canonical system-scope Stage 2 prompt (verbatim from SPEC-0009).
+CANONICAL_PROMPT_TEMPLATE = """You are a cold-context adversarial bug catcher. The pull request branch is checked out at {pr-worktree-path} (current working directory when invoked via CLI; target {pr-worktree-path} or pass -C {pr-worktree-path} if your tools start in a parent workspace).
+
+## Scope
+Start from the diff: `git diff --name-only {base-ref}...HEAD`, then `git diff {base-ref}...HEAD`.
+
+Judge the system that results from the change, not only the changed lines:
+1. List the rules, states, fields, flags, paths and functions that the diff adds or changes — including aliases or variables a changed resource can resolve to (if `A` can equal `B`, check uses of `A` under `B`'s invariants) and destructive operations (`reset --hard`, `clean`, `rm`, `--force`, overwrites) whose safety the change restricts.
+2. For each one, search for its name in the rest of the repository, for example:
+   `git grep -nF -- '<name>' | cut -c1-300`
+   Lines can be very long, so keep the trim. Open the surrounding section only where a match looks relevant. Do not read whole files or specs from start to finish.
+3. Unchanged lines are in scope when they conflict with this change, or defeat its purpose. Report these at the unchanged line and name the changed line they conflict with.
+
+Leave out older problems that have nothing to do with this change.
+
+## What to look for
+- Logic, control-flow, state-machine, data-handling and concurrency bugs.
+- Wrong assumptions about external contracts: CLI flags, tool schemas, API and exit-status behavior. Check with `--help` or a small probe where practical.
+- Failure, empty-input, malformed-input and numeric-boundary behavior.
+- Shell, OS and git portability, including linked worktrees, detached HEADs and macOS Bash 3.2.
+- Tests that pass although the real behavior is broken.
+- Data loss, and states with no way out.
+
+When the diff changes specs or instructions, treat them as the program. Walk through each new rule as the operator would: the normal case, a failure, a retry, and something else changing state halfway through. Two rules that cannot both be followed are a defect.
+
+## What counts as a defect
+Report a finding only if you can describe a concrete situation that real use can reach, and what goes wrong in it. Give that situation in `evidence`.
+Do not report style, naming, formatting, speculative refactors, or hardening against input that no real caller or writer produces.
+
+## Focus hints (starting points, not limits)
+{focus}
+
+## Declined items
+{digest}
+Do not report these again unless you have new evidence. Audit everything else from scratch.
+
+## Limits
+Read and probe only. Do not edit tracked files, commit, push, or run git commands that change the repository. Do not call live tracker APIs. Put test fixtures in `/tmp`.
+
+Return structured JSON matching the schema:
+{{"verdict": "CLEAN" | "BUGS_FOUND", "findings": [{{"file": "...", "line": 123, "title": "...", "evidence": "...", "fix_guidance": "..."}}]}}"""
+
+VERDICT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["verdict", "findings"],
+    "additionalProperties": False,
+    "properties": {
+        "verdict": {"type": "string", "enum": ["CLEAN", "BUGS_FOUND"]},
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["file", "line", "title", "evidence", "fix_guidance"],
+                "additionalProperties": False,
+                "properties": {
+                    "file": {"type": "string"},
+                    "line": {"type": "integer"},
+                    "title": {"type": "string"},
+                    "evidence": {"type": "string"},
+                    "fix_guidance": {"type": "string"},
+                },
+            },
+        },
+    },
+}
+
+VERDICT_SCHEMA_JSON = json.dumps(VERDICT_SCHEMA, separators=(",", ":"))
+
+ALLOWED_TOOLS = "Read,Grep,Glob,Bash"
+
+DISALLOWED_TOOLS_LIST: tuple[str, ...] = (
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "WebFetch",
+    "WebSearch",
+    "Bash(git push)",
+    "Bash(git push *)",
+    "Bash(git commit)",
+    "Bash(git commit *)",
+    "Bash(git reset)",
+    "Bash(git reset *)",
+    "Bash(git checkout *)",
+    "Bash(git switch *)",
+    "Bash(git merge *)",
+    "Bash(git rebase *)",
+    "Bash(git cherry-pick *)",
+    "Bash(git revert *)",
+    "Bash(git tag *)",
+    "Bash(git branch -d *)",
+    "Bash(git branch -D *)",
+    "Bash(git branch -f *)",
+    "Bash(git branch -m *)",
+    "Bash(git branch -M *)",
+    "Bash(git stash)",
+    "Bash(git stash *)",
+    "Bash(git clean *)",
+    "Bash(git worktree add *)",
+    "Bash(git worktree remove *)",
+    "Bash(git worktree prune *)",
+    "Bash(git worktree move *)",
+    "Bash(git am *)",
+    "Bash(git apply *)",
+    "Bash(git pull)",
+    "Bash(git pull *)",
+    "Bash(git fetch *)",
+    "Bash(git remote *)",
+    "Bash(git update-ref *)",
+    "Bash(git config --global *)",
+    "Bash(git config --system *)",
+    "Bash(gh)",
+    "Bash(gh *)",
+    "Bash(glab)",
+    "Bash(glab *)",
+    "Bash(tea)",
+    "Bash(tea *)",
+)
+
+DISALLOWED_TOOLS = ",".join(DISALLOWED_TOOLS_LIST)
+
+_EXACT_TOOL_DENIES: frozenset[str] = frozenset(
+    rule for rule in DISALLOWED_TOOLS_LIST if not rule.startswith("Bash(")
+)
+_BASH_DENY_PATTERNS: tuple[str, ...] = tuple(
+    rule[len("Bash(") : -1]
+    for rule in DISALLOWED_TOOLS_LIST
+    if rule.startswith("Bash(") and rule.endswith(")")
+)
+
+RUN_ID_ENV_KEY = "SDD_BUG_CATCHER_RUN_ID"
+POLL_INTERVAL_SECONDS = 0.05
+SIGTERM_WAIT_SECONDS = 2.0
+
+# Exit codes
+EXIT_OK = 0
+EXIT_RUNTIME_ERROR = 2
+EXIT_INTEGRITY_ERROR = 3
+EXIT_CLAUDE_ABSENT = 4
+EXIT_TIMEOUT = 5
+EXIT_MAX_BUDGET = 6
+
+_SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
+
+
+def render_prompt(
+    pr_worktree_path: str,
+    base_ref: str,
+    focus: str | None = None,
+    digest: str | None = None,
+) -> str:
+    focus_text = (focus or "").strip() or "None."
+    digest_text = (digest or "").strip() or "None."
+    return CANONICAL_PROMPT_TEMPLATE.format(
+        **{
+            "pr-worktree-path": pr_worktree_path,
+            "base-ref": base_ref,
+            "focus": focus_text,
+            "digest": digest_text,
+        }
+    )
+
+
+def _read_optional_file(path: str | None) -> str:
+    if not path:
+        return "None."
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read().strip()
+    return text or "None."
+
+
+def _matches_bash_deny(command: str) -> bool:
+    cmd = command.strip()
+    if not cmd:
+        return False
+    for pattern in _BASH_DENY_PATTERNS:
+        if fnmatch.fnmatchcase(cmd, pattern):
+            return True
+    return False
+
+
+def classify_permission_denials(
+    denials: Any,
+) -> tuple[list[Any], list[Any]]:
+    """Split permission_denials into (expected, unexpected) using DISALLOWED_TOOLS_LIST."""
+    if not denials:
+        return [], []
+    if not isinstance(denials, list):
+        return [], [denials]
+
+    expected: list[Any] = []
+    unexpected: list[Any] = []
+    for item in denials:
+        if isinstance(item, str):
+            stripped = item.strip()
+            if stripped in _EXACT_TOOL_DENIES:
+                expected.append(item)
+            elif stripped.startswith("Bash(") and stripped.endswith(")"):
+                inner = stripped[len("Bash(") : -1]
+                if _matches_bash_deny(inner):
+                    expected.append(item)
+                else:
+                    unexpected.append(item)
+            elif _matches_bash_deny(stripped):
+                expected.append(item)
+            else:
+                unexpected.append(item)
+            continue
+
+        if isinstance(item, dict):
+            tool_name = str(item.get("tool_name") or item.get("tool") or "").strip()
+            if tool_name in _EXACT_TOOL_DENIES:
+                expected.append(item)
+                continue
+            if tool_name == "Bash":
+                tool_input = item.get("tool_input")
+                cmd = ""
+                if isinstance(tool_input, dict):
+                    cmd = str(tool_input.get("command") or "")
+                elif isinstance(item.get("command"), str):
+                    cmd = item["command"]
+                if _matches_bash_deny(cmd):
+                    expected.append(item)
+                else:
+                    unexpected.append(item)
+                continue
+
+        unexpected.append(item)
+
+    return expected, unexpected
+
+
+def validate_verdict_payload(payload: Any) -> tuple[bool, str | None]:
+    """Validate Stage 2 structured JSON output invariants."""
+    if not isinstance(payload, dict):
+        return False, "structured_output is missing or not a JSON object"
+    extra_keys = set(payload.keys()) - {"verdict", "findings"}
+    if extra_keys:
+        return False, f"unexpected top-level keys: {sorted(extra_keys)}"
+    verdict = payload.get("verdict")
+    findings = payload.get("findings")
+    if verdict not in {"CLEAN", "BUGS_FOUND"}:
+        return False, f"invalid verdict: {verdict!r}"
+    if not isinstance(findings, list):
+        return False, "findings must be a list"
+    if verdict == "CLEAN" and len(findings) != 0:
+        return False, "verdict CLEAN must have empty findings list"
+    if verdict == "BUGS_FOUND" and len(findings) < 1:
+        return False, "verdict BUGS_FOUND must have at least one finding"
+    required = {"file", "line", "title", "evidence", "fix_guidance"}
+    for idx, finding in enumerate(findings):
+        if not isinstance(finding, dict):
+            return False, f"findings[{idx}] must be an object"
+        missing = required - set(finding.keys())
+        if missing:
+            return False, f"findings[{idx}] missing keys: {sorted(missing)}"
+        extra = set(finding.keys()) - required
+        if extra:
+            return False, f"findings[{idx}] unexpected keys: {sorted(extra)}"
+        for str_key in ("file", "title", "evidence", "fix_guidance"):
+            val = finding.get(str_key)
+            if not isinstance(val, str) or not val.strip():
+                return False, f"findings[{idx}].{str_key} must be a non-empty string"
+        line = finding.get("line")
+        if not isinstance(line, int) or isinstance(line, bool):
+            return False, f"findings[{idx}].line must be an integer"
+    return True, None
+
+
+def _run_git(worktree: str, args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", worktree, *args],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+
+def _read_remote_head_sha(worktree: str, remote: str, branch: str) -> tuple[str | None, str | None]:
+    """Return (sha, error). Parses bare first-field SHA of exact refs/heads/<branch>."""
+    full_ref = f"refs/heads/{branch}"
+    proc = _run_git(worktree, ["ls-remote", "--heads", remote, full_ref])
+    if proc.returncode != 0:
+        return None, f"ls-remote failed (rc={proc.returncode}): {proc.stderr.strip()}"
+    matches: list[str] = []
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == full_ref:
+            matches.append(parts[0])
+    if len(matches) != 1:
+        return None, f"expected 1 ls-remote match for {full_ref}, got {len(matches)}"
+    sha = matches[0]
+    if not _SHA_RE.match(sha):
+        return None, f"invalid SHA from ls-remote: {sha!r}"
+    return sha, None
+
+
+def _read_shas(
+    worktree: str,
+    remote: str,
+    branch: str,
+) -> tuple[dict[str, str | None], list[str]]:
+    errors: list[str] = []
+
+    head_proc = _run_git(worktree, ["rev-parse", "HEAD"])
+    local_head = head_proc.stdout.strip() if head_proc.returncode == 0 else None
+    if not local_head:
+        errors.append(f"failed to read HEAD: {head_proc.stderr.strip()}")
+
+    branch_ref = f"refs/heads/{branch}"
+    ref_proc = _run_git(worktree, ["show-ref", "--hash", "--verify", branch_ref])
+    branch_ref_sha = ref_proc.stdout.strip() if ref_proc.returncode == 0 else None
+
+    remote_sha, remote_err = _read_remote_head_sha(worktree, remote, branch)
+    if remote_err:
+        errors.append(remote_err)
+
+    return (
+        {
+            "local_head_sha": local_head,
+            "branch_ref_sha": branch_ref_sha,
+            "remote_head_sha": remote_sha,
+        },
+        errors,
+    )
+
+
+def _check_status_clean(worktree: str) -> tuple[int, str, str]:
+    proc = _run_git(worktree, ["status", "--porcelain", "-unormal"])
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _is_attached_to_branch(worktree: str, branch: str) -> bool:
+    proc = _run_git(worktree, ["symbolic-ref", "-q", "HEAD"])
+    return proc.returncode == 0 and proc.stdout.strip() == f"refs/heads/{branch}"
+
+
+def _resolve_claude_bin(claude_bin: str) -> str | None:
+    if os.sep in claude_bin:
+        if os.path.isfile(claude_bin) and os.access(claude_bin, os.X_OK):
+            return claude_bin
+        return None
+    return shutil.which(claude_bin)
+
+
+def _extract_cost_and_usage(
+    envelope: dict[str, Any] | None,
+    max_budget_usd: float | None,
+) -> tuple[float | None, bool, Any]:
+    usage = envelope.get("usage") if isinstance(envelope, dict) else None
+    raw_cost = envelope.get("total_cost_usd") if isinstance(envelope, dict) else None
+    if (
+        isinstance(raw_cost, (int, float))
+        and not isinstance(raw_cost, bool)
+        and math.isfinite(float(raw_cost))
+    ):
+        return float(raw_cost), False, usage
+    if max_budget_usd is not None and max_budget_usd > 0:
+        return float(max_budget_usd), True, usage
+    return None, False, usage
+
+
+def _parse_envelope(stdout_text: str) -> dict[str, Any] | None:
+    text = (stdout_text or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _get_sid(pid: int) -> int | None:
+    try:
+        return os.getsid(pid)
+    except (AttributeError, OSError):
+        return None
+
+
+def _list_own_processes_procfs(uid: int) -> dict[int, tuple[int, int, str, str]]:
+    """Return {pid: (ppid, pgid, state, lstart)} for own-UID processes on Linux."""
+    procs: dict[int, tuple[int, int, str, str]] = {}
+    if not os.path.isdir("/proc"):
+        return procs
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            st = os.stat(f"/proc/{pid}")
+            if st.st_uid != uid:
+                continue
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+                stat_text = fh.read()
+            rparen = stat_text.rfind(")")
+            if rparen == -1:
+                continue
+            fields = stat_text[rparen + 2 :].split()
+            if len(fields) < 20:
+                continue
+            state = fields[0]
+            ppid = int(fields[1])
+            pgid = int(fields[2])
+            lstart = fields[19]  # starttime jiffies — immutable per process lifetime
+            procs[pid] = (ppid, pgid, state, lstart)
+        except OSError:
+            continue
+    return procs
+
+
+def _list_own_processes_ps(uid: int) -> dict[int, tuple[int, int, str, str]]:
+    """Return {pid: (ppid, pgid, state, lstart)} for own-UID processes via ps."""
+    res = subprocess.run(
+        ["ps", "-u", str(uid), "-o", "pid=,ppid=,pgid=,state=,lstart="],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    procs: dict[int, tuple[int, int, str, str]] = {}
+    if res.returncode != 0:
+        return procs
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        try:
+            pid = int(parts[0])
+            ppid = int(parts[1])
+            pgid = int(parts[2])
+        except ValueError:
+            continue
+        state = parts[3]
+        lstart = " ".join(parts[4:])
+        procs[pid] = (ppid, pgid, state, lstart)
+    return procs
+
+
+def _list_own_processes(uid: int) -> dict[int, tuple[int, int, str, str]]:
+    if os.path.isdir("/proc"):
+        return _list_own_processes_procfs(uid)
+    return _list_own_processes_ps(uid)
+
+
+def _find_env_marked_pids(uid: int, run_id: str) -> set[int]:
+    """Find live own-UID processes carrying SDD_BUG_CATCHER_RUN_ID=<run_id>."""
+    needle = f"{RUN_ID_ENV_KEY}={run_id}"
+    found: set[int] = set()
+    if os.path.isdir("/proc"):
+        target = needle.encode("utf-8")
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            try:
+                if os.stat(f"/proc/{pid}").st_uid != uid:
+                    continue
+                with open(f"/proc/{pid}/environ", "rb") as fh:
+                    blob = fh.read()
+                if target in blob.split(b"\0"):
+                    found.add(pid)
+            except OSError:
+                continue
+        return found
+
+    # macOS / BSD: `ps -ww -E -u <uid>` exposes env on non-SIP binaries
+    # (note: mixing BSD `eww` with `-u <uid> -o` fails on macOS with illegal argument -o).
+    token_re = re.compile(rf"(?:^|\s){re.escape(needle)}(?:\s|$)")
+    res = subprocess.run(
+        ["ps", "-ww", "-E", "-u", str(uid), "-o", "pid=,pgid=,state=,command="],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return found
+    for line in res.stdout.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            continue
+        state = parts[2]
+        if state.startswith("Z"):
+            continue
+        if token_re.search(parts[3]):
+            found.add(pid)
+    return found
+
+
+def _build_children_map(
+    procs: dict[int, tuple[int, int, str, str]],
+) -> dict[int, list[int]]:
+    children: dict[int, list[int]] = {}
+    for pid, (ppid, _pgid, _state, _lstart) in procs.items():
+        children.setdefault(ppid, []).append(pid)
+    return children
+
+
+def _collect_descendants(
+    roots: set[int],
+    children_map: dict[int, list[int]],
+) -> set[int]:
+    seen: set[int] = set()
+    stack = list(roots)
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        for child in children_map.get(cur, ()):
+            if child not in seen:
+                stack.append(child)
+    return seen
+
+
+def _ancestor_pids(
+    start_pid: int,
+    procs: dict[int, tuple[int, int, str, str]],
+) -> set[int]:
+    ancestors: set[int] = set()
+    cur = start_pid
+    for _ in range(128):
+        if cur in ancestors or cur <= 1:
+            break
+        ancestors.add(cur)
+        info = procs.get(cur)
+        if info is None:
+            break
+        cur = info[0]
+    return ancestors
+
+
+class _ProcessTracker:
+    """Polls own-UID process table to record descendants, pgids, and sids."""
+
+    def __init__(self, root_pid: int, run_id: str) -> None:
+        self.root_pid = root_pid
+        self.run_id = run_id
+        self.uid = os.getuid()
+        self.own_pid = os.getpid()
+        self.own_pgid = os.getpgrp()
+        self.own_sid = _get_sid(0)
+        self._lock = threading.Lock()
+        self.recorded_pids: dict[int, str] = {}
+        self.recorded_pgids: set[int] = set()
+        self.recorded_sids: set[int] = set()
+        if root_pid != self.own_pid:
+            self.recorded_pgids.add(root_pid)
+            root_sid = _get_sid(root_pid)
+            if root_sid is not None and root_sid != self.own_sid:
+                self.recorded_sids.add(root_sid)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    def start(self) -> None:
+        self.snapshot()
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+
+    def snapshot(self) -> None:
+        procs = _list_own_processes(self.uid)
+        children_map = _build_children_map(procs)
+        ancestors = _ancestor_pids(self.own_pid, procs)
+        with self._lock:
+            roots: set[int] = {self.root_pid}
+            for pid, lstart in list(self.recorded_pids.items()):
+                info = procs.get(pid)
+                if info is not None and info[3] == lstart:
+                    roots.add(pid)
+            for pid, (_ppid, pgid, state, _lstart) in procs.items():
+                if pid in ancestors or state.startswith("Z"):
+                    continue
+                if pgid in self.recorded_pgids:
+                    roots.add(pid)
+                    continue
+                sid = _get_sid(pid)
+                if sid is not None and sid in self.recorded_sids:
+                    roots.add(pid)
+            desc = _collect_descendants(roots, children_map)
+            for pid in desc:
+                if pid in ancestors:
+                    continue
+                info = procs.get(pid)
+                if info is None:
+                    continue
+                _ppid, pgid, _state, lstart = info
+                self.recorded_pids[pid] = lstart
+                if pgid != self.own_pgid and pgid > 1:
+                    self.recorded_pgids.add(pgid)
+                sid = _get_sid(pid)
+                if sid is not None and sid != self.own_sid and sid > 1:
+                    self.recorded_sids.add(sid)
+
+    def _collect_live_matches(self) -> tuple[set[int], set[int]]:
+        procs = _list_own_processes(self.uid)
+        children_map = _build_children_map(procs)
+        ancestors = _ancestor_pids(self.own_pid, procs)
+        env_pids = _find_env_marked_pids(self.uid, self.run_id)
+        with self._lock:
+            rec_pids = dict(self.recorded_pids)
+            rec_pgids = set(self.recorded_pgids)
+            rec_sids = set(self.recorded_sids)
+
+        roots: set[int] = set()
+        target_pgids: set[int] = set()
+
+        for pid, (_ppid, pgid, state, lstart) in procs.items():
+            if pid in ancestors or state.startswith("Z"):
+                continue
+            matched = False
+            if pid in env_pids:
+                matched = True
+            elif pgid in rec_pgids:
+                matched = True
+            else:
+                sid = _get_sid(pid)
+                if sid is not None and sid in rec_sids:
+                    matched = True
+            if not matched and rec_pids.get(pid) == lstart:
+                matched = True
+            if matched:
+                roots.add(pid)
+                if pgid != self.own_pgid and pgid > 1:
+                    target_pgids.add(pgid)
+
+        all_targets = {
+            pid
+            for pid in _collect_descendants(roots, children_map)
+            if pid not in ancestors
+            and pid in procs
+            and not procs[pid][2].startswith("Z")
+        }
+        for pgid in rec_pgids:
+            if pgid != self.own_pgid and pgid > 1:
+                target_pgids.add(pgid)
+        return all_targets, target_pgids
+
+    def _signal_targets(
+        self,
+        pids: set[int],
+        pgids: set[int],
+        sig: int,
+    ) -> None:
+        for pgid in pgids:
+            try:
+                os.killpg(pgid, sig)
+            except OSError:
+                pass
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+
+    def reap_all(self, proc: subprocess.Popen[str]) -> list[int]:
+        """Unconditionally terminate and reap all matched processes. Returns surviving PIDs."""
+        pids, pgids = self._collect_live_matches()
+        if pids or pgids:
+            self._signal_targets(pids, pgids, signal.SIGTERM)
+            deadline = time.monotonic() + SIGTERM_WAIT_SECONDS
+            while time.monotonic() < deadline:
+                if proc.poll() is None:
+                    pass
+                pids, pgids = self._collect_live_matches()
+                if not pids:
+                    break
+                time.sleep(POLL_INTERVAL_SECONDS)
+            if pids or pgids:
+                self._signal_targets(pids, pgids, signal.SIGKILL)
+                kill_deadline = time.monotonic() + 1.0
+                while time.monotonic() < kill_deadline:
+                    if proc.poll() is None:
+                        pass
+                    pids, _pgids = self._collect_live_matches()
+                    if not pids:
+                        break
+                    time.sleep(POLL_INTERVAL_SECONDS)
+
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except OSError:
+                pass
+        except OSError:
+            pass
+
+        survivors, _ = self._collect_live_matches()
+        return sorted(survivors)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            self.snapshot()
+            self._stop.wait(POLL_INTERVAL_SECONDS)
+
+
+def _emit(payload: dict[str, Any], exit_code: int) -> int:
+    sys.stdout.write(json.dumps(payload) + "\n")
+    sys.stdout.flush()
+    return exit_code
+
+
+def _format_budget_usd(value: float) -> str:
+    formatted = f"{value:.4f}".rstrip("0").rstrip(".")
+    return formatted if formatted else "0"
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    worktree = os.path.abspath(args.worktree)
+    lead_workspace = os.path.abspath(args.lead_workspace)
+    canonical_wt = os.path.realpath(worktree)
+    canonical_lead = os.path.realpath(lead_workspace)
+    is_lead_workspace = canonical_wt == canonical_lead
+
+    if args.timeout_minutes <= 0:
+        return _emit(
+            {
+                "status": "runtime_error",
+                "error": "--timeout-minutes must be > 0",
+                "total_cost_usd": 0.0,
+                "cost_estimated_from_max_budget": False,
+            },
+            EXIT_RUNTIME_ERROR,
+        )
+
+    max_budget_usd: float | None = None
+    if args.max_budget_usd is not None:
+        if args.max_budget_usd <= 0:
+            return _emit(
+                {
+                    "status": "runtime_error",
+                    "error": "--max-budget-usd must be > 0 when passed",
+                    "total_cost_usd": 0.0,
+                    "cost_estimated_from_max_budget": False,
+                },
+                EXIT_RUNTIME_ERROR,
+            )
+        max_budget_usd = float(args.max_budget_usd)
+
+    # 1. Mandatory pre-run cleanliness & 3-SHA verification (BEFORE launching claude).
+    st_rc, st_out, st_err = _check_status_clean(worktree)
+    if st_rc != 0 or st_out.strip() != "":
+        return _emit(
+            {
+                "status": "integrity_error",
+                "phase": "pre_run",
+                "review_outcome": "needs-human",
+                "error": (
+                    f"pre-run status --porcelain -unormal failed (rc={st_rc}): {st_err.strip()}"
+                    if st_rc != 0
+                    else "pre-run worktree is dirty"
+                ),
+                "dirty_files": [line for line in st_out.splitlines() if line],
+                "total_cost_usd": 0.0,
+                "cost_estimated_from_max_budget": False,
+                "usage": None,
+            },
+            EXIT_INTEGRITY_ERROR,
+        )
+
+    pre_shas, pre_sha_errors = _read_shas(worktree, args.remote, args.branch)
+    attached = _is_attached_to_branch(worktree, args.branch)
+    if (
+        pre_sha_errors
+        or not pre_shas["remote_head_sha"]
+        or pre_shas["local_head_sha"] != pre_shas["remote_head_sha"]
+        or pre_shas["local_head_sha"] != args.expected_head_sha
+        or (attached and pre_shas["branch_ref_sha"] != args.expected_head_sha)
+    ):
+        return _emit(
+            {
+                "status": "integrity_error",
+                "phase": "pre_run",
+                "review_outcome": "needs-human",
+                "error": "; ".join(pre_sha_errors) or "pre-run SHA mismatch",
+                "expected_head_sha": args.expected_head_sha,
+                "pre_shas": pre_shas,
+                "attached": attached,
+                "total_cost_usd": 0.0,
+                "cost_estimated_from_max_budget": False,
+                "usage": None,
+            },
+            EXIT_INTEGRITY_ERROR,
+        )
+
+    # 2. Check claude CLI presence ($0, no launch).
+    claude_path = _resolve_claude_bin(args.claude_bin)
+    if not claude_path:
+        return _emit(
+            {
+                "status": "claude_cli_absent",
+                "fallback_reason": "claude-cli-absent",
+                "error": f"claude binary not found: {args.claude_bin}",
+                "total_cost_usd": 0.0,
+                "cost_estimated_from_max_budget": False,
+                "usage": None,
+            },
+            EXIT_CLAUDE_ABSENT,
+        )
+
+    # 3. Render prompt & launch isolated claude -p subprocess.
+    focus = _read_optional_file(args.focus_file)
+    digest = _read_optional_file(args.digest_file)
+    prompt = render_prompt(canonical_wt, args.base_ref, focus=focus, digest=digest)
+
+    cmd = [
+        claude_path,
+        "-p",
+        "--model",
+        args.model,
+        "--effort",
+        args.effort,
+        "--output-format",
+        "json",
+        "--json-schema",
+        VERDICT_SCHEMA_JSON,
+        "--no-session-persistence",
+        "--safe-mode",
+        "--allowedTools",
+        ALLOWED_TOOLS,
+        "--disallowedTools",
+        DISALLOWED_TOOLS,
+    ]
+    if max_budget_usd is not None:
+        cmd.extend(["--max-budget-usd", _format_budget_usd(max_budget_usd)])
+
+    run_id = str(uuid.uuid4())
+    env = dict(os.environ)
+    env[RUN_ID_ENV_KEY] = run_id
+
+    timeout_seconds = float(args.timeout_minutes) * 60.0
+    timed_out = False
+    stdout_text = ""
+    stderr_text = ""
+    returncode: int | None = None
+    unreaped_pids: list[int] = []
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=worktree,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+        start_new_session=True,
+    )
+    tracker = _ProcessTracker(proc.pid, run_id)
+    tracker.start()
+    try:
+        stdout_text, stderr_text = proc.communicate(input=prompt, timeout=timeout_seconds)
+        returncode = proc.returncode
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        stdout_text = (
+            exc.stdout.decode("utf-8", errors="replace")
+            if isinstance(exc.stdout, bytes)
+            else (exc.stdout or "")
+        )
+        stderr_text = (
+            exc.stderr.decode("utf-8", errors="replace")
+            if isinstance(exc.stderr, bytes)
+            else (exc.stderr or "")
+        )
+    finally:
+        tracker.stop()
+        unreaped_pids = tracker.reap_all(proc)
+
+    if returncode is None:
+        returncode = proc.returncode
+
+    envelope = _parse_envelope(stdout_text)
+    effective_cost, cost_estimated, usage = _extract_cost_and_usage(envelope, max_budget_usd)
+
+    # 4. Mandatory post-run 3-SHA and cleanliness check (BEFORE subtype classification).
+    post_shas, post_sha_errors = _read_shas(worktree, args.remote, args.branch)
+    sha_mismatch = (
+        bool(post_sha_errors)
+        or not post_shas["remote_head_sha"]
+        or post_shas["local_head_sha"] != pre_shas["local_head_sha"]
+        or post_shas["branch_ref_sha"] != pre_shas["branch_ref_sha"]
+        or post_shas["remote_head_sha"] != pre_shas["remote_head_sha"]
+    )
+    if sha_mismatch:
+        # Non-destructive: NEVER reset, move refs, force-push, or clean.
+        return _emit(
+            {
+                "status": "integrity_error",
+                "phase": "post_run",
+                "review_outcome": "needs-human",
+                "error": "; ".join(post_sha_errors) or "post-run SHA mismatch detected",
+                "pre_shas": pre_shas,
+                "post_shas": post_shas,
+                "timed_out": timed_out,
+                "unreaped_pids": unreaped_pids,
+                "total_cost_usd": effective_cost,
+                "cost_estimated_from_max_budget": cost_estimated,
+                "usage": usage,
+            },
+            EXIT_INTEGRITY_ERROR,
+        )
+
+    probe_residue_cleaned = False
+    post_st_rc, post_st_out, post_st_err = _check_status_clean(worktree)
+    if post_st_rc != 0 or post_st_out.strip() != "":
+        if is_lead_workspace or post_st_rc != 0:
+            # Case 1 (lead-workspace) or failed status check: preserve untouched.
+            return _emit(
+                {
+                    "status": "integrity_error",
+                    "phase": "post_run",
+                    "review_outcome": "needs-human",
+                    "error": (
+                        f"post-run status --porcelain -unormal failed (rc={post_st_rc}): {post_st_err.strip()}"
+                        if post_st_rc != 0
+                        else "post-run lead-workspace is dirty (Case 1 preserved untouched)"
+                    ),
+                    "dirty_files": [line for line in post_st_out.splitlines() if line],
+                    "pre_shas": pre_shas,
+                    "post_shas": post_shas,
+                    "timed_out": timed_out,
+                    "unreaped_pids": unreaped_pids,
+                    "total_cost_usd": effective_cost,
+                    "cost_estimated_from_max_budget": cost_estimated,
+                    "usage": usage,
+                },
+                EXIT_INTEGRITY_ERROR,
+            )
+
+        # Cases 2-4 isolated plugin-managed worktree: revert probe residue (NEVER -x).
+        reset_proc = _run_git(worktree, ["reset", "--hard", pre_shas["local_head_sha"] or "HEAD"])
+        clean_proc = _run_git(worktree, ["clean", "-ffd"])
+        verify_rc, verify_out, verify_err = _check_status_clean(worktree)
+        if (
+            reset_proc.returncode != 0
+            or clean_proc.returncode != 0
+            or verify_rc != 0
+            or verify_out.strip() != ""
+        ):
+            return _emit(
+                {
+                    "status": "integrity_error",
+                    "phase": "post_run_cleanup",
+                    "review_outcome": "needs-human",
+                    "error": (
+                        f"probe residue cleanup failed (reset_rc={reset_proc.returncode}, "
+                        f"clean_rc={clean_proc.returncode}, verify_rc={verify_rc}): "
+                        f"{(reset_proc.stderr + ' ' + clean_proc.stderr + ' ' + verify_err).strip()}"
+                    ),
+                    "dirty_files": [line for line in verify_out.splitlines() if line],
+                    "pre_shas": pre_shas,
+                    "post_shas": post_shas,
+                    "timed_out": timed_out,
+                    "unreaped_pids": unreaped_pids,
+                    "total_cost_usd": effective_cost,
+                    "cost_estimated_from_max_budget": cost_estimated,
+                    "usage": usage,
+                },
+                EXIT_INTEGRITY_ERROR,
+            )
+        probe_residue_cleaned = True
+
+    # 5. Classify timeout and envelope (only after post-run integrity passed).
+    if timed_out:
+        return _emit(
+            {
+                "status": "timeout",
+                "error": f"claude -p timed out after {args.timeout_minutes} minute(s)",
+                "probe_residue_cleaned": probe_residue_cleaned,
+                "unreaped_pids": unreaped_pids,
+                "total_cost_usd": effective_cost,
+                "cost_estimated_from_max_budget": cost_estimated,
+                "usage": usage,
+            },
+            EXIT_TIMEOUT,
+        )
+
+    if envelope is None:
+        return _emit(
+            {
+                "status": "runtime_error",
+                "error": f"claude -p returned non-JSON output (rc={returncode}): {stderr_text.strip()[:500]}",
+                "returncode": returncode,
+                "probe_residue_cleaned": probe_residue_cleaned,
+                "unreaped_pids": unreaped_pids,
+                "total_cost_usd": effective_cost,
+                "cost_estimated_from_max_budget": cost_estimated,
+                "usage": usage,
+            },
+            EXIT_RUNTIME_ERROR,
+        )
+
+    subtype = envelope.get("subtype")
+    if subtype == "error_max_budget_usd":
+        return _emit(
+            {
+                "status": "error_max_budget_usd",
+                "subtype": subtype,
+                "probe_residue_cleaned": probe_residue_cleaned,
+                "unreaped_pids": unreaped_pids,
+                "total_cost_usd": effective_cost,
+                "cost_estimated_from_max_budget": cost_estimated,
+                "usage": usage,
+            },
+            EXIT_MAX_BUDGET,
+        )
+
+    expected_denials, unexpected_denials = classify_permission_denials(
+        envelope.get("permission_denials")
+    )
+    structured_output = envelope.get("structured_output")
+    valid_schema, schema_err = validate_verdict_payload(structured_output)
+
+    errors: list[str] = []
+    if returncode != 0:
+        errors.append(f"non-zero exit code {returncode}")
+    if envelope.get("is_error") is True:
+        errors.append("envelope is_error is true")
+    if subtype != "success":
+        errors.append(f"unexpected subtype: {subtype!r}")
+    if unexpected_denials:
+        errors.append(f"unexpected permission_denials: {unexpected_denials!r}")
+    if not valid_schema:
+        errors.append(schema_err or "invalid structured_output")
+
+    if errors:
+        return _emit(
+            {
+                "status": "runtime_error",
+                "error": "; ".join(errors),
+                "returncode": returncode,
+                "subtype": subtype,
+                "expected_permission_denials": expected_denials,
+                "unexpected_permission_denials": unexpected_denials,
+                "probe_residue_cleaned": probe_residue_cleaned,
+                "unreaped_pids": unreaped_pids,
+                "total_cost_usd": effective_cost,
+                "cost_estimated_from_max_budget": cost_estimated,
+                "usage": usage,
+                "stderr": stderr_text.strip()[:500],
+            },
+            EXIT_RUNTIME_ERROR,
+        )
+
+    return _emit(
+        {
+            "status": "ok",
+            "verdict": structured_output["verdict"],
+            "findings": structured_output["findings"],
+            "expected_permission_denials": expected_denials,
+            "unexpected_permission_denials": [],
+            "probe_residue_cleaned": probe_residue_cleaned,
+            "unreaped_pids": unreaped_pids,
+            "total_cost_usd": effective_cost,
+            "cost_estimated_from_max_budget": cost_estimated,
+            "usage": usage,
+            "pre_shas": pre_shas,
+            "post_shas": post_shas,
+        },
+        EXIT_OK,
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="sdd-bug-catcher.py",
+        description="Prefix-matchable Stage 2 Adversarial Bug Catcher wrapper.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    run_p = sub.add_parser("run", help="Run one cold-context Stage 2 Claude Code round.")
+    run_p.add_argument("--worktree", required=True, help="Resolved PR worktree path.")
+    run_p.add_argument("--lead-workspace", required=True, help="Canonical lead workspace path.")
+    run_p.add_argument("--branch", required=True, help="PR head branch name.")
+    run_p.add_argument("--base-ref", required=True, help="Base ref (e.g., refs/sdd/review-base/42).")
+    run_p.add_argument("--expected-head-sha", required=True, help="Expected HEAD commit SHA.")
+    run_p.add_argument("--focus-file", default=None, help="Optional file containing <=3-line focus hints.")
+    run_p.add_argument("--digest-file", default=None, help="Optional file containing declined-item digest.")
+    run_p.add_argument("--model", default="opus", help="Model passed to claude -p --model.")
+    run_p.add_argument("--effort", default="high", help="Effort passed to claude -p --effort.")
+    run_p.add_argument("--timeout-minutes", type=float, default=15.0, help="Wall-clock timeout in minutes.")
+    run_p.add_argument("--max-budget-usd", type=float, default=None, help="Optional per-round budget cap.")
+    run_p.add_argument("--claude-bin", default="claude", help="Claude CLI binary name or path.")
+    run_p.add_argument("--remote", default="origin", help="Git remote name (default: origin).")
+    run_p.set_defaults(func=cmd_run)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
