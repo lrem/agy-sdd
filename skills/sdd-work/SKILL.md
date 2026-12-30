@@ -271,14 +271,13 @@ You are picking up tracker issues and implementing them in git worktrees. For `N
     - On `BUNDLE_REQUEST`, assign additional unblocked queued issues to the same worktree if available, or tell the worker to open the small PR as-is.
     - Log queue status after each change: `Active: {N}/{limit}, Queued: {Q}, Completed: {C}, Failed: {F}, Blocked: {B}`.
 
-11a. **Compute topological merge order** (Governing: SPEC-0015 REQ "Topological Merge Ordering"):
+11a. **Compute topological merge order** (Governing: SPEC-0015 REQ "Topological Merge Ordering"; skip merge orchestration when `--no-chain` or `--draft` is set):
 
    After PRs reach `in-review`, follow `{plugin-root}/references/parallel-coordination.md` § "Topological Merge Ordering":
-   1. Collect modified files per PR (`gh pr diff {number} --name-only`; GitLab/Gitea: `references/tracker-*.md`), build the overlap graph, and classify into **Tier 0 (isolated)**, **Tier 1 (foundation)**, and **Tier N (dependent)**.
-   2. On any cycle, halt merging the cycle and ask the user which PR merges first.
-   3. When PR B depends on PR A AND shares files, offer PR stacking (`Y/n`).
-   4. Present the `### Merge Order` table (`Order | PR | Issue | Overlapping Files | Action`) and ask `Proceed with this merge order? (Y/n)`.
-   5. After approval, merge Tier 0 first, auto-rebase remaining PRs (`git fetch origin main && git -C {worktree-path} rebase origin/main && git -C {worktree-path} push --force-with-lease`), re-invoke cold two-stage `sdd-review` on each rebased `new_head_sha` before merging (never merge unreviewed commits), preserve worktrees on rebase conflict, and transition merged issues to `merged`. (In multi-PR batches without `--no-chain`, run Post-PR Chain `sdd-review --no-merge` before presenting `### Merge Order`, or review in tier order.)
+   1. Collect modified files per PR (`gh pr diff {number} --name-only`), build overlap graph, classify **Tier 0** (isolated), **Tier 1** (foundation), **Tier N** (dependent).
+   2. Halt cycles and ask user; offer PR stacking when dependent PRs share files.
+   3. Present `### Merge Order` and ask `Proceed with this merge order? (Y/n)`.
+   4. Merge only `APPROVE` + green-CI PRs (skip `needs-human`, `blocked-ci`, `interrupted`, `errored`, `BLOCKED`). Review in tier order (or rebase/re-review dependent PRs once when their tier is ready, skipping non-overlapping Tier 0 merges); re-run cold `sdd-review` on any rebased `new_head_sha` before merging.
 
 12. **Cleanup and report**:
 
@@ -352,7 +351,7 @@ You are picking up tracker issues and implementing them in git worktrees. For `N
 - Open regular (non-draft) PRs by default (`--draft` for drafts). On split-host setups, write `Tracker: {tracker-owner}/{tracker-repo}#{issue-number}` instead of bare close keywords. Skip push/PR/labels in local-only or `tasks.md` fallback mode.
 - Assess PR size before opening (<30 substantive lines or comments-only → send `BUNDLE_REQUEST` to lead; proceed small only when queue is empty and note why).
 - Run `--dry-run` with zero side effects (no worktrees, branches, PRs, or labels). Preserve worktrees for failed issues (max 2 test-fix attempts per worker).
-- Compute topological merge order (`references/parallel-coordination.md`) after PRs reach `in-review` (using `sdd-review --no-merge` beforehand when chaining): merge Tier 0 first, detect cycles, offer PR stacking, ask approval before merging, auto-rebase remaining PRs, and re-run cold two-stage `sdd-review` on any rebased `new_head_sha` before merging.
+- Step 11a (skip on `--no-chain`/`--draft`): merge only `APPROVE` + green-CI PRs in tier order; skip rebase after isolated Tier 0 merges; re-review any rebased `new_head_sha` before merging.
 - Do NOT invoke `swarm` unless the user explicitly requested `/swarm`. If subagents are unavailable, fall back sequentially following `antigravity-runtime.md` § "Subagent & Sequential Fallback Hygiene".
 - Post-PR chain runs unconditionally (incl. `N == 1`) unless `--no-chain` or `--dry-run` is set (ADR-0030, ADR-0039): cold two-stage `sdd-review` (never inline self-review), prior-tick `"blocked-ci"`/`"interrupted"` drain before `Backlog-Empty Stop` under `--loop`, single-lead `work.lock`/`work.budget.json` ownership, and `sdd-respond` skipped on `"errored"`, `"needs-human"`, and `"interrupted"`. Details: `references/loop-mode-work.md`.
 
@@ -362,7 +361,7 @@ You are picking up tracker issues and implementing them in git worktrees. For `N
 
 Applies to single-shot (incl. `N == 1`) and `--loop` runs. Record each newly opened PR's initial HEAD SHA as `head_sha_at_iteration_start` *before* chain commits.
 
-1. **`--no-chain` / `--dry-run`**: Skip new-PR chains and prior-tick drains. Single-shot/`--loop` `--dry-run` exits at Step 5 with zero `.sdd/loop/` writes; `--no-chain` records `chain_invoked: false`, omits top-level/per-PR `review_outcome` and `respond_*` (carried-forward PRs keep 6 ADR-0039 fields), and lists pending `"blocked-ci"`/`"interrupted"` PRs in the final report.
+1. **`--no-chain` / `--dry-run`**: Skip chains and drains. `--dry-run` exits pre-lock with zero `.sdd/loop/` writes; `--no-chain` records `chain_invoked: false`, omits top-level `review_outcome`/`respond_*` and per-PR `respond_*` (omit 6 ADR-0039 fields on new unreviewed PRs; keep all 6 on carried-forward PRs), and lists pending PRs in the final report.
 2. **Prior-tick drain (`--loop`)**: Unless `--no-chain`/`--dry-run`, drain open prior-tick PRs whose latest `tracked_prs[].review_outcome` is `"blocked-ci"` or `"interrupted"` before `Backlog-Empty Stop`.
 3. **Cold two-stage `sdd-review`**: Never inline self-review (incl. `N == 1`); invoke separate cold Stage 1 (`flash`) + Stage 2 subagents/processes (waiting up to `CI Wait Minutes`; pass `--no-merge` when Step 11a orders multi-PR merges). Treat `COMMENTED` headers (`## SDD Review Verdict: APPROVE` / `REQUEST_CHANGES`) like native states. Under `--loop`, `sdd-work` lead owns `work.lock`/`work.budget.json` (no `review.budget.json`); when `max_dollars > 0`, reserve `available_dollars / M` (`spent_dollars = dollars_estimate ?? 0.0`), pass `--max-budget-usd <round_budget_usd>` (`min(effective_max_round_usd, remaining_share_usd)`, default `5.00`), fold `claude -p` / conservative `round_budget_usd` deltas, and drain siblings on `"interrupted"` before report/unlock (`max_dollars == 0` skips share reservation and passes `effective_max_round_usd` only if `> 0`).
 4. **Branch on outcome**:
