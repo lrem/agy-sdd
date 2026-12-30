@@ -296,7 +296,7 @@ sequenceDiagram
   alt --no-chain
     W-->>W: record chain_invoked=false and exit
   else chain enabled (default)
-    W->>R: invoke sdd-review X (wait &lt;= CI Wait Min; Stage 1 + Stage 2 per ADR-0039)
+    W->>R: invoke sdd-review X (wait <= CI Wait Min, Stage 1 + Stage 2 per ADR-0039)
     R-->>W: review_outcome in {approve, changes-requested, needs-human, blocked-ci, interrupted, errored}
     alt review_outcome == errored
       W->>GH: ensure chain-failed-pre-autofix label
@@ -305,16 +305,16 @@ sequenceDiagram
       W->>GH: ensure needs-human-follow-up label
       W-->>W: record respond_invoked=false, status=skipped and exit (no unreviewed push)
     else review_outcome == interrupted
-      W-->>W: nested review returns deltas (no lock/budget touch); lead drains siblings, skips respond
+      W-->>W: nested review returns deltas (no lock/budget touch), lead drains siblings, skips respond
     else review_outcome == blocked-ci (pending timeout)
       W-->>W: record respond_invoked=false, status=skipped (drain on next tick)
     else review_outcome == blocked-ci (initial CI failed, 1 pass max)
-      W->>A: bounded CI-fix pass (max 1; red on re-drain -> needs-human)
+      W->>A: bounded CI-fix pass (max 1, red on re-drain -> needs-human)
       opt CI green within CI Wait Min
         W->>R: invoke sdd-review X once on fixed SHA
       end
     else approve or changes-requested
-      W->>A: skip if clean; pre-check budget before rebase push, then re-invoke sdd-review X on new SHA
+      W->>A: skip if clean, pre-check budget before rebase push, then re-invoke sdd-review X on new SHA
       A-->>W: accepted / completed / skipped / errored
     end
   end

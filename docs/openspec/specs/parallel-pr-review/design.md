@@ -226,14 +226,14 @@ sequenceDiagram
     participant Responder as Responder ({pr-worktree-path})
     participant Tracker as Tracker API (GH / GL / Gitea)
 
-    Lead->>Tracker: Conflict-marker gate + Entry CI gate (wait &lt;= CI Wait Min)
+    Lead->>Tracker: Conflict-marker gate + Entry CI gate (wait <= CI Wait Min)
     Lead->>Lead: Tier 4 sync + resolve {pr-worktree-path} (canonical / prev_remote_sha / --no-overwrite-ignore)
     loop Stage 1 rounds 1..Max Rounds
         Lead->>Ritual: Cold diff, {pr-worktree-path}, specs, ADRs, constitution, qmd refs, digest
         Ritual-->>Lead: Ritual/ripple findings or CLEAN
         opt Blocking findings
             Lead->>Tracker: Post Stage 1 review (COMMENT header if same-author/bot)
-            Lead->>Responder: Fix findings, push, reply, post-push CI (&lt;= 2)
+            Lead->>Responder: Fix findings, push, reply, post-push CI (<= 2)
             Responder-->>Lead: Updated HEAD SHA + declined digest + CI green
         end
     end
@@ -244,7 +244,7 @@ sequenceDiagram
         Lead->>Lead: Verify pre/post local/remote SHAs + status --porcelain clean
         opt BUGS_FOUND
             Lead->>Tracker: Post findings
-            Lead->>Responder: Fix defects, test, push, reply, post-push CI (&lt;= 2)
+            Lead->>Responder: Fix defects, test, push, reply, post-push CI (<= 2)
             Responder-->>Lead: Updated HEAD SHA + declined digest + CI green
         end
     end
@@ -254,14 +254,14 @@ sequenceDiagram
         Catcher-->>Lead: JSON verdict + cost + post-run SHA/status integrity (incl. timeout)
         opt BUGS_FOUND
             Lead->>Tracker: Post findings
-            Lead->>Responder: Fix defects, test, push, reply, post-push CI (&lt;= 2)
+            Lead->>Responder: Fix defects, test, push, reply, post-push CI (<= 2)
             Responder-->>Lead: Updated HEAD SHA + declined digest + CI green
         end
     end
 
     opt HEAD != stage1_approved_sha (max 2 passes, max 1 non-passive re-entry)
         Lead->>Ritual: Final cold ripple check on final HEAD SHA
-        Ritual-->>Lead: CLEAN (or Passive Doc Globs pass 2; non-passive edit re-enters Stage 2 once)
+        Ritual-->>Lead: CLEAN (or Passive Doc Globs pass 2, non-passive edit re-enters Stage 2 once)
     end
 
     Lead->>Tracker: Submit APPROVE verdict, check mergeStateStatus, merge if allowed

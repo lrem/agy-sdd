@@ -354,13 +354,13 @@ sequenceDiagram
     participant Responder as Responder ({pr-worktree-path})
     participant Tracker as Tracker (GH / GL / Gitea)
 
-    Lead->>Tracker: Conflict-marker gate + Entry CI gate (wait &lt;= CI Wait Min)
+    Lead->>Tracker: Conflict-marker gate + Entry CI gate (wait <= CI Wait Min)
     Lead->>Lead: Resolve {pr-worktree-path} (canonical path / prev_remote_sha / --no-overwrite-ignore)
     loop Stage 1 rounds 1..Max Rounds
         Lead->>Ritual: Cold diff, {pr-worktree-path}, specs, ADRs, constitution, qmd refs, digest
         Ritual-->>Lead: Ritual findings or CLEAN
         Lead->>Tracker: Post Stage 1 review
-        Lead->>Responder: Fix Stage 1 findings, CI (&lt;= 2)
+        Lead->>Responder: Fix Stage 1 findings, CI (<= 2)
         Responder-->>Lead: Pushed fix + declined digest + CI green
     end
 
@@ -371,7 +371,7 @@ sequenceDiagram
         Lead->>Lead: Post-Stage-2 SHA + status -unormal check
         opt BUGS_FOUND
             Lead->>Tracker: Post findings
-            Lead->>Responder: Fix defects, test, push, CI (&lt;= 2), reply
+            Lead->>Responder: Fix defects, test, push, CI (<= 2), reply
         end
     end
 
@@ -380,13 +380,13 @@ sequenceDiagram
         Catcher-->>Lead: Structured JSON + cost + post-run SHA/status integrity (incl. timeout)
         opt BUGS_FOUND
             Lead->>Tracker: Post findings
-            Lead->>Responder: Fix defects, test, push, CI (&lt;= 2), reply
+            Lead->>Responder: Fix defects, test, push, CI (<= 2), reply
         end
     end
 
     opt HEAD != stage1_approved_sha (max 2 passes, max 1 non-passive re-entry)
         Lead->>Ritual: Final cold ripple check on final HEAD SHA
-        Ritual-->>Lead: CLEAN (or Passive Doc Globs pass 2; non-passive edit re-enters Stage 2 once)
+        Ritual-->>Lead: CLEAN (or Passive Doc Globs pass 2, non-passive edit re-enters Stage 2 once)
     end
 
     Lead->>Tracker: Submit APPROVE verdict and merge (if permitted)
