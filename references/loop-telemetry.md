@@ -141,7 +141,7 @@ On each `tracked_prs[]` entry, the six ADR-0039 review telemetry fields follow a
 | `review_outcome` | string | One of `"approve"`, `"changes-requested"`, `"needs-human"`, `"blocked-ci"`, `"interrupted"`, `"errored"` |
 | `ritual_rounds` | int | Stage 1 SDD Ritual Reviewer rounds executed (`>= 0`) |
 | `bug_catcher_rounds` | int | Stage 2 Adversarial Bug Catcher rounds executed (`>= 0`) |
-| `bug_catcher_backend` | string | One of `"carbon-then-claude-code"`, `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` |
+| `bug_catcher_backend` | string | One of `"carbon-then-claude-code"`, `"claude-code-opus-high"`, `"claude-code"`, `"gemini-carbon-high"`, `"inherit"`, `"skipped"` (`"skipped"` whenever `bug_catcher_rounds == 0`, including Stage 1 halts, `blocked-ci`, `claude` absent under `Bug Catcher Fallback: never`, or Round 1 pre-run integrity/budget halts; `"gemini-carbon-high"` for `--backend carbon` with `>= 1` round, any `carbon-then-claude-code` run with `carbon_rounds >= 1, opus_rounds == 0`, or single-phase `claude-code` Round-1 Carbon fallback; `"carbon-then-claude-code"` when `carbon_rounds >= 1` and `opus_rounds >= 1`; `"claude-code-opus-high"` [default Opus High] or `"claude-code"` [non-default model/effort] for single-phase `claude-code` with `opus_rounds >= 1`; `"inherit"` for `--backend inherit` with `>= 1` round) |
 | `fallback_reason` | string \| null | Non-empty reason when Stage 2 fell back (e.g., `"claude-cli-absent"`), else `null` |
 | `post_stage2_ripple_checked` | bool | `true` if a final cold Stage 1 ripple check ran after Stage 2 pushed commits, else `false` |
 

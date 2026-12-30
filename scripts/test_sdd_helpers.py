@@ -3322,6 +3322,7 @@ print(json.dumps({
             repo = parent / "repo"
             subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
             _init_repo(repo)
+            _git(repo, "checkout", "-b", "feature/42-test")
             (repo / "app.py").write_text("print('ok')\n", encoding="utf-8")
             _git(repo, "add", "app.py")
             _git(repo, "commit", "-m", "init")
@@ -3356,6 +3357,7 @@ print(json.dumps({
             self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
             out = json.loads(res.stdout)
             self.assertEqual(out["status"], "integrity_error")
+            self.assertEqual(out["phase"], "post_run")
             self.assertTrue((repo / "user_local.txt").exists())
 
     def test_dirty_worktree_with_sub_quantum_budget_returns_integrity_error(self) -> None:
@@ -3608,6 +3610,196 @@ print(json.dumps({
                         os.kill(child_pid, signal.SIGKILL)
                     except OSError:
                         pass
+
+    def test_resolve_claude_bin_canonicalizes_relative_path_and_path_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _bare, lead, wt, _sha = self._setup_repo_and_worktree(tmp)
+            # Commit a decoy executable inside the untrusted PR worktree at ./bin/claude.
+            decoy_dir = wt / "bin"
+            decoy_dir.mkdir()
+            self._write_stub(decoy_dir / "claude", "raise SystemExit(99)\n")
+            _git(wt, "add", "bin/claude")
+            _git(wt, "commit", "-m", "add decoy claude")
+            _git(wt, "push", "origin", "HEAD:refs/heads/feature/42-test")
+            sha = _git(wt, "rev-parse", "HEAD").stdout.strip()
+
+            # Real claude stub in caller cwd's ./bin/claude.
+            caller = tmp / "caller"
+            (caller / "bin").mkdir(parents=True)
+            self._write_stub(
+                caller / "bin" / "claude",
+                """
+import json, sys
+_ = sys.stdin.read()
+print(json.dumps({
+    "subtype": "success",
+    "is_error": False,
+    "total_cost_usd": 0.01,
+    "structured_output": {"verdict": "CLEAN", "findings": []}
+}))
+""",
+            )
+
+            # Case 1: relative --claude-bin ./bin/claude
+            res_rel = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(wt),
+                "--lead-workspace", str(lead),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--claude-bin", "./bin/claude",
+                cwd=caller,
+            )
+            self.assertEqual(res_rel.returncode, 0, res_rel.stdout + res_rel.stderr)
+            self.assertEqual(json.loads(res_rel.stdout)["verdict"], "CLEAN")
+
+            # Case 2: relative PATH entry ./bin
+            env = dict(os.environ)
+            env["PATH"] = f"./bin:{env.get('PATH', '')}"
+            res_path = subprocess.run(
+                [
+                    sys.executable, str(BUG_CATCHER), "run",
+                    "--worktree", str(wt),
+                    "--lead-workspace", str(lead),
+                    "--branch", "feature/42-test",
+                    "--base-ref", "refs/sdd/review-base/42",
+                    "--expected-head-sha", sha,
+                    "--claude-bin", "claude",
+                ],
+                cwd=str(caller),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_path.returncode, 0, res_path.stdout + res_path.stderr)
+            self.assertEqual(json.loads(res_path.stdout)["verdict"], "CLEAN")
+
+    def test_ansi_c_quotes_param_length_bare_wrappers_and_multiline_bash_denials(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("sdd_bug_catcher", BUG_CATCHER)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        expected_cmds = [
+            "test ${#arr[@]} -gt 0 && git commit -m test",
+            "out=$(echo ${#x}; gh pr checks --help)",
+            "sed $'s/\\'//g' /tmp/a && gh pr checks --help",
+            "git tag",
+            "git remote",
+            "(git fetch 2>&1)",
+            "cd /tmp/probe && git tag 2>/dev/null",
+            "timeout 5 gh pr checks --help",
+            "nice -n 10 nohup gh pr checks --help",
+            "stdbuf -oL git fetch",
+            "git\tcommit -m test",
+            "git \\\n  commit -m test",
+        ]
+        unexpected_cmds = [
+            "git worktree list",
+            "git tagger",
+            'echo ok && python3 -c "print(1)"',
+        ]
+        exp_in = [{"tool_name": "Bash", "tool_input": {"command": c}} for c in expected_cmds]
+        exp, unexp = mod.classify_permission_denials(exp_in)
+        self.assertEqual(unexp, [], f"expected denials flagged unexpected: {unexp!r}")
+        self.assertEqual(len(exp), len(expected_cmds))
+
+        unexp_in = [{"tool_name": "Bash", "tool_input": {"command": c}} for c in unexpected_cmds]
+        exp2, unexp2 = mod.classify_permission_denials(unexp_in)
+        self.assertEqual(exp2, [], f"unexpected commands flagged expected: {exp2!r}")
+        self.assertEqual(len(unexp2), len(unexpected_cmds))
+
+    def test_symbolic_head_wrong_branch_pre_run_and_drift_post_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _bare, lead, wt, sha = self._setup_repo_and_worktree(tmp)
+            stub_never = self._write_stub(tmp / "claude-never", "raise SystemExit(99)\n")
+
+            # Pre-run wrong branch at same SHA must fail pre_run without invoking stub.
+            _git(wt, "checkout", "-b", "wrong-branch")
+            res_wrong = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(wt),
+                "--lead-workspace", str(lead),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--claude-bin", str(stub_never),
+            )
+            self.assertEqual(res_wrong.returncode, 3, res_wrong.stdout + res_wrong.stderr)
+            out_wrong = json.loads(res_wrong.stdout)
+            self.assertEqual(out_wrong["status"], "integrity_error")
+            self.assertEqual(out_wrong["phase"], "pre_run")
+            self.assertEqual(out_wrong["pre_symbolic_head"], "refs/heads/wrong-branch")
+
+            # Pre-run detached HEAD at same SHA must succeed.
+            stub_ok = self._write_stub(
+                tmp / "claude-ok",
+                """
+import json, sys
+_ = sys.stdin.read()
+print(json.dumps({
+    "subtype": "success",
+    "is_error": False,
+    "total_cost_usd": 0.02,
+    "structured_output": {"verdict": "CLEAN", "findings": []}
+}))
+""",
+            )
+            _git(wt, "checkout", "--detach", sha)
+            res_det = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(wt),
+                "--lead-workspace", str(lead),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--claude-bin", str(stub_ok),
+            )
+            self.assertEqual(res_det.returncode, 0, res_det.stdout + res_det.stderr)
+            self.assertEqual(json.loads(res_det.stdout)["status"], "ok")
+
+            # Post-run branch switch at same SHA must fail post_run non-destructively.
+            _git(wt, "checkout", "feature/42-test")
+            stub_drift = self._write_stub(
+                tmp / "claude-drift",
+                """
+import json, subprocess, sys
+_ = sys.stdin.read()
+subprocess.run(["git", "checkout", "-b", "rogue-branch"], check=True, capture_output=True)
+print(json.dumps({
+    "subtype": "success",
+    "is_error": False,
+    "total_cost_usd": 0.15,
+    "structured_output": {"verdict": "CLEAN", "findings": []}
+}))
+""",
+            )
+            res_drift = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(wt),
+                "--lead-workspace", str(lead),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--claude-bin", str(stub_drift),
+            )
+            self.assertEqual(res_drift.returncode, 3, res_drift.stdout + res_drift.stderr)
+            out_drift = json.loads(res_drift.stdout)
+            self.assertEqual(out_drift["status"], "integrity_error")
+            self.assertEqual(out_drift["phase"], "post_run")
+            self.assertEqual(out_drift["review_outcome"], "needs-human")
+            self.assertEqual(out_drift["pre_symbolic_head"], "refs/heads/feature/42-test")
+            self.assertEqual(out_drift["post_symbolic_head"], "refs/heads/rogue-branch")
+            self.assertAlmostEqual(out_drift["total_cost_usd"], 0.15)
+            # Must leave rogue-branch untouched (no checkout/reset).
+            sym_after = _git(wt, "symbolic-ref", "-q", "HEAD").stdout.strip()
+            self.assertEqual(sym_after, "refs/heads/rogue-branch")
 
 
 if __name__ == "__main__":

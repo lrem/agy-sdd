@@ -184,6 +184,14 @@ _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\s
 _POSIX_KEYWORD_RE = re.compile(r"^(?:if|then|elif|else|do|while|until|time|!)\s+")
 _COMMAND_PREFIX_RE = re.compile(r"^command(?:\s+(?:-p|--))*\s+")
 _ENV_PREFIX_RE = re.compile(r"^env(?:\s+(?:-i|--|-u\s+\S+))*\s+")
+_WRAPPER_SIMPLE_RE = re.compile(r"^(?:builtin|noglob|nohup)\s+")
+_NICE_PREFIX_RE = re.compile(r"^nice(?:\s+(?:-n\s*-?\d+|-\d+|--adjustment=\S+))*\s+")
+_TIMEOUT_PREFIX_RE = re.compile(
+    r"^timeout(?:\s+(?:--preserve-status|--foreground|-v|--verbose|-k\s+\S+|--kill-after=\S+|-s\s+\S+|--signal=\S+))*\s+\S+\s+"
+)
+_STDBUF_PREFIX_RE = re.compile(
+    r"^stdbuf(?:\s+(?:-[ioe]\s*\S+|--(?:input|output|error)=\S+))+\s+"
+)
 _TRAILING_REDIR_RE = re.compile(
     r"\s*(?:[0-9]*>&[0-9-]+|[0-9]*<&[0-9-]+|&>>?\s*\S+|[0-9]*>>?\s*\S+)$"
 )
@@ -260,6 +268,23 @@ def _read_optional_file(path: str | None) -> str:
     return text or "None."
 
 
+def _scan_ansi_c_quote(command: str, start: int) -> int:
+    """Scan a $'...' ANSI-C single-quoted string starting at '$'; return index after closing ' (or len)."""
+    n = len(command)
+    j = start + 2
+    ansi_esc = False
+    while j < n:
+        c = command[j]
+        if ansi_esc:
+            ansi_esc = False
+        elif c == "\\":
+            ansi_esc = True
+        elif c == "'":
+            return j + 1
+        j += 1
+    return n
+
+
 def _scan_balanced_paren(command: str, open_idx: int) -> int | None:
     """Return the index of the ')' matching command[open_idx] == '(', or None."""
     n = len(command)
@@ -284,6 +309,10 @@ def _scan_balanced_paren(command: str, open_idx: int) -> int | None:
             d_in = not d_in
             tok_start = False
         elif not s_in and not d_in:
+            if c2 == "$" and j + 1 < n and command[j + 1] == "'":
+                j = _scan_ansi_c_quote(command, j)
+                tok_start = False
+                continue
             if c2 == "#" and tok_start:
                 while j < n and command[j] != "\n":
                     j += 1
@@ -297,7 +326,7 @@ def _scan_balanced_paren(command: str, open_idx: int) -> int | None:
                 if depth == 0:
                     return j
                 tok_start = False
-            elif c2 in (" ", "\t", "\n", ";", "&", "|", "{"):
+            elif c2 in (" ", "\t", "\n", ";", "&", "|"):
                 tok_start = True
             else:
                 tok_start = False
@@ -459,6 +488,13 @@ def _split_shell_subcommands(command: str, _depth: int = 0) -> list[str]:
                     at_token_start = False
                     continue
         if not in_single and not in_double:
+            # Handle $'...' ANSI-C single-quoted strings with backslash escapes.
+            if ch == "$" and i + 1 < n and command[i + 1] == "'":
+                end_q = _scan_ansi_c_quote(command, i)
+                buf.append(command[i:end_q])
+                i = end_q
+                at_token_start = False
+                continue
             # Extract <(...) and >(...) process substitutions.
             if ch in ("<", ">") and i + 1 < n and command[i + 1] == "(":
                 close_idx = _scan_balanced_paren(command, i + 1)
@@ -557,7 +593,7 @@ def _split_shell_subcommands(command: str, _depth: int = 0) -> list[str]:
                 else:
                     i += 1
                 continue
-            if ch in (" ", "\t", "(", "{"):
+            if ch in (" ", "\t", "("):
                 at_token_start = True
             else:
                 at_token_start = False
@@ -570,7 +606,7 @@ def _split_shell_subcommands(command: str, _depth: int = 0) -> list[str]:
 
 
 def _normalize_subcommand(sub: str) -> str:
-    s = sub.strip()
+    s = re.sub(r"\\\r?\n", "", sub).strip()
     while True:
         prev = s
         # Strip wrapping subshell/group delimiters.
@@ -588,24 +624,33 @@ def _normalize_subcommand(sub: str) -> str:
         m = _ENV_ASSIGN_RE.match(s)
         if m:
             s = s[m.end() :].lstrip()
-        # Strip leading `command` / `env` wrappers.
-        m = _COMMAND_PREFIX_RE.match(s)
-        if m:
-            s = s[m.end() :].lstrip()
-        m = _ENV_PREFIX_RE.match(s)
-        if m:
-            s = s[m.end() :].lstrip()
+        # Strip leading `command` / `env` and execution wrappers.
+        for wrapper_re in (
+            _COMMAND_PREFIX_RE,
+            _ENV_PREFIX_RE,
+            _WRAPPER_SIMPLE_RE,
+            _NICE_PREFIX_RE,
+            _TIMEOUT_PREFIX_RE,
+            _STDBUF_PREFIX_RE,
+        ):
+            m = wrapper_re.match(s)
+            if m:
+                s = s[m.end() :].lstrip()
         if s == prev:
             break
     return s
 
 
 def _matches_single_bash_deny(command: str) -> bool:
-    cmd = command.strip()
+    cmd = re.sub(r"[ \t]+", " ", re.sub(r"\\\r?\n", "", command)).strip()
     if not cmd:
         return False
     for pattern in _BASH_DENY_PATTERNS:
-        if fnmatch.fnmatchcase(cmd, pattern):
+        if pattern.endswith(" *"):
+            prefix = pattern[:-2]
+            if cmd == prefix or cmd.startswith(prefix + " "):
+                return True
+        elif fnmatch.fnmatchcase(cmd, pattern):
             return True
     return False
 
@@ -617,6 +662,8 @@ def _matches_bash_deny(command: str) -> bool:
     if _matches_single_bash_deny(cmd):
         return True
     for raw_sub in _split_shell_subcommands(cmd):
+        if _matches_single_bash_deny(raw_sub):
+            return True
         norm = _normalize_subcommand(raw_sub)
         if norm and _matches_single_bash_deny(norm):
             return True
@@ -803,17 +850,23 @@ def _check_status_clean(worktree: str) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _is_attached_to_branch(worktree: str, branch: str) -> bool:
+def _read_symbolic_head(worktree: str) -> tuple[str | None, str | None]:
+    """Return (symbolic_ref_or_None_if_detached, error_message_or_None)."""
     proc = _run_git(worktree, ["symbolic-ref", "-q", "HEAD"])
-    return proc.returncode == 0 and proc.stdout.strip() == f"refs/heads/{branch}"
+    if proc.returncode == 0:
+        return proc.stdout.strip() or None, None
+    if proc.returncode == 1 and not proc.stderr.strip():
+        return None, None
+    return None, f"failed to read symbolic HEAD (rc={proc.returncode}): {proc.stderr.strip()}"
 
 
 def _resolve_claude_bin(claude_bin: str) -> str | None:
-    if os.sep in claude_bin:
+    if os.sep in claude_bin or (os.altsep and os.altsep in claude_bin):
         if os.path.isfile(claude_bin) and os.access(claude_bin, os.X_OK):
-            return claude_bin
+            return os.path.abspath(claude_bin)
         return None
-    return shutil.which(claude_bin)
+    found = shutil.which(claude_bin)
+    return os.path.abspath(found) if found else None
 
 
 def _extract_cost_and_usage(
@@ -1500,22 +1553,36 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
 
     pre_shas, pre_sha_errors = _read_shas(worktree, args.remote, args.branch)
-    attached = _is_attached_to_branch(worktree, args.branch)
+    pre_symbolic_head, pre_sym_err = _read_symbolic_head(worktree)
+    expected_ref = f"refs/heads/{args.branch}"
+    wrong_branch = pre_symbolic_head is not None and pre_symbolic_head != expected_ref
+    attached = pre_symbolic_head == expected_ref
     if (
-        pre_sha_errors
+        pre_sym_err
+        or wrong_branch
+        or pre_sha_errors
         or not pre_shas["remote_head_sha"]
         or pre_shas["local_head_sha"] != pre_shas["remote_head_sha"]
         or pre_shas["local_head_sha"] != args.expected_head_sha
         or (attached and pre_shas["branch_ref_sha"] != args.expected_head_sha)
     ):
+        err_parts: list[str] = []
+        if pre_sym_err:
+            err_parts.append(pre_sym_err)
+        if wrong_branch:
+            err_parts.append(
+                f"pre-run HEAD attached to unexpected branch: {pre_symbolic_head} (expected {expected_ref} or detached)"
+            )
+        err_parts.extend(pre_sha_errors)
         return _emit(
             {
                 "status": "integrity_error",
                 "phase": "pre_run",
                 "review_outcome": "needs-human",
-                "error": "; ".join(pre_sha_errors) or "pre-run SHA mismatch",
+                "error": "; ".join(err_parts) or "pre-run SHA mismatch",
                 "expected_head_sha": args.expected_head_sha,
                 "pre_shas": pre_shas,
+                "pre_symbolic_head": pre_symbolic_head,
                 "attached": attached,
                 "total_cost_usd": 0.0,
                 "cost_estimated_from_max_budget": False,
@@ -1683,8 +1750,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     envelope = _parse_envelope(stdout_text)
     effective_cost, cost_estimated, usage = _extract_cost_and_usage(envelope, max_budget_usd)
 
-    # 5. Mandatory post-run 3-SHA check (BEFORE unreaped/dirty/subtype classification).
+    # 5. Mandatory post-run 3-SHA + symbolic HEAD check (BEFORE unreaped/dirty/subtype classification).
     post_shas, post_sha_errors = _read_shas(worktree, args.remote, args.branch)
+    post_symbolic_head, post_sym_err = _read_symbolic_head(worktree)
     sha_mismatch = (
         bool(post_sha_errors)
         or not post_shas["remote_head_sha"]
@@ -1692,16 +1760,26 @@ def cmd_run(args: argparse.Namespace) -> int:
         or post_shas["branch_ref_sha"] != pre_shas["branch_ref_sha"]
         or post_shas["remote_head_sha"] != pre_shas["remote_head_sha"]
     )
-    if sha_mismatch:
+    sym_mismatch = bool(post_sym_err) or post_symbolic_head != pre_symbolic_head
+    if sha_mismatch or sym_mismatch:
         # Non-destructive: NEVER reset, move refs, force-push, or clean.
+        err_parts = list(post_sha_errors)
+        if post_sym_err:
+            err_parts.append(post_sym_err)
+        elif post_symbolic_head != pre_symbolic_head:
+            err_parts.append(
+                f"post-run symbolic HEAD changed: {pre_symbolic_head!r} -> {post_symbolic_head!r}"
+            )
         return _emit(
             {
                 "status": "integrity_error",
                 "phase": "post_run",
                 "review_outcome": "needs-human",
-                "error": "; ".join(post_sha_errors) or "post-run SHA mismatch detected",
+                "error": "; ".join(err_parts) or "post-run SHA mismatch detected",
                 "pre_shas": pre_shas,
                 "post_shas": post_shas,
+                "pre_symbolic_head": pre_symbolic_head,
+                "post_symbolic_head": post_symbolic_head,
                 "timed_out": timed_out,
                 "unreaped_pids": unreaped_pids,
                 "total_cost_usd": effective_cost,

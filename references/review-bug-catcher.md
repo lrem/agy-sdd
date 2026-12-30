@@ -101,6 +101,14 @@ Precedence: `--backend` > `Review > Bug Catcher Backend` > default **`carbon-the
 3. **`carbon`**: Runs cold `invoke_subagent` (`TypeName: "self"`, `Workspace: "inherit"`, `Model: "Gemini Carbon (High)"`, targeting `{pr-worktree-path}`) for `1..effective_max_rounds`.
 4. **`inherit`**: Runs cold `invoke_subagent` (`TypeName: "self"`, `Workspace: "inherit"`, `Model: "inherit"`, targeting `{pr-worktree-path}`) for `1..effective_max_rounds`.
 
+### Canonical `tracked_prs[].bug_catcher_backend` Telemetry Mapping (SPEC-0020)
+
+- `"skipped"`: whenever `bug_catcher_rounds == 0` (Stage 1 halt, `blocked-ci`, `claude` absent under `Bug Catcher Fallback: never`, or Round 1 pre-run integrity/budget halt).
+- `"gemini-carbon-high"`: `--backend carbon` (`>= 1` round), any `carbon-then-claude-code` run where only Carbon rounds executed (`carbon_rounds >= 1, opus_rounds == 0`, including Phase 2a halts and Phase 2b Round-1 fallbacks), or single-phase `claude-code` that fell back to Carbon on Round 1 (`opus_rounds == 0`).
+- `"carbon-then-claude-code"`: `carbon_rounds >= 1` and `opus_rounds >= 1`.
+- `"claude-code-opus-high"` (default Opus High) or `"claude-code"` (non-default model/effort): single-phase `claude-code` (`opus_rounds >= 1`).
+- `"inherit"`: `--backend inherit` (`>= 1` round).
+
 ### In-Harness Stage 2 JSON Validation & Error Policy
 
 For all in-harness Stage 2 runs (Phase 2a Carbon, Phase 2b Carbon fallback, `carbon`, `inherit`), evaluated **after** the mandatory post-run 3-SHA and `status --porcelain -unormal` check passes:
@@ -126,9 +134,9 @@ For all in-harness Stage 2 runs (Phase 2a Carbon, Phase 2b Carbon fallback, `car
 
 ## 4. Pre/Post SHA & Cleanliness Integrity Verification (All Backends)
 
-1. **Before every Stage 2 round**: Verify `git -C {pr-worktree-path} status --porcelain -unormal` exits `0` empty; record `pre_local_head_sha`, `pre_branch_ref_sha` (when ref exists), and fresh `pre_remote_head_sha` (bare first field of exact `refs/heads/{branch-name}` `ls-remote` line). Require `pre_local_head_sha == pre_remote_head_sha == {expected-head-sha}` (plus `pre_branch_ref_sha == {expected-head-sha}` when attached). On any failure: do NOT launch Stage 2, do NOT `reset`/`clean`, leave untouched, apply `needs-human-follow-up`, halt PR as `needs-human` (preserving cumulative counters).
-2. **After every Stage 2 round** (after reaping for `claude -p`, across ALL exit codes/timeouts/subtypes, BEFORE envelope classification): Re-read all 3 SHAs (fresh `ls-remote`) and `status --porcelain -unormal`.
-   - **Any SHA changed or `post_remote_head_sha` unreadable**: Discard verdict (never accept `CLEAN`/`BUGS_FOUND`, never fall back), **NEVER `reset`, move refs, force-push, or `clean`**, report before/after SHAs, apply `needs-human-follow-up`, halt PR as `needs-human` (precedence over `"interrupted"`/`"errored"`; still return reported `total_cost_usd`/`usage` or conservative `round_budget_usd` and counter deltas).
+1. **Before every Stage 2 round**: Verify `git -C {pr-worktree-path} status --porcelain -unormal` exits `0` empty; record `pre_symbolic_head` (`symbolic-ref -q HEAD`, detached `None` or `refs/heads/{branch-name}` — reject any attached branch other than `refs/heads/{branch-name}`), `pre_local_head_sha`, `pre_branch_ref_sha` (when ref exists), and fresh `pre_remote_head_sha` (bare first field of exact `refs/heads/{branch-name}` `ls-remote` line). Require `pre_local_head_sha == pre_remote_head_sha == {expected-head-sha}` (plus `pre_branch_ref_sha == {expected-head-sha}` when attached). On any failure: do NOT launch Stage 2, do NOT `reset`/`clean`, leave untouched, apply `needs-human-follow-up`, halt PR as `needs-human` (preserving cumulative counters).
+2. **After every Stage 2 round** (after reaping for `claude -p`, across ALL exit codes/timeouts/subtypes, BEFORE envelope classification): Re-read `post_symbolic_head` alongside all 3 SHAs (fresh `ls-remote`) and `status --porcelain -unormal`.
+   - **Any SHA or symbolic HEAD changed, or `post_remote_head_sha` / `post_symbolic_head` unreadable**: Discard verdict (never accept `CLEAN`/`BUGS_FOUND`, never fall back), **NEVER `reset`, move refs, force-push, or `clean`**, report before/after SHAs and symbolic HEAD, apply `needs-human-follow-up`, halt PR as `needs-human` (precedence over `"interrupted"`/`"errored"`; still return reported `total_cost_usd`/`usage` or conservative `round_budget_usd` and counter deltas).
    - **SHAs match, dirty or non-zero status**:
      - **Case 1** (`<canonical-pr-worktree-path> == <canonical-lead-workspace>`) OR `status` exited non-zero: NEVER `reset` or `clean`; discard verdict, leave untouched, apply `needs-human-follow-up`, halt PR as `needs-human` (still returning cost deltas).
      - **Cases 2–4** (isolated `{target_path}`): revert probe residue via `git -C {pr-worktree-path} reset --hard {pre_local_head_sha}` and `git -C {pr-worktree-path} clean -ffd` (NEVER `-x`), re-verify `status --porcelain -unormal` exits `0` empty. On cleanup failure/residue, discard verdict and halt as `needs-human`; else emit a one-line warning and continue.
