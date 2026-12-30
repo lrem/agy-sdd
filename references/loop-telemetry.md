@@ -275,7 +275,7 @@ When no `#### Loop Logging` block is present, no redaction is applied — the fi
 
 ## --resume Contract
 
-`--resume` is the recovery path after a crash, host reboot, or explicit pause. The resumed run reads the **most recent active-run loop record** in `history.jsonl` (`mode != "single-shot"`, carrying `iteration` and `budget_snapshot`, at/after `{skill}.budget.json`'s `started_at` or since the latest fresh `iteration == 1` boundary) and continues from the recorded budget state.
+`--resume` is the recovery path after a crash, host reboot, or explicit pause. The resumed run reads the **most recent active-run loop record** in `history.jsonl` (`mode != "single-shot"`, carrying `iteration` and `budget_snapshot`): when `{skill}.budget.json` exists with `started_at`, require `record.started_at >= budget.started_at` as a **hard lower bound** (slicing from the latest fresh `iteration == 1` reset boundary within that range if needed, and preserving `{skill}.budget.json`'s initialized zero counters / empty snapshots at `iteration = 1` when zero records satisfy `record.started_at >= budget.started_at`). Use `"since the latest fresh iteration == 1 boundary"` alone **only** when `{skill}.budget.json` is absent.
 
 ### Restored from the latest active-run loop record (authoritative)
 
@@ -292,8 +292,8 @@ When no `#### Loop Logging` block is present, no redaction is applied — the fi
 | `rate_table_source` | `budget_snapshot.rate_table_source` |
 | `qmd_failures_consecutive` | `budget_snapshot.qmd_failures_consecutive` (reset to `0` on resume when the prior run halted with `"qmd_unreachable"` in `stop_conditions_fired` or the restored value is `>= 2`) |
 | Iteration counter | `iteration` (next iteration is `iteration + 1`) |
-| `tracked_prs` (typed inputs) | Whole point-in-time `tracked_prs` array from the **single most recent active-run post-body loop record** (`outcome != "skipped_lock"` and `iterations_used` incremented over the preceding loop record — ignoring pre-body Step 3/4 entry halts while never resurrecting PRs merged/closed externally between ticks; skipping terminal `merged`/`closed`) |
-| `active_worktrees` (typed inputs) | Whole point-in-time `active_worktrees` array from the **single most recent active-run post-body loop record** (`outcome != "skipped_lock"` and `iterations_used` incremented over the preceding loop record — preserving legitimate exit-time `active_worktrees: []` snapshots and never resurrecting auto-cleaned worktrees) |
+| `tracked_prs` (typed inputs) | Whole point-in-time `tracked_prs` array from the **single most recent active-run post-body loop record** matching `outcome != "skipped_lock"` and `record.budget_snapshot.iterations_used > (prev_active_run_record.budget_snapshot.iterations_used if prev_active_run_record is not None else 0)` (baseline `0` for the first active-run loop record — ignoring pre-body Step 3/4 entry halts while never resurrecting PRs merged/closed externally between ticks; skipping terminal `merged`/`closed`) |
+| `active_worktrees` (typed inputs) | Whole point-in-time `active_worktrees` array from the **single most recent active-run post-body loop record** matching `outcome != "skipped_lock"` and `record.budget_snapshot.iterations_used > (prev_active_run_record.budget_snapshot.iterations_used if prev_active_run_record is not None else 0)` (baseline `0` for the first active-run loop record — preserving legitimate exit-time `active_worktrees: []` snapshots and never resurrecting auto-cleaned worktrees) |
 | Recorded `gates[]` | `gates` (audit context only — see no-replay rule) |
 
 ### Recomputed on resume entry
@@ -324,7 +324,7 @@ The resume run MUST NOT proceed to the iteration body in this case.
 
 ## Resume Reconciliation
 
-Per SPEC-0020 REQ "Resume Contract Reconciliation", on resume entry the wrapped skill MUST reconcile prior-iteration artifacts using the typed inputs from the **single most recent active-run post-body loop record** (`record.get("mode") != "single-shot"`, `outcome != "skipped_lock"`, `iterations_used` incremented over the preceding loop record, scoped to the active run at/after `{skill}.budget.json`'s `started_at` or latest fresh `iteration == 1` boundary). **External probing of GitHub or the filesystem to discover prior PRs or worktrees MUST NOT substitute for the typed inputs**; the recorded fields are authoritative.
+Per SPEC-0020 REQ "Resume Contract Reconciliation", on resume entry the wrapped skill MUST reconcile prior-iteration artifacts using the typed inputs from the **single most recent active-run post-body loop record** (`record.get("mode") != "single-shot"`, `outcome != "skipped_lock"`, `record.budget_snapshot.iterations_used > (prev_active_run_record.budget_snapshot.iterations_used if prev_active_run_record is not None else 0)` — scoped to `record.started_at >= budget.started_at` when `{skill}.budget.json` exists with `started_at`, slicing from the latest fresh `iteration == 1` within that range if needed, or using `"since the latest fresh iteration == 1 boundary"` alone only when `{skill}.budget.json` is absent). **External probing of GitHub or the filesystem to discover prior PRs or worktrees MUST NOT substitute for the typed inputs**; the recorded fields are authoritative.
 
 ### PR reconciliation
 
@@ -352,8 +352,10 @@ for pr in last_active_run_post_body_loop_record(history).tracked_prs:
     current_sha, status = resolve_origin_branch_sha(pr.branch)
 
     if status == "error":
-        # Transient remote read error — skip with warning rather than firing a false divergence gate
-        emit_one_line(f"PR #{pr.number}: unable to read remote HEAD — skipping reconciliation this tick")
+        # Transient remote read error — warn, retain/carry forward without enqueueing this tick
+        # (neither dropped from tracked_prs[] nor reviewed without resume-divergence)
+        emit_one_line(f"PR #{pr.number}: unable to read remote HEAD — deferring reconciliation and carrying forward this tick")
+        defer_pr_reconciliation_and_carry_forward(pr)
         continue
     elif status == "ok" and sha_prefix_equal(recorded_sha, current_sha):  # case-insensitive hex-prefix match
         # Silent re-attach — no new commits since prior iteration ended
@@ -368,8 +370,8 @@ for pr in last_active_run_post_body_loop_record(history).tracked_prs:
         if answer == "re-attach":
             register_pr_for_this_run(pr)
         elif answer == "skip":
-            # do nothing; PR is left out of this run
-            pass
+            # Exclude PR from Step 5/6 enqueue_for_review for the remainder of this resumed run
+            exclude_pr_for_resumed_run(pr.number)
         else:
             halt_loop()
 ```
@@ -413,8 +415,8 @@ A skill body that satisfies SPEC-0020 story #140 MUST implement (or its language
 
 - `emit_status_block(...)` — stdout block layout per "Status Block" above
 - `append_history_line(skill, record)` — atomic append to `.sdd/loop/{skill}.history.jsonl` (per the canonical schema; `outcome` field present for every line including skipped ticks)
-- `read_last_loop_history_line(skill) -> Line | None` — most recent active-run loop record (`mode != "single-shot"`, carrying `iteration` and `budget_snapshot`) for `--resume` counter restoration
-- `read_last_post_body_loop_record(skill) -> Line | None` — single most recent active-run post-body loop record (`outcome != "skipped_lock"`, `iterations_used` incremented over preceding loop record) for `tracked_prs` / `active_worktrees` snapshot restoration
+- `read_last_loop_history_line(skill) -> Line | None` — most recent active-run loop record (`mode != "single-shot"`, `record.started_at >= budget.started_at` when `{skill}.budget.json` exists with `started_at`; `"since latest fresh iteration == 1"` alone only when `{skill}.budget.json` is absent) for `--resume` counter restoration (preserving `budget.json` zero counters when none match)
+- `read_last_post_body_loop_record(skill) -> Line | None` — single most recent active-run post-body loop record (`outcome != "skipped_lock"`, `record.budget_snapshot.iterations_used > (prev_active_run_record.budget_snapshot.iterations_used if prev_active_run_record is not None else 0)`) for `tracked_prs` / `active_worktrees` snapshot restoration
 - `reconcile_tracked_prs(prs)` — silent re-attach on SHA match; resume-divergence gate on mismatch; skip with note on terminal state
 - `reconcile_active_worktrees(wts)` — silent re-attach on full match; one-line note on mismatch / missing
 - `apply_logging_redactions(text, memory_file_path)` — `#### Loop Logging` redaction pass; pass-through if no block declared

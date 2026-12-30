@@ -177,7 +177,7 @@ Under any active `--loop` budget (standalone `sdd-review --loop` and `sdd-work -
 
 ### First-write rule & `--resume`
 
-On first write, record all active ceilings (`max_iterations`, `max_prs`, `max_minutes`, `max_dollars`), `started_at`, and `rate_table_source`. On `--resume`, restore counters from the most recent **loop record** (`mode != "single-shot"`, carrying `iteration` and `budget_snapshot`) in `{skill}.history.jsonl` while keeping the budget file's recorded ceilings authoritative.
+On first write, record all active ceilings (`max_iterations`, `max_prs`, `max_minutes`, `max_dollars`), `started_at`, and `rate_table_source`. On `--resume`, scope counter restoration to **active-run loop records** (`mode != "single-shot"`, carrying `iteration` and `budget_snapshot`) in `{skill}.history.jsonl`: when `{skill}.budget.json` exists with `started_at`, require `record.started_at >= budget.started_at` as a **hard lower bound** (slicing from the latest fresh `iteration == 1` reset boundary within that range if needed, and preserving `budget.json`'s initialized zero counters at `iteration = 1` when zero records satisfy `record.started_at >= budget.started_at`); use `"since the latest fresh iteration == 1 boundary"` alone **only** when `{skill}.budget.json` is absent. Keep the budget file's recorded ceilings authoritative.
 
 ## Implementation Checklist
 

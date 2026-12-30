@@ -152,7 +152,18 @@ recorded_sha = prior_entry.head_sha_at_iteration_end
 # refs/heads/{pr.branch}` to exit 0 with exactly one non-empty 40-char SHA (never treat
 # empty output or remote error as new commits — skip with a warning and retry next tick).
 current_sha, ok = resolve_remote_head_sha(pr)
-if not ok:
+if pr.number in resume_skipped_prs:
+    # Excluded by resume-divergence "skip" for the remainder of the resumed run
+    # (in --pr <N> single-PR mode, halt/exit without reviewing)
+    continue
+elif pr.number in deferred_resume_reconciliation:
+    # Transient ls-remote status == "error" at resume entry — carry forward without enqueueing this tick
+    skip_and_carry_forward(prior_entry)
+elif pr.number in deferred_fork_resume_reconciliation:
+    # Cross-repo fork PR deferred from resume entry: evaluate resume-divergence here before enqueueing
+    # (if answer == "skip", add pr.number to resume_skipped_prs; if "stop", halt_loop)
+    ...
+elif not ok:
     skip_and_carry_forward(prior_entry)
 elif not sha_prefix_equal(recorded_sha, current_sha):   # case-insensitive hex-prefix match
     # New commits pushed — review this PR
@@ -229,7 +240,7 @@ When the loop halts for any reason, the wrapped skill MUST emit a final report *
 
 ### Resume
 
-`--resume` scopes recovery to **active-run loop records** in `{sdd-root}/.sdd/loop/review.history.jsonl` (`record.get("mode") != "single-shot"`, carrying `iteration` and `budget_snapshot`, at/after `review.budget.json`'s `started_at` or since the latest fresh `iteration == 1` boundary) when restoring budget counters (including `rate_table_source`) per `{plugin-root}/references/loop-telemetry.md` § `--resume` Contract and § Resume Reconciliation, resetting `qmd_failures_consecutive` to `0` if the prior run halted with `"qmd_unreachable"` in `stop_conditions_fired` (or restored `qmd_failures_consecutive >= 2`). Gate evaluations are recomputed (no-replay rule); the lockfile is treated as stale strictly per lease expiry (`now_utc > lease_expires_at`, aborting if still active). Restore `tracked_prs[]` as the whole point-in-time snapshot from the **single most recent active-run post-Step-5/6 loop record** (`outcome != "skipped_lock"` and `iterations_used` incremented over the preceding loop record — ignoring pre-body Step 3/4 entry halts, skipping terminal `merged`/`closed`, and never resurrecting PRs merged/closed externally between ticks). For same-repo PRs (`not pr.is_cross_repository`), run exit-checked `git ls-remote --heads origin refs/heads/{pr.branch}`: **non-zero exit** is a transient remote read error (warn and skip), whereas **exit `0` with empty stdout or mismatched 40-char SHA** (deleted or force-pushed branch) fires the `resume-divergence` gate (case-insensitive hex-prefix `sha_prefix_equal` for silent re-attach). For cross-repo fork PRs (`pr.is_cross_repository == true`), defer SHA comparison to Step 5 PR fetch (no tracker API probe on resume entry), firing `resume-divergence` at Step 5/6 if remote HEAD diverged.
+`--resume` scopes recovery to **active-run loop records** in `{sdd-root}/.sdd/loop/review.history.jsonl` (`record.get("mode") != "single-shot"`, carrying `iteration` and `budget_snapshot`): when `review.budget.json` exists with `started_at`, require `record.started_at >= budget.started_at` as a **hard lower bound** (slicing from the latest fresh `iteration == 1` reset boundary within that range if needed, and preserving `budget.json`'s initialized zero counters / empty snapshots at `iteration = 1` when zero records satisfy `record.started_at >= budget.started_at`); use `"since the latest fresh iteration == 1 boundary"` alone **only** when `review.budget.json` is absent. Restore budget counters (including `rate_table_source`) per `{plugin-root}/references/loop-telemetry.md` § `--resume` Contract and § Resume Reconciliation, resetting `qmd_failures_consecutive` to `0` if the prior run halted with `"qmd_unreachable"` in `stop_conditions_fired` (or restored `qmd_failures_consecutive >= 2`). Gate evaluations are recomputed (no-replay rule); the lockfile is treated as stale strictly per lease expiry (`now_utc > lease_expires_at`, aborting if still active). Restore `tracked_prs[]` as the whole point-in-time snapshot from the **single most recent active-run post-Step-5/6 loop record** matching `outcome != "skipped_lock"` and `record.budget_snapshot.iterations_used > (prev_active_run_record.budget_snapshot.iterations_used if prev_active_run_record is not None else 0)` (baseline `0` for the first active-run loop record — ignoring pre-body Step 3/4 entry halts, skipping terminal `merged`/`closed`, and never resurrecting PRs merged/closed externally between ticks). For same-repo PRs (`not pr.is_cross_repository`), run exit-checked `git ls-remote --heads origin refs/heads/{pr.branch}`: **non-zero exit** is a transient remote read error (warn and add to `deferred_resume_reconciliation` so Step 6 carries forward `prior_entry` without enqueueing this tick), whereas **exit `0` with empty stdout or mismatched 40-char SHA** (deleted or force-pushed branch) fires the `resume-divergence` gate (case-insensitive hex-prefix `sha_prefix_equal` for silent re-attach; `"skip"` records `pr.number` in `resume_skipped_prs` so Step 5/6 excludes it for the remainder of the resumed run, halting without reviewing if sole target in `--pr <N>` mode). For cross-repo fork PRs (`pr.is_cross_repository == true`), defer SHA comparison to Step 5/6 (`deferred_fork_resume_reconciliation`, no tracker API probe on resume entry), firing `resume-divergence` before `enqueue_for_review` if remote HEAD diverged.
 
 ### Telemetry
 
