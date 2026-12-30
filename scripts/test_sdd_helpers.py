@@ -3001,6 +3001,277 @@ print(json.dumps({{
                 self.assertEqual(res.returncode, 2, label)
                 self.assertEqual(json.loads(res.stdout)["status"], "runtime_error", label)
 
+    def test_inherited_pipe_detached_child_does_not_hang_or_drop_verdict(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _bare, lead, wt, sha = self._setup_repo_and_worktree(tmp)
+            pid_file = tmp / "inherited_pipe.pid"
+            # Child intentionally INHERITS stdout & stderr (no DEVNULL).
+            stub = self._write_stub(
+                tmp / "claude-stub",
+                f"""
+import json, subprocess, sys
+_ = sys.stdin.read()
+child = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(60)"],
+    start_new_session=True,
+)
+open({str(pid_file)!r}, "w", encoding="utf-8").write(str(child.pid))
+print(json.dumps({{
+    "subtype": "success",
+    "is_error": False,
+    "total_cost_usd": 0.08,
+    "structured_output": {{"verdict": "CLEAN", "findings": []}}
+}}), flush=True)
+""",
+            )
+            t0 = time.monotonic()
+            res = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(wt),
+                "--lead-workspace", str(lead),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--timeout-minutes", "0.2",
+                "--claude-bin", str(stub),
+            )
+            elapsed = time.monotonic() - t0
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertLess(elapsed, 6.0, f"should return promptly, took {elapsed:.2f}s")
+            out = json.loads(res.stdout)
+            self.assertEqual(out["status"], "ok")
+            self.assertEqual(out["verdict"], "CLEAN")
+            self.assertEqual(out["unreaped_pids"], [])
+            child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            try:
+                deadline = time.monotonic() + 1.0
+                while time.monotonic() < deadline and self._pid_alive(child_pid):
+                    time.sleep(0.05)
+                self.assertFalse(self._pid_alive(child_pid), f"detached child {child_pid} survived")
+            finally:
+                if self._pid_alive(child_pid):
+                    os.kill(child_pid, signal.SIGKILL)
+
+    def test_compound_bash_denials_classified_accurately(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _bare, lead, wt, sha = self._setup_repo_and_worktree(tmp)
+            stub_ok = self._write_stub(
+                tmp / "claude-compound-ok",
+                """
+import json, sys
+_ = sys.stdin.read()
+print(json.dumps({
+    "subtype": "success",
+    "is_error": False,
+    "total_cost_usd": 0.12,
+    "permission_denials": [
+        {"tool_name": "Bash", "tool_input": {"command": "cd /tmp/probe && git commit --allow-empty -m init"}},
+        {"tool_name": "Bash", "tool_input": {"command": "command -v gh && gh pr checks --help"}},
+        {"tool_name": "Bash", "tool_input": {"command": "GH_PAGER=cat gh pr checks --help"}},
+        {"tool_name": "Bash", "tool_input": {"command": "(gh pr checks --help)"}}
+    ],
+    "structured_output": {"verdict": "CLEAN", "findings": []}
+}))
+""",
+            )
+            res = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(wt),
+                "--lead-workspace", str(lead),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--claude-bin", str(stub_ok),
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            out = json.loads(res.stdout)
+            self.assertEqual(len(out["expected_permission_denials"]), 4)
+            self.assertEqual(out["unexpected_permission_denials"], [])
+
+            stub_bad = self._write_stub(
+                tmp / "claude-compound-bad",
+                """
+import json, sys
+_ = sys.stdin.read()
+print(json.dumps({
+    "subtype": "success",
+    "is_error": False,
+    "total_cost_usd": 0.12,
+    "permission_denials": [
+        {"tool_name": "Bash", "tool_input": {"command": "echo ok && python3 -c \\"print(1)\\""}}
+    ],
+    "structured_output": {"verdict": "CLEAN", "findings": []}
+}))
+""",
+            )
+            res_bad = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(wt),
+                "--lead-workspace", str(lead),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--claude-bin", str(stub_bad),
+            )
+            self.assertEqual(res_bad.returncode, 2)
+            self.assertEqual(len(json.loads(res_bad.stdout)["unexpected_permission_denials"]), 1)
+
+    def test_budget_usd_floors_and_refuses_sub_quantum(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _bare, lead, wt, sha = self._setup_repo_and_worktree(tmp)
+            called_flag = tmp / "called"
+            stub = self._write_stub(
+                tmp / "claude-budget",
+                f"""
+import json, sys
+_ = sys.stdin.read()
+open({str(called_flag)!r}, "a", encoding="utf-8").write(sys.argv[sys.argv.index("--max-budget-usd") + 1] + "\\n")
+print(json.dumps({{
+    "subtype": "success",
+    "is_error": False,
+    "total_cost_usd": 0.000001,
+    "structured_output": {{"verdict": "CLEAN", "findings": []}}
+}}))
+""",
+            )
+            # Sub-quantum value (< 1e-6) must NOT invoke claude at all.
+            res_zero = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(wt),
+                "--lead-workspace", str(lead),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--max-budget-usd", "0.0000004",
+                "--claude-bin", str(stub),
+            )
+            self.assertEqual(res_zero.returncode, 6, res_zero.stdout + res_zero.stderr)
+            self.assertFalse(called_flag.exists())
+            self.assertEqual(json.loads(res_zero.stdout)["total_cost_usd"], 0.0)
+
+            for raw, expected in (("0.0000375", "0.000037"), ("4.9999999", "4.999999")):
+                res = run_script(
+                    BUG_CATCHER, "run",
+                    "--worktree", str(wt),
+                    "--lead-workspace", str(lead),
+                    "--branch", "feature/42-test",
+                    "--base-ref", "refs/sdd/review-base/42",
+                    "--expected-head-sha", sha,
+                    "--max-budget-usd", raw,
+                    "--claude-bin", str(stub),
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertEqual(called_flag.read_text(encoding="utf-8").splitlines(), ["0.000037", "4.999999"])
+
+    def test_git_worktree_identity_guard_and_module_subdir_case1(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _bare, lead, wt, sha = self._setup_repo_and_worktree(tmp)
+            # Non-toplevel worktree subdir must fail pre-run integrity check.
+            wt_sub = wt / "subpkg"
+            wt_sub.mkdir()
+            stub_fail = self._write_stub(tmp / "claude-never", "raise SystemExit(99)\n")
+            res_sub = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(wt_sub),
+                "--lead-workspace", str(lead),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--claude-bin", str(stub_fail),
+            )
+            self.assertEqual(res_sub.returncode, 3)
+            self.assertEqual(json.loads(res_sub.stdout)["phase"], "pre_run")
+
+            # Monorepo --lead-workspace subdir must still recognize lead root as Case 1.
+            _git(lead, "checkout", "feature/42-test")
+            lead_sub = lead / "packages" / "api"
+            lead_sub.mkdir(parents=True)
+            _git(lead, "worktree", "remove", "--force", str(wt))
+            stub_dirty = self._write_stub(
+                tmp / "claude-dirty",
+                """
+import json, sys
+_ = sys.stdin.read()
+with open("user_edit.txt", "w", encoding="utf-8") as fh:
+    fh.write("keep user edit\\n")
+print(json.dumps({
+    "subtype": "success",
+    "is_error": False,
+    "total_cost_usd": 0.05,
+    "structured_output": {"verdict": "CLEAN", "findings": []}
+}))
+""",
+            )
+            res_mod = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(lead),
+                "--lead-workspace", str(lead_sub),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--claude-bin", str(stub_dirty),
+            )
+            self.assertEqual(res_mod.returncode, 3)
+            out_mod = json.loads(res_mod.stdout)
+            self.assertEqual(out_mod["status"], "integrity_error")
+            self.assertEqual(out_mod["review_outcome"], "needs-human")
+            self.assertTrue((lead / "user_edit.txt").exists())
+
+    def test_unreaped_pids_fail_integrity_without_reset_or_clean(self) -> None:
+        import importlib.util
+        import io
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("sdd_bug_catcher", BUG_CATCHER)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _bare, lead, wt, sha = self._setup_repo_and_worktree(tmp)
+            stub = self._write_stub(
+                tmp / "claude-stub",
+                """
+import json, sys
+_ = sys.stdin.read()
+with open("leftover.txt", "w", encoding="utf-8") as fh:
+    fh.write("still owned by live child\\n")
+print(json.dumps({
+    "subtype": "success",
+    "is_error": False,
+    "total_cost_usd": 0.33,
+    "structured_output": {"verdict": "CLEAN", "findings": []}
+}))
+""",
+            )
+            buf = io.StringIO()
+            with (
+                mock.patch.object(mod._ProcessTracker, "reap_all", return_value=[99999]),
+                mock.patch("sys.stdout", buf),
+            ):
+                rc = mod.main([
+                    "run",
+                    "--worktree", str(wt),
+                    "--lead-workspace", str(lead),
+                    "--branch", "feature/42-test",
+                    "--base-ref", "refs/sdd/review-base/42",
+                    "--expected-head-sha", sha,
+                    "--claude-bin", str(stub),
+                ])
+            self.assertEqual(rc, 3)
+            out = json.loads(buf.getvalue())
+            self.assertEqual(out["status"], "integrity_error")
+            self.assertEqual(out["phase"], "post_run_reap")
+            self.assertEqual(out["review_outcome"], "needs-human")
+            self.assertEqual(out["unreaped_pids"], [99999])
+            self.assertAlmostEqual(out["total_cost_usd"], 0.33)
+            self.assertTrue((wt / "leftover.txt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

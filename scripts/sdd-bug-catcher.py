@@ -20,6 +20,7 @@ Python 3 stdlib only.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import fnmatch
 import json
 import math
@@ -27,6 +28,7 @@ import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -166,6 +168,8 @@ _BASH_DENY_PATTERNS: tuple[str, ...] = tuple(
 RUN_ID_ENV_KEY = "SDD_BUG_CATCHER_RUN_ID"
 POLL_INTERVAL_SECONDS = 0.05
 SIGTERM_WAIT_SECONDS = 2.0
+IO_JOIN_TIMEOUT_SECONDS = 2.0
+BUDGET_QUANTUM_SCALE = 1_000_000  # 6 decimal places (micro-USD)
 
 # Exit codes
 EXIT_OK = 0
@@ -176,6 +180,36 @@ EXIT_TIMEOUT = 5
 EXIT_MAX_BUDGET = 6
 
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\s]*)\s+")
+
+# macOS libSystem constants for sandbox-safe process/env inspection
+_DARWIN_PROC_PIDTBSDINFO = 3
+_DARWIN_BSDINFO_SIZE = 136
+_DARWIN_SZOMB = 5
+_DARWIN_CTL_KERN = 1
+_DARWIN_KERN_PROCARGS2 = 49
+
+_DARWIN_LIBSYSTEM: Any = None
+_DARWIN_LIBSYSTEM_INIT = False
+
+
+def _get_darwin_libsystem() -> Any:
+    global _DARWIN_LIBSYSTEM, _DARWIN_LIBSYSTEM_INIT
+    if _DARWIN_LIBSYSTEM_INIT:
+        return _DARWIN_LIBSYSTEM
+    _DARWIN_LIBSYSTEM_INIT = True
+    if sys.platform != "darwin":
+        return None
+    try:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        # Verify required symbols exist.
+        _ = lib.proc_listallpids
+        _ = lib.proc_pidinfo
+        _ = lib.sysctl
+        _DARWIN_LIBSYSTEM = lib
+    except (OSError, AttributeError):
+        _DARWIN_LIBSYSTEM = None
+    return _DARWIN_LIBSYSTEM
 
 
 def render_prompt(
@@ -204,12 +238,93 @@ def _read_optional_file(path: str | None) -> str:
     return text or "None."
 
 
-def _matches_bash_deny(command: str) -> bool:
+def _split_shell_subcommands(command: str) -> list[str]:
+    """Split a shell command on unquoted &&, ||, ;, |, &, and newlines."""
+    parts: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_single:
+            buf.append(ch)
+            escaped = True
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if ch in (";", "\n"):
+                parts.append("".join(buf))
+                buf = []
+                i += 1
+                continue
+            if ch in ("&", "|"):
+                parts.append("".join(buf))
+                buf = []
+                if i + 1 < n and command[i + 1] == ch:
+                    i += 2
+                else:
+                    i += 1
+                continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        parts.append("".join(buf))
+    return parts
+
+
+def _normalize_subcommand(sub: str) -> str:
+    s = sub.strip()
+    # Strip wrapping subshell/group delimiters.
+    while s and s[0] in ("(", "{"):
+        s = s[1:].lstrip()
+    while s and s[-1] in (")", "}"):
+        s = s[:-1].rstrip()
+    # Strip leading NAME=VALUE environment assignments (e.g. GH_PAGER=cat).
+    while True:
+        m = _ENV_ASSIGN_RE.match(s)
+        if not m:
+            break
+        s = s[m.end() :].lstrip()
+    return s
+
+
+def _matches_single_bash_deny(command: str) -> bool:
     cmd = command.strip()
     if not cmd:
         return False
     for pattern in _BASH_DENY_PATTERNS:
         if fnmatch.fnmatchcase(cmd, pattern):
+            return True
+    return False
+
+
+def _matches_bash_deny(command: str) -> bool:
+    cmd = command.strip()
+    if not cmd:
+        return False
+    if _matches_single_bash_deny(cmd):
+        return True
+    for raw_sub in _split_shell_subcommands(cmd):
+        norm = _normalize_subcommand(raw_sub)
+        if norm and _matches_single_bash_deny(norm):
             return True
     return False
 
@@ -309,6 +424,34 @@ def _run_git(worktree: str, args: list[str]) -> subprocess.CompletedProcess[str]
         capture_output=True,
         check=False,
     )
+
+
+def _git_realpath(path: str, *args: str) -> str | None:
+    proc = _run_git(path, list(args))
+    if proc.returncode != 0:
+        return None
+    out = proc.stdout.strip()
+    if not out:
+        return None
+    return os.path.realpath(out)
+
+
+def _resolve_is_lead_workspace(
+    worktree: str,
+    lead_workspace: str,
+    canonical_wt: str,
+    canonical_lead: str,
+) -> bool:
+    if canonical_wt == canonical_lead:
+        return True
+    lead_toplevel = _git_realpath(lead_workspace, "rev-parse", "--show-toplevel")
+    if lead_toplevel and canonical_wt == lead_toplevel:
+        return True
+    wt_gitdir = _git_realpath(worktree, "rev-parse", "--path-format=absolute", "--git-dir")
+    lead_gitdir = _git_realpath(lead_workspace, "rev-parse", "--path-format=absolute", "--git-dir")
+    if wt_gitdir and lead_gitdir and wt_gitdir == lead_gitdir:
+        return True
+    return False
 
 
 def _read_remote_head_sha(worktree: str, remote: str, branch: str) -> tuple[str | None, str | None]:
@@ -413,12 +556,105 @@ def _get_sid(pid: int) -> int | None:
         return None
 
 
+def _list_own_processes_darwin(uid: int) -> dict[int, tuple[int, int, str, str]] | None:
+    """List own-UID processes via libSystem proc_listallpids/proc_pidinfo (Seatbelt-safe)."""
+    lib = _get_darwin_libsystem()
+    if lib is None:
+        return None
+    try:
+        count = lib.proc_listallpids(None, 0)
+        if count <= 0:
+            return None
+        pids = (ctypes.c_int * (count + 64))()
+        nbytes = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+        if nbytes <= 0:
+            return None
+        npids = nbytes // ctypes.sizeof(ctypes.c_int)
+        procs: dict[int, tuple[int, int, str, str]] = {}
+        info = ctypes.create_string_buffer(_DARWIN_BSDINFO_SIZE)
+        for i in range(npids):
+            pid = int(pids[i])
+            if pid <= 0:
+                continue
+            ret = lib.proc_pidinfo(pid, _DARWIN_PROC_PIDTBSDINFO, 0, info, _DARWIN_BSDINFO_SIZE)
+            if ret != _DARWIN_BSDINFO_SIZE:
+                continue
+            _flags, status, _xstatus, pbi_pid, pbi_ppid, pbi_uid = struct.unpack_from(
+                "<6I", info, 0
+            )
+            if pbi_uid != uid:
+                continue
+            pbi_pgid = struct.unpack_from("<I", info, 100)[0]
+            tvsec, tvusec = struct.unpack_from("<2Q", info, 120)
+            state = "Z" if status == _DARWIN_SZOMB else "R"
+            lstart = f"{tvsec}.{tvusec}"
+            procs[int(pbi_pid)] = (int(pbi_ppid), int(pbi_pgid), state, lstart)
+        return procs
+    except (OSError, ValueError, struct.error, ctypes.ArgumentError):
+        return None
+
+
+def _find_env_marked_pids_darwin(
+    run_id: str,
+    own_pids: dict[int, tuple[int, int, str, str]],
+) -> set[int] | None:
+    """Find own-UID processes carrying SDD_BUG_CATCHER_RUN_ID via KERN_PROCARGS2."""
+    lib = _get_darwin_libsystem()
+    if lib is None:
+        return None
+    target = f"{RUN_ID_ENV_KEY}={run_id}".encode("utf-8")
+    found: set[int] = set()
+    for pid, (_ppid, _pgid, state, _lstart) in own_pids.items():
+        if state.startswith("Z"):
+            continue
+        try:
+            mib = (ctypes.c_int * 3)(_DARWIN_CTL_KERN, _DARWIN_KERN_PROCARGS2, pid)
+            size = ctypes.c_size_t(0)
+            if lib.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0 or size.value < 4:
+                continue
+            buf_len = size.value + 4096
+            buf = ctypes.create_string_buffer(buf_len)
+            size2 = ctypes.c_size_t(buf_len)
+            if lib.sysctl(mib, 3, buf, ctypes.byref(size2), None, 0) != 0 or size2.value < 4:
+                continue
+            raw = buf.raw[: size2.value]
+            argc = struct.unpack_from("<i", raw, 0)[0]
+            if argc < 0:
+                continue
+            idx = 4
+            raw_len = len(raw)
+            # Skip exec_path NUL-terminated string.
+            nul = raw.find(b"\x00", idx)
+            if nul == -1:
+                continue
+            idx = nul
+            # Skip NUL padding between exec_path and argv[0].
+            while idx < raw_len and raw[idx] == 0:
+                idx += 1
+            # Skip argc argv strings.
+            for _ in range(argc):
+                nul = raw.find(b"\x00", idx)
+                if nul == -1:
+                    idx = raw_len
+                    break
+                idx = nul + 1
+            if idx < raw_len and target in raw[idx:].split(b"\x00"):
+                found.add(pid)
+        except (OSError, ValueError, struct.error, ctypes.ArgumentError):
+            continue
+    return found
+
+
 def _list_own_processes_procfs(uid: int) -> dict[int, tuple[int, int, str, str]]:
     """Return {pid: (ppid, pgid, state, lstart)} for own-UID processes on Linux."""
     procs: dict[int, tuple[int, int, str, str]] = {}
     if not os.path.isdir("/proc"):
         return procs
-    for entry in os.listdir("/proc"):
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return procs
+    for entry in entries:
         if not entry.isdigit():
             continue
         pid = int(entry)
@@ -426,7 +662,7 @@ def _list_own_processes_procfs(uid: int) -> dict[int, tuple[int, int, str, str]]
             st = os.stat(f"/proc/{pid}")
             if st.st_uid != uid:
                 continue
-            with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
                 stat_text = fh.read()
             rparen = stat_text.rfind(")")
             if rparen == -1:
@@ -439,19 +675,23 @@ def _list_own_processes_procfs(uid: int) -> dict[int, tuple[int, int, str, str]]
             pgid = int(fields[2])
             lstart = fields[19]  # starttime jiffies — immutable per process lifetime
             procs[pid] = (ppid, pgid, state, lstart)
-        except OSError:
+        except (OSError, ValueError):
             continue
     return procs
 
 
 def _list_own_processes_ps(uid: int) -> dict[int, tuple[int, int, str, str]]:
     """Return {pid: (ppid, pgid, state, lstart)} for own-UID processes via ps."""
-    res = subprocess.run(
-        ["ps", "-u", str(uid), "-o", "pid=,ppid=,pgid=,state=,lstart="],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        res = subprocess.run(
+            ["ps", "-u", str(uid), "-o", "pid=,ppid=,pgid=,state=,lstart="],
+            text=True,
+            errors="replace",
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return {}
     procs: dict[int, tuple[int, int, str, str]] = {}
     if res.returncode != 0:
         return procs
@@ -474,16 +714,28 @@ def _list_own_processes_ps(uid: int) -> dict[int, tuple[int, int, str, str]]:
 def _list_own_processes(uid: int) -> dict[int, tuple[int, int, str, str]]:
     if os.path.isdir("/proc"):
         return _list_own_processes_procfs(uid)
+    if sys.platform == "darwin":
+        darwin_procs = _list_own_processes_darwin(uid)
+        if darwin_procs is not None:
+            return darwin_procs
     return _list_own_processes_ps(uid)
 
 
-def _find_env_marked_pids(uid: int, run_id: str) -> set[int]:
+def _find_env_marked_pids(
+    uid: int,
+    run_id: str,
+    own_pids: dict[int, tuple[int, int, str, str]] | None = None,
+) -> set[int]:
     """Find live own-UID processes carrying SDD_BUG_CATCHER_RUN_ID=<run_id>."""
     needle = f"{RUN_ID_ENV_KEY}={run_id}"
     found: set[int] = set()
     if os.path.isdir("/proc"):
         target = needle.encode("utf-8")
-        for entry in os.listdir("/proc"):
+        try:
+            entries = os.listdir("/proc")
+        except OSError:
+            return found
+        for entry in entries:
             if not entry.isdigit():
                 continue
             pid = int(entry)
@@ -498,15 +750,25 @@ def _find_env_marked_pids(uid: int, run_id: str) -> set[int]:
                 continue
         return found
 
-    # macOS / BSD: `ps -ww -E -u <uid>` exposes env on non-SIP binaries
-    # (note: mixing BSD `eww` with `-u <uid> -o` fails on macOS with illegal argument -o).
+    if sys.platform == "darwin":
+        procs = own_pids if own_pids is not None else (_list_own_processes_darwin(uid) or {})
+        darwin_found = _find_env_marked_pids_darwin(run_id, procs)
+        if darwin_found is not None:
+            return darwin_found
+
+    # macOS / BSD fallback: `ps -ww -E -u <uid>` exposes env on non-SIP binaries
+    # (mixing bare `eww` with `-u <uid> -o` fails on Darwin with illegal argument -o).
     token_re = re.compile(rf"(?:^|\s){re.escape(needle)}(?:\s|$)")
-    res = subprocess.run(
-        ["ps", "-ww", "-E", "-u", str(uid), "-o", "pid=,pgid=,state=,command="],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        res = subprocess.run(
+            ["ps", "-ww", "-E", "-u", str(uid), "-o", "pid=,pgid=,state=,command="],
+            text=True,
+            errors="replace",
+            capture_output=True,
+            check=False,
+        )
+    except OSError:
+        return found
     if res.returncode != 0:
         return found
     for line in res.stdout.splitlines():
@@ -566,6 +828,18 @@ def _ancestor_pids(
             break
         cur = info[0]
     return ancestors
+
+
+def _pid_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 class _ProcessTracker:
@@ -632,11 +906,13 @@ class _ProcessTracker:
                 if sid is not None and sid != self.own_sid and sid > 1:
                     self.recorded_sids.add(sid)
 
-    def _collect_live_matches(self) -> tuple[set[int], set[int]]:
+    def _collect_live_matches(
+        self, proc: subprocess.Popen[str]
+    ) -> tuple[set[int], set[int]]:
         procs = _list_own_processes(self.uid)
         children_map = _build_children_map(procs)
         ancestors = _ancestor_pids(self.own_pid, procs)
-        env_pids = _find_env_marked_pids(self.uid, self.run_id)
+        env_pids = _find_env_marked_pids(self.uid, self.run_id, own_pids=procs)
         with self._lock:
             rec_pids = dict(self.recorded_pids)
             rec_pgids = set(self.recorded_pgids)
@@ -671,6 +947,20 @@ class _ProcessTracker:
             and pid in procs
             and not procs[pid][2].startswith("Z")
         }
+
+        # Fallback when process table listing is empty/unavailable: keep root_pid
+        # and recorded PIDs alive-probed via os.kill(pid, 0) so SIGTERM grace runs.
+        if not procs:
+            if proc.poll() is None and self.root_pid not in ancestors:
+                all_targets.add(self.root_pid)
+            for pid in rec_pids:
+                if pid not in ancestors and _pid_exists(pid):
+                    all_targets.add(pid)
+        elif proc.poll() is None and self.root_pid not in ancestors:
+            root_info = procs.get(self.root_pid)
+            if root_info is None or not root_info[2].startswith("Z"):
+                all_targets.add(self.root_pid)
+
         for pgid in rec_pgids:
             if pgid != self.own_pgid and pgid > 1:
                 target_pgids.add(pgid)
@@ -695,14 +985,13 @@ class _ProcessTracker:
 
     def reap_all(self, proc: subprocess.Popen[str]) -> list[int]:
         """Unconditionally terminate and reap all matched processes. Returns surviving PIDs."""
-        pids, pgids = self._collect_live_matches()
+        pids, pgids = self._collect_live_matches(proc)
         if pids or pgids:
             self._signal_targets(pids, pgids, signal.SIGTERM)
             deadline = time.monotonic() + SIGTERM_WAIT_SECONDS
             while time.monotonic() < deadline:
-                if proc.poll() is None:
-                    pass
-                pids, pgids = self._collect_live_matches()
+                proc.poll()
+                pids, pgids = self._collect_live_matches(proc)
                 if not pids:
                     break
                 time.sleep(POLL_INTERVAL_SECONDS)
@@ -710,9 +999,8 @@ class _ProcessTracker:
                 self._signal_targets(pids, pgids, signal.SIGKILL)
                 kill_deadline = time.monotonic() + 1.0
                 while time.monotonic() < kill_deadline:
-                    if proc.poll() is None:
-                        pass
-                    pids, _pgids = self._collect_live_matches()
+                    proc.poll()
+                    pids, _pgids = self._collect_live_matches(proc)
                     if not pids:
                         break
                     time.sleep(POLL_INTERVAL_SECONDS)
@@ -728,7 +1016,7 @@ class _ProcessTracker:
         except OSError:
             pass
 
-        survivors, _ = self._collect_live_matches()
+        survivors, _ = self._collect_live_matches(proc)
         return sorted(survivors)
 
     def _loop(self) -> None:
@@ -743,9 +1031,41 @@ def _emit(payload: dict[str, Any], exit_code: int) -> int:
     return exit_code
 
 
+def _floor_budget_usd(value: float) -> float:
+    """Floor positive budget to 6 decimal places (never round up past share)."""
+    return math.floor(value * BUDGET_QUANTUM_SCALE) / BUDGET_QUANTUM_SCALE
+
+
 def _format_budget_usd(value: float) -> str:
-    formatted = f"{value:.4f}".rstrip("0").rstrip(".")
+    floored = _floor_budget_usd(value)
+    if floored <= 0.0:
+        return "0"
+    formatted = f"{floored:.6f}".rstrip("0").rstrip(".")
     return formatted if formatted else "0"
+
+
+def _pump_stdin(pipe: Any, text: str) -> None:
+    try:
+        pipe.write(text)
+        pipe.flush()
+    except OSError:
+        pass
+    finally:
+        try:
+            pipe.close()
+        except OSError:
+            pass
+
+
+def _drain_stream(pipe: Any, chunks: list[str]) -> None:
+    try:
+        while True:
+            data = pipe.read(65536)
+            if not data:
+                break
+            chunks.append(data)
+    except OSError:
+        pass
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -753,7 +1073,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     lead_workspace = os.path.abspath(args.lead_workspace)
     canonical_wt = os.path.realpath(worktree)
     canonical_lead = os.path.realpath(lead_workspace)
-    is_lead_workspace = canonical_wt == canonical_lead
 
     if args.timeout_minutes <= 0:
         return _emit(
@@ -778,9 +1097,45 @@ def cmd_run(args: argparse.Namespace) -> int:
                 },
                 EXIT_RUNTIME_ERROR,
             )
-        max_budget_usd = float(args.max_budget_usd)
+        floored_budget = _floor_budget_usd(float(args.max_budget_usd))
+        if floored_budget <= 0.0:
+            return _emit(
+                {
+                    "status": "error_max_budget_usd",
+                    "subtype": "error_max_budget_usd",
+                    "error": "remaining budget is below minimum dispatchable quantum (0.000001 USD)",
+                    "total_cost_usd": 0.0,
+                    "cost_estimated_from_max_budget": False,
+                    "usage": None,
+                },
+                EXIT_MAX_BUDGET,
+            )
+        max_budget_usd = floored_budget
 
-    # 1. Mandatory pre-run cleanliness & 3-SHA verification (BEFORE launching claude).
+    # 1. Verify worktree is itself a git worktree root (prevents parent-repo walk-up).
+    wt_toplevel = _git_realpath(worktree, "rev-parse", "--show-toplevel")
+    if wt_toplevel is None or wt_toplevel != canonical_wt:
+        return _emit(
+            {
+                "status": "integrity_error",
+                "phase": "pre_run",
+                "review_outcome": "needs-human",
+                "error": (
+                    f"worktree path is not a git worktree root: {canonical_wt} "
+                    f"(resolved toplevel: {wt_toplevel})"
+                ),
+                "total_cost_usd": 0.0,
+                "cost_estimated_from_max_budget": False,
+                "usage": None,
+            },
+            EXIT_INTEGRITY_ERROR,
+        )
+
+    is_lead_workspace = _resolve_is_lead_workspace(
+        worktree, lead_workspace, canonical_wt, canonical_lead
+    )
+
+    # 2. Mandatory pre-run cleanliness & 3-SHA verification (BEFORE launching claude).
     st_rc, st_out, st_err = _check_status_clean(worktree)
     if st_rc != 0 or st_out.strip() != "":
         return _emit(
@@ -826,7 +1181,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             EXIT_INTEGRITY_ERROR,
         )
 
-    # 2. Check claude CLI presence ($0, no launch).
+    # 3. Check claude CLI presence ($0, no launch).
     claude_path = _resolve_claude_bin(args.claude_bin)
     if not claude_path:
         return _emit(
@@ -841,7 +1196,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             EXIT_CLAUDE_ABSENT,
         )
 
-    # 3. Render prompt & launch isolated claude -p subprocess.
+    # 4. Render prompt & launch isolated claude -p subprocess.
     focus = _read_optional_file(args.focus_file)
     digest = _read_optional_file(args.digest_file)
     prompt = render_prompt(canonical_wt, args.base_ref, focus=focus, digest=digest)
@@ -873,10 +1228,14 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     timeout_seconds = float(args.timeout_minutes) * 60.0
     timed_out = False
-    stdout_text = ""
-    stderr_text = ""
+    stdout_chunks: list[str] = []
+    stderr_chunks: list[str] = []
     returncode: int | None = None
     unreaped_pids: list[int] = []
+    tracker: _ProcessTracker | None = None
+    stdin_thread: threading.Thread | None = None
+    stdout_thread: threading.Thread | None = None
+    stderr_thread: threading.Thread | None = None
 
     proc = subprocess.Popen(
         cmd,
@@ -885,37 +1244,62 @@ def cmd_run(args: argparse.Namespace) -> int:
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        errors="replace",
         env=env,
         start_new_session=True,
     )
-    tracker = _ProcessTracker(proc.pid, run_id)
-    tracker.start()
     try:
-        stdout_text, stderr_text = proc.communicate(input=prompt, timeout=timeout_seconds)
-        returncode = proc.returncode
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        stdout_text = (
-            exc.stdout.decode("utf-8", errors="replace")
-            if isinstance(exc.stdout, bytes)
-            else (exc.stdout or "")
+        tracker = _ProcessTracker(proc.pid, run_id)
+        tracker.start()
+        stdin_thread = threading.Thread(
+            target=_pump_stdin, args=(proc.stdin, prompt), daemon=True
         )
-        stderr_text = (
-            exc.stderr.decode("utf-8", errors="replace")
-            if isinstance(exc.stderr, bytes)
-            else (exc.stderr or "")
+        stdout_thread = threading.Thread(
+            target=_drain_stream, args=(proc.stdout, stdout_chunks), daemon=True
         )
+        stderr_thread = threading.Thread(
+            target=_drain_stream, args=(proc.stderr, stderr_chunks), daemon=True
+        )
+        stdin_thread.start()
+        stdout_thread.start()
+        stderr_thread.start()
+        try:
+            returncode = proc.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            timed_out = True
     finally:
-        tracker.stop()
-        unreaped_pids = tracker.reap_all(proc)
+        if tracker is not None:
+            tracker.stop()
+            unreaped_pids = tracker.reap_all(proc)
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            try:
+                proc.kill()
+                proc.wait(timeout=1.0)
+            except OSError:
+                pass
+        for t in (stdin_thread, stdout_thread, stderr_thread):
+            if t is not None:
+                t.join(timeout=IO_JOIN_TIMEOUT_SECONDS)
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
 
     if returncode is None:
         returncode = proc.returncode
 
+    stdout_text = "".join(stdout_chunks)
+    stderr_text = "".join(stderr_chunks)
     envelope = _parse_envelope(stdout_text)
     effective_cost, cost_estimated, usage = _extract_cost_and_usage(envelope, max_budget_usd)
 
-    # 4. Mandatory post-run 3-SHA and cleanliness check (BEFORE subtype classification).
+    # 5. Mandatory post-run 3-SHA check (BEFORE unreaped/dirty/subtype classification).
     post_shas, post_sha_errors = _read_shas(worktree, args.remote, args.branch)
     sha_mismatch = (
         bool(post_sha_errors)
@@ -932,6 +1316,25 @@ def cmd_run(args: argparse.Namespace) -> int:
                 "phase": "post_run",
                 "review_outcome": "needs-human",
                 "error": "; ".join(post_sha_errors) or "post-run SHA mismatch detected",
+                "pre_shas": pre_shas,
+                "post_shas": post_shas,
+                "timed_out": timed_out,
+                "unreaped_pids": unreaped_pids,
+                "total_cost_usd": effective_cost,
+                "cost_estimated_from_max_budget": cost_estimated,
+                "usage": usage,
+            },
+            EXIT_INTEGRITY_ERROR,
+        )
+
+    # 6. Reject any surviving unreaped descendant before cleanup or accepting verdict.
+    if unreaped_pids:
+        return _emit(
+            {
+                "status": "integrity_error",
+                "phase": "post_run_reap",
+                "review_outcome": "needs-human",
+                "error": f"surviving unreaped processes after Stage 2 exit: {unreaped_pids}",
                 "pre_shas": pre_shas,
                 "post_shas": post_shas,
                 "timed_out": timed_out,
@@ -1003,7 +1406,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             )
         probe_residue_cleaned = True
 
-    # 5. Classify timeout and envelope (only after post-run integrity passed).
+    # 7. Classify timeout and envelope (only after post-run integrity passed).
     if timed_out:
         return _emit(
             {
