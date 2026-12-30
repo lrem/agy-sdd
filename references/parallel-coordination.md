@@ -230,19 +230,23 @@ Run this after all PRs in a `sdd-work` batch are ready (status `in-review`), bef
    Proceed with this merge order? (Y/n)
    ```
 
+   In unattended `sdd-work --loop` runs, skip the interactive confirmation (`Proceed with this merge order? (Y/n)`) and PR stacking prompts — execute tier-ordered merges automatically and hold only file-overlap cycles with `needs-human-follow-up` (never recording an unregistered `gates[]` entry).
+
 7. **Execute the merge sequence:**
 
    For each tier, in order:
-   1. Merge all PRs in the current tier (parallel-safe within a tier for Tier 0)
-   2. After each merge, auto-rebase all remaining open PRs against main:
+   1. Merge only `APPROVE` + green-CI PRs in the current tier (parallel-safe within a tier for Tier 0) using **head-SHA-guarded merges** against `{reviewed_head_sha}` (`--match-head-commit` / `.head.sha` / `--sha`; if remote HEAD moved, abort without retrying unguarded and record `review_outcome: "interrupted"`).
+   2. **Skip rebasing remaining PRs after isolated Tier 0 merges.** Only after an overlapping predecessor tier merges, rebase dependent Tier `N` PRs onto `origin/{default-branch}`:
       ```bash
-      git fetch origin main
-      git -C {worktree-path} rebase origin/main
+      git -C {worktree-path} fetch origin {default-branch}
+      git -C {worktree-path} rebase origin/{default-branch}
       ```
-   3. If a rebase fails, report the failure and skip that PR (preserve for manual resolution)
-   4. Re-run CI/tests on rebased PRs before merging them in their tier
+   3. If a rebase fails, abort/preserve the worktree, report the failure, and skip that PR for manual resolution (`needs-human-follow-up`).
+   4. After each clean rebase, force-push safely with lease (`git -C {worktree-path} push --force-with-lease origin {branch-name}`; if lease fails because remote HEAD moved, preserve worktree and record `"interrupted"`), wait for CI, and invoke cold two-stage `sdd-review` on `new_head_sha` before merging (never merge an unreviewed rebased SHA).
 
 ### PR Stacking
+
+Interactive-only — unattended `sdd-work --loop` runs skip stacking prompts and follow sequential tier-ordered merge/rebase/re-review.
 
 When two PRs have a direct dependency (PR B requires types or changes introduced by PR A), offer PR stacking instead of sequential merge-then-rebase:
 
