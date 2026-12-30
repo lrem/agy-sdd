@@ -3272,6 +3272,171 @@ print(json.dumps({
             self.assertAlmostEqual(out["total_cost_usd"], 0.33)
             self.assertTrue((wt / "leftover.txt").exists())
 
+    def test_darwin_proc_listallpids_not_truncated(self) -> None:
+        if sys.platform != "darwin":
+            self.skipTest("macOS Darwin only")
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("sdd_bug_catcher", BUG_CATCHER)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        procs = mod._list_own_processes_darwin(os.getuid())
+        self.assertIsNotNone(procs)
+        assert procs is not None
+        self.assertIn(os.getpid(), procs)
+        self.assertIn(os.getppid(), procs)
+
+    def test_commented_guarded_and_substituted_bash_denials(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("sdd_bug_catcher", BUG_CATCHER)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        expected_cmds = [
+            "# Don't call live APIs\ngh pr checks --help",
+            "if command -v gh >/dev/null; then gh pr checks --help; fi",
+            "env GH_PAGER=cat gh pr checks --help",
+            "command gh pr checks --help",
+            "out=$(gh pr checks --help)",
+            "out=`gh pr checks --help`",
+        ]
+        denials = [{"tool_name": "Bash", "tool_input": {"command": c}} for c in expected_cmds]
+        exp, unexp = mod.classify_permission_denials(denials)
+        self.assertEqual(unexp, [])
+        self.assertEqual(len(exp), len(expected_cmds))
+
+    def test_primary_checkout_under_non_git_parent_not_cleaned(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            parent = tmp / "workspace"
+            parent.mkdir()
+            bare = tmp / "origin.git"
+            repo = parent / "repo"
+            subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+            _init_repo(repo)
+            (repo / "app.py").write_text("print('ok')\n", encoding="utf-8")
+            _git(repo, "add", "app.py")
+            _git(repo, "commit", "-m", "init")
+            _git(repo, "remote", "add", "origin", str(bare))
+            _git(repo, "push", "-u", "origin", "HEAD:refs/heads/feature/42-test")
+            _git(repo, "fetch", "origin", "+refs/heads/feature/42-test:refs/sdd/review-base/42")
+            sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+            stub = self._write_stub(
+                tmp / "claude-dirty",
+                """
+import json, sys
+_ = sys.stdin.read()
+with open("user_local.txt", "w", encoding="utf-8") as fh:
+    fh.write("preserve me\\n")
+print(json.dumps({
+    "subtype": "success",
+    "is_error": False,
+    "total_cost_usd": 0.05,
+    "structured_output": {"verdict": "CLEAN", "findings": []}
+}))
+""",
+            )
+            res = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(repo),
+                "--lead-workspace", str(parent),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--claude-bin", str(stub),
+            )
+            self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+            out = json.loads(res.stdout)
+            self.assertEqual(out["status"], "integrity_error")
+            self.assertTrue((repo / "user_local.txt").exists())
+
+    def test_dirty_worktree_with_sub_quantum_budget_returns_integrity_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _bare, lead, wt, sha = self._setup_repo_and_worktree(tmp)
+            (wt / "dirty.txt").write_text("dirty\n", encoding="utf-8")
+            res = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(wt),
+                "--lead-workspace", str(lead),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--max-budget-usd", "0.0000004",
+                "--claude-bin", str(tmp / "nonexistent"),
+            )
+            self.assertEqual(res.returncode, 3, res.stdout + res.stderr)
+            self.assertEqual(json.loads(res.stdout)["status"], "integrity_error")
+
+    def test_small_json_envelope_captured_when_pipe_holder_survives(self) -> None:
+        import importlib.util
+        import io
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("sdd_bug_catcher", BUG_CATCHER)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _bare, lead, wt, sha = self._setup_repo_and_worktree(tmp)
+            pid_file = tmp / "surviving_pipe.pid"
+            stub = self._write_stub(
+                tmp / "claude-pipe-survivor",
+                f"""
+import json, subprocess, sys
+_ = sys.stdin.read()
+child = subprocess.Popen(
+    [sys.executable, "-c", "import time; time.sleep(60)"],
+    start_new_session=True,
+)
+open({str(pid_file)!r}, "w", encoding="utf-8").write(str(child.pid))
+print(json.dumps({{
+    "subtype": "success",
+    "is_error": False,
+    "total_cost_usd": 0.44,
+    "structured_output": {{"verdict": "CLEAN", "findings": []}}
+}}), flush=True)
+""",
+            )
+            buf = io.StringIO()
+            t0 = time.monotonic()
+            # Force reap_all to leave child alive so stdout pipe NEVER hits EOF.
+            try:
+                with (
+                    mock.patch.object(mod._ProcessTracker, "reap_all", return_value=[99998]),
+                    mock.patch("sys.stdout", buf),
+                ):
+                    rc = mod.main([
+                        "run",
+                        "--worktree", str(wt),
+                        "--lead-workspace", str(lead),
+                        "--branch", "feature/42-test",
+                        "--base-ref", "refs/sdd/review-base/42",
+                        "--expected-head-sha", sha,
+                        "--timeout-minutes", "0.2",
+                        "--claude-bin", str(stub),
+                    ])
+                elapsed = time.monotonic() - t0
+                self.assertEqual(rc, 3)
+                self.assertLess(elapsed, 6.0, f"pipe.close() deadlocked ({elapsed:.2f}s)")
+                out = json.loads(buf.getvalue())
+                self.assertEqual(out["phase"], "post_run_reap")
+                # Proves <64 KiB JSON envelope was read via os.read() without waiting for EOF.
+                self.assertAlmostEqual(out["total_cost_usd"], 0.44)
+            finally:
+                if pid_file.exists():
+                    cpid = int(pid_file.read_text(encoding="utf-8").strip())
+                    try:
+                        os.kill(cpid, signal.SIGKILL)
+                    except OSError:
+                        pass
+
 
 if __name__ == "__main__":
     unittest.main()

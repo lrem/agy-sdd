@@ -181,6 +181,9 @@ EXIT_MAX_BUDGET = 6
 
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{40,64}$")
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|[^\s]*)\s+")
+_POSIX_KEYWORD_RE = re.compile(r"^(?:if|then|elif|else|do|while|until|time|!)\s+")
+_COMMAND_PREFIX_RE = re.compile(r"^command(?:\s+(?:-p|--))*\s+")
+_ENV_PREFIX_RE = re.compile(r"^env(?:\s+(?:-i|--|-u\s+\S+))*\s+")
 
 # macOS libSystem constants for sandbox-safe process/env inspection
 _DARWIN_PROC_PIDTBSDINFO = 3
@@ -202,10 +205,26 @@ def _get_darwin_libsystem() -> Any:
         return None
     try:
         lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-        # Verify required symbols exist.
-        _ = lib.proc_listallpids
-        _ = lib.proc_pidinfo
-        _ = lib.sysctl
+        # Configure explicit ctypes signatures for 64-bit arm64/x86_64 safety.
+        lib.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.proc_listallpids.restype = ctypes.c_int
+        lib.proc_pidinfo.argtypes = [
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint64,
+            ctypes.c_void_p,
+            ctypes.c_int,
+        ]
+        lib.proc_pidinfo.restype = ctypes.c_int
+        lib.sysctl.argtypes = [
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_uint,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_size_t),
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+        ]
+        lib.sysctl.restype = ctypes.c_int
         _DARWIN_LIBSYSTEM = lib
     except (OSError, AttributeError):
         _DARWIN_LIBSYSTEM = None
@@ -238,13 +257,17 @@ def _read_optional_file(path: str | None) -> str:
     return text or "None."
 
 
-def _split_shell_subcommands(command: str) -> list[str]:
-    """Split a shell command on unquoted &&, ||, ;, |, &, and newlines."""
+def _split_shell_subcommands(command: str, _depth: int = 0) -> list[str]:
+    """Split a shell command on unquoted &&, ||, ;, |, &, newlines; skip # comments; extract $() and backticks."""
+    if _depth > 8:
+        return [command]
     parts: list[str] = []
+    extra_subs: list[str] = []
     buf: list[str] = []
     in_single = False
     in_double = False
     escaped = False
+    at_token_start = True
     i = 0
     n = len(command)
     while i < n:
@@ -252,57 +275,136 @@ def _split_shell_subcommands(command: str) -> list[str]:
         if escaped:
             buf.append(ch)
             escaped = False
+            at_token_start = False
             i += 1
             continue
         if ch == "\\" and not in_single:
             buf.append(ch)
             escaped = True
+            at_token_start = False
             i += 1
             continue
         if ch == "'" and not in_double:
             in_single = not in_single
             buf.append(ch)
+            at_token_start = False
             i += 1
             continue
         if ch == '"' and not in_single:
             in_double = not in_double
             buf.append(ch)
+            at_token_start = False
             i += 1
             continue
         if not in_single and not in_double:
+            # Skip unquoted `#` comments to end of line.
+            if ch == "#" and at_token_start:
+                while i < n and command[i] != "\n":
+                    i += 1
+                continue
+            # Extract unquoted $(...) command substitutions.
+            if ch == "$" and i + 1 < n and command[i + 1] == "(":
+                depth = 1
+                j = i + 2
+                s_in = False
+                d_in = False
+                esc = False
+                while j < n and depth > 0:
+                    c2 = command[j]
+                    if esc:
+                        esc = False
+                    elif c2 == "\\" and not s_in:
+                        esc = True
+                    elif c2 == "'" and not d_in:
+                        s_in = not s_in
+                    elif c2 == '"' and not s_in:
+                        d_in = not d_in
+                    elif not s_in and not d_in:
+                        if c2 == "(":
+                            depth += 1
+                        elif c2 == ")":
+                            depth -= 1
+                    j += 1
+                if depth == 0:
+                    inner = command[i + 2 : j - 1]
+                    extra_subs.extend(_split_shell_subcommands(inner, _depth + 1))
+                buf.append(command[i:j])
+                i = j
+                at_token_start = False
+                continue
+            # Extract unquoted backtick command substitutions.
+            if ch == "`":
+                j = i + 1
+                esc = False
+                while j < n:
+                    c2 = command[j]
+                    if esc:
+                        esc = False
+                    elif c2 == "\\":
+                        esc = True
+                    elif c2 == "`":
+                        break
+                    j += 1
+                if j < n and command[j] == "`":
+                    inner = command[i + 1 : j]
+                    extra_subs.extend(_split_shell_subcommands(inner, _depth + 1))
+                    buf.append(command[i : j + 1])
+                    i = j + 1
+                    at_token_start = False
+                    continue
             if ch in (";", "\n"):
                 parts.append("".join(buf))
                 buf = []
+                at_token_start = True
                 i += 1
                 continue
             if ch in ("&", "|"):
                 parts.append("".join(buf))
                 buf = []
+                at_token_start = True
                 if i + 1 < n and command[i + 1] == ch:
                     i += 2
                 else:
                     i += 1
                 continue
+            if ch in (" ", "\t", "(", "{"):
+                at_token_start = True
+            else:
+                at_token_start = False
         buf.append(ch)
         i += 1
     if buf:
         parts.append("".join(buf))
+    parts.extend(extra_subs)
     return parts
 
 
 def _normalize_subcommand(sub: str) -> str:
     s = sub.strip()
-    # Strip wrapping subshell/group delimiters.
-    while s and s[0] in ("(", "{"):
-        s = s[1:].lstrip()
-    while s and s[-1] in (")", "}"):
-        s = s[:-1].rstrip()
-    # Strip leading NAME=VALUE environment assignments (e.g. GH_PAGER=cat).
     while True:
+        prev = s
+        # Strip wrapping subshell/group delimiters.
+        while s and s[0] in ("(", "{"):
+            s = s[1:].lstrip()
+        while s and s[-1] in (")", "}"):
+            s = s[:-1].rstrip()
+        # Strip leading POSIX control keywords (if, then, elif, else, do, while, until, !, time).
+        m = _POSIX_KEYWORD_RE.match(s)
+        if m:
+            s = s[m.end() :].lstrip()
+        # Strip leading NAME=VALUE environment assignments (e.g. GH_PAGER=cat).
         m = _ENV_ASSIGN_RE.match(s)
-        if not m:
+        if m:
+            s = s[m.end() :].lstrip()
+        # Strip leading `command` / `env` wrappers.
+        m = _COMMAND_PREFIX_RE.match(s)
+        if m:
+            s = s[m.end() :].lstrip()
+        m = _ENV_PREFIX_RE.match(s)
+        if m:
+            s = s[m.end() :].lstrip()
+        if s == prev:
             break
-        s = s[m.end() :].lstrip()
     return s
 
 
@@ -436,22 +538,23 @@ def _git_realpath(path: str, *args: str) -> str | None:
     return os.path.realpath(out)
 
 
-def _resolve_is_lead_workspace(
-    worktree: str,
-    lead_workspace: str,
-    canonical_wt: str,
-    canonical_lead: str,
-) -> bool:
-    if canonical_wt == canonical_lead:
-        return True
-    lead_toplevel = _git_realpath(lead_workspace, "rev-parse", "--show-toplevel")
-    if lead_toplevel and canonical_wt == lead_toplevel:
-        return True
+def _can_clean_probe_residue(worktree: str, lead_workspace: str) -> bool:
+    """Positively authorize Cases 2-4 cleanup ONLY for a linked worktree of lead_workspace."""
     wt_gitdir = _git_realpath(worktree, "rev-parse", "--path-format=absolute", "--git-dir")
+    wt_common = _git_realpath(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
     lead_gitdir = _git_realpath(lead_workspace, "rev-parse", "--path-format=absolute", "--git-dir")
-    if wt_gitdir and lead_gitdir and wt_gitdir == lead_gitdir:
-        return True
-    return False
+    lead_common = _git_realpath(
+        lead_workspace, "rev-parse", "--path-format=absolute", "--git-common-dir"
+    )
+    if not (wt_gitdir and wt_common and lead_gitdir and lead_common):
+        return False
+    # Must share lead_workspace's common dir, be a linked worktree (not primary/submodule),
+    # and NOT be the lead_workspace worktree itself.
+    return (
+        wt_common == lead_common
+        and wt_gitdir != wt_common
+        and wt_gitdir != lead_gitdir
+    )
 
 
 def _read_remote_head_sha(worktree: str, remote: str, branch: str) -> tuple[str | None, str | None]:
@@ -565,11 +668,23 @@ def _list_own_processes_darwin(uid: int) -> dict[int, tuple[int, int, str, str]]
         count = lib.proc_listallpids(None, 0)
         if count <= 0:
             return None
-        pids = (ctypes.c_int * (count + 64))()
-        nbytes = lib.proc_listallpids(pids, ctypes.sizeof(pids))
-        if nbytes <= 0:
+        cap = count + 64
+        pids = None
+        npids = 0
+        for _ in range(3):
+            pids = (ctypes.c_int * cap)()
+            # NOTE: libSystem proc_listallpids returns a PID COUNT, NOT a byte count!
+            ret = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+            if ret <= 0:
+                return None
+            if ret < cap:
+                npids = ret
+                break
+            cap = ret * 2
+        else:
+            npids = len(pids) if pids is not None else 0
+        if pids is None:
             return None
-        npids = nbytes // ctypes.sizeof(ctypes.c_int)
         procs: dict[int, tuple[int, int, str, str]] = {}
         info = ctypes.create_string_buffer(_DARWIN_BSDINFO_SIZE)
         for i in range(npids):
@@ -628,16 +743,13 @@ def _find_env_marked_pids_darwin(
             if nul == -1:
                 continue
             idx = nul
-            # Skip NUL padding between exec_path and argv[0].
+            # Skip NUL padding between exec_path and argv/env region.
             while idx < raw_len and raw[idx] == 0:
                 idx += 1
-            # Skip argc argv strings.
-            for _ in range(argc):
-                nul = raw.find(b"\x00", idx)
-                if nul == -1:
-                    idx = raw_len
-                    break
-                idx = nul + 1
+            # Do NOT skip `argc` NUL-terminated entries: Node.js/libuv `process.title`
+            # mutations overwrite interior NULs, shifting envp earlier. Searching all
+            # NUL-delimited tokens after exec_path is safe because RUN_ID is a random
+            # per-run UUID and _collect_live_matches excludes ancestor PIDs.
             if idx < raw_len and target in raw[idx:].split(b"\x00"):
                 found.add(pid)
         except (OSError, ValueError, struct.error, ctypes.ArgumentError):
@@ -1046,7 +1158,7 @@ def _format_budget_usd(value: float) -> str:
 
 def _pump_stdin(pipe: Any, text: str) -> None:
     try:
-        pipe.write(text)
+        pipe.write(text.encode("utf-8"))
         pipe.flush()
     except OSError:
         pass
@@ -1057,10 +1169,11 @@ def _pump_stdin(pipe: Any, text: str) -> None:
             pass
 
 
-def _drain_stream(pipe: Any, chunks: list[str]) -> None:
+def _drain_stream(pipe: Any, chunks: list[bytes]) -> None:
+    fd = pipe.fileno()
     try:
         while True:
-            data = pipe.read(65536)
+            data = os.read(fd, 65536)
             if not data:
                 break
             chunks.append(data)
@@ -1086,6 +1199,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
 
     max_budget_usd: float | None = None
+    sub_quantum_budget = False
     if args.max_budget_usd is not None:
         if args.max_budget_usd <= 0:
             return _emit(
@@ -1099,18 +1213,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             )
         floored_budget = _floor_budget_usd(float(args.max_budget_usd))
         if floored_budget <= 0.0:
-            return _emit(
-                {
-                    "status": "error_max_budget_usd",
-                    "subtype": "error_max_budget_usd",
-                    "error": "remaining budget is below minimum dispatchable quantum (0.000001 USD)",
-                    "total_cost_usd": 0.0,
-                    "cost_estimated_from_max_budget": False,
-                    "usage": None,
-                },
-                EXIT_MAX_BUDGET,
-            )
-        max_budget_usd = floored_budget
+            sub_quantum_budget = True
+        else:
+            max_budget_usd = floored_budget
 
     # 1. Verify worktree is itself a git worktree root (prevents parent-repo walk-up).
     wt_toplevel = _git_realpath(worktree, "rev-parse", "--show-toplevel")
@@ -1131,9 +1236,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             EXIT_INTEGRITY_ERROR,
         )
 
-    is_lead_workspace = _resolve_is_lead_workspace(
-        worktree, lead_workspace, canonical_wt, canonical_lead
-    )
+    can_clean_residue = _can_clean_probe_residue(worktree, lead_workspace)
 
     # 2. Mandatory pre-run cleanliness & 3-SHA verification (BEFORE launching claude).
     st_rc, st_out, st_err = _check_status_clean(worktree)
@@ -1179,6 +1282,20 @@ def cmd_run(args: argparse.Namespace) -> int:
                 "usage": None,
             },
             EXIT_INTEGRITY_ERROR,
+        )
+
+    # 2b. Refuse sub-quantum budgets ONLY after pre-run integrity checks pass.
+    if sub_quantum_budget:
+        return _emit(
+            {
+                "status": "error_max_budget_usd",
+                "subtype": "error_max_budget_usd",
+                "error": "remaining budget is below minimum dispatchable quantum (0.000001 USD)",
+                "total_cost_usd": 0.0,
+                "cost_estimated_from_max_budget": False,
+                "usage": None,
+            },
+            EXIT_MAX_BUDGET,
         )
 
     # 3. Check claude CLI presence ($0, no launch).
@@ -1228,8 +1345,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     timeout_seconds = float(args.timeout_minutes) * 60.0
     timed_out = False
-    stdout_chunks: list[str] = []
-    stderr_chunks: list[str] = []
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
     returncode: int | None = None
     unreaped_pids: list[int] = []
     tracker: _ProcessTracker | None = None
@@ -1243,8 +1360,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        errors="replace",
+        text=False,
+        bufsize=0,
         env=env,
         start_new_session=True,
     )
@@ -1281,11 +1398,14 @@ def cmd_run(args: argparse.Namespace) -> int:
                 proc.wait(timeout=1.0)
             except OSError:
                 pass
-        for t in (stdin_thread, stdout_thread, stderr_thread):
-            if t is not None:
-                t.join(timeout=IO_JOIN_TIMEOUT_SECONDS)
-        for pipe in (proc.stdout, proc.stderr):
-            if pipe is not None:
+        if stdin_thread is not None:
+            stdin_thread.join(timeout=IO_JOIN_TIMEOUT_SECONDS)
+        # Only close stdout/stderr if their reader threads finished, preventing deadlocks
+        # when an unkillable/SIP descendant still holds an inherited pipe FD open.
+        for thread, pipe in ((stdout_thread, proc.stdout), (stderr_thread, proc.stderr)):
+            if thread is not None:
+                thread.join(timeout=IO_JOIN_TIMEOUT_SECONDS)
+            if pipe is not None and (thread is None or not thread.is_alive()):
                 try:
                     pipe.close()
                 except OSError:
@@ -1294,8 +1414,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     if returncode is None:
         returncode = proc.returncode
 
-    stdout_text = "".join(stdout_chunks)
-    stderr_text = "".join(stderr_chunks)
+    stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+    stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
     envelope = _parse_envelope(stdout_text)
     effective_cost, cost_estimated, usage = _extract_cost_and_usage(envelope, max_budget_usd)
 
@@ -1349,8 +1469,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     probe_residue_cleaned = False
     post_st_rc, post_st_out, post_st_err = _check_status_clean(worktree)
     if post_st_rc != 0 or post_st_out.strip() != "":
-        if is_lead_workspace or post_st_rc != 0:
-            # Case 1 (lead-workspace) or failed status check: preserve untouched.
+        if not can_clean_residue or post_st_rc != 0:
+            # Not a verified Cases 2-4 linked worktree of lead_workspace (e.g. Case 1,
+            # primary checkout, submodule, or failed status check): preserve untouched.
             return _emit(
                 {
                     "status": "integrity_error",
@@ -1359,7 +1480,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     "error": (
                         f"post-run status --porcelain -unormal failed (rc={post_st_rc}): {post_st_err.strip()}"
                         if post_st_rc != 0
-                        else "post-run lead-workspace is dirty (Case 1 preserved untouched)"
+                        else "post-run non-linked/lead workspace is dirty (preserved untouched)"
                     ),
                     "dirty_files": [line for line in post_st_out.splitlines() if line],
                     "pre_shas": pre_shas,

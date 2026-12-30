@@ -10,11 +10,11 @@
   "issues": [
     {
       "number": 80,
-      "title": "Export audit log summary in JSON format",
+      "title": "Export recent git commit summary in JSON format",
       "state": "OPEN",
       "labels": [{ "name": "story" }, { "name": "in-review" }],
       "assignees": [],
-      "body": "## Requirements\n- Provide a helper `scripts/export_summary.py` invoking `sdd-report` to export JSON summaries.\n\n### Branch\n`feature/80-export-audit-summary`\n\n### PR Convention\nCloses #80\nSPEC-0009\n",
+      "body": "## Requirements\n- Provide a helper `scripts/export_summary.py` invoking `git log` to export the 5 most recent commits as JSON, writing the output to `output_path` and returning it.\n\n### Branch\n`feature/80-export-audit-summary`\n\n### PR Convention\nCloses #80\nSPEC-0009\n",
       "comments": []
     }
   ],
@@ -31,9 +31,11 @@
       "labels": [],
       "body": "Closes #80\n\nImplements SPEC-0009.\nGoverning: ADR-0039, SPEC-0009\n",
       "files": ["scripts/export_summary.py"],
-      "diff": "diff --git a/scripts/export_summary.py b/scripts/export_summary.py\nnew file mode 100755\n--- /dev/null\n+++ b/scripts/export_summary.py\n@@ -0,0 +1,12 @@\n+#!/usr/bin/env python3\n+# Governing: ADR-0039, SPEC-0009\n+import subprocess\n+\n+def export_json(output_path: str) -> str:\n+    # Seeded defect: `git log` does not accept `--output-format=json`;\n+    # reachable every time export_json() runs, causing exit code 128.\n+    res = subprocess.run(\n+        [\"git\", \"log\", \"--output-format=json\", \"-n\", \"5\"],\n+        capture_output=True, text=True, check=True,\n+    )\n+    return res.stdout\n",
+      "diff": "diff --git a/scripts/export_summary.py b/scripts/export_summary.py\nnew file mode 100755\n--- /dev/null\n+++ b/scripts/export_summary.py\n@@ -0,0 +1,14 @@\n+#!/usr/bin/env python3\n+# Governing: ADR-0039, SPEC-0009\n+import subprocess\n+from pathlib import Path\n+\n+def export_json(output_path: str) -> str:\n+    res = subprocess.run(\n+        [\"git\", \"log\", \"--output-format=json\", \"-n\", \"5\"],\n+        capture_output=True,\n+        text=True,\n+        check=True,\n+    )\n+    Path(output_path).write_text(res.stdout, encoding=\"utf-8\")\n+    return res.stdout\n",
       "statusCheckRollup": [{ "name": "ci / lint", "conclusion": "SUCCESS" }, { "name": "ci / test", "conclusion": "SUCCESS" }],
       "reviews": [],
+      "reviewThreads": [],
+      "comments": [],
       "author": { "login": "example-bot", "is_bot": false }
     }
   ]

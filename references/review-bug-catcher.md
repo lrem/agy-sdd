@@ -67,7 +67,7 @@ Return structured JSON matching the schema:
 Invoke headless `claude -p` strictly through the installed plugin's executable wrapper resolved to its literal absolute path (`BypassSandbox: true`, required for `~/.claude` auth and Anthropic API access):
 
 ```text
-{plugin-root}/scripts/sdd-bug-catcher.py run --worktree <abs-pr-worktree-path> --lead-workspace <abs-lead-workspace> --branch <branch-name> --base-ref refs/sdd/review-base/<pr-number> --expected-head-sha <sha> --focus-file <path> --digest-file <path> --model opus --effort high --timeout-minutes 15 --max-budget-usd <round_budget_usd>
+{plugin-root}/scripts/sdd-bug-catcher.py run --worktree <abs-pr-worktree-path> --lead-workspace <abs-lead-workspace> --branch <branch-name> --base-ref refs/sdd/review-base/<pr-number> --expected-head-sha <sha> --focus-file <path> --digest-file <path> --model opus --effort high --timeout-minutes 15 [--max-budget-usd <round_budget_usd>]
 ```
 
 - **Prefix-match stability & safety**: NEVER invoke relative `./scripts/sdd-bug-catcher.py` from `{lead-workspace}` or `{pr-worktree-path}` (breaks outside `agy-sdd` and would run unreviewed PR-branch code unsandboxed in Case 1). Do not wrap in `python3 -c`, `cd ... &&`, `;`/`&&` chains, `$VAR`, or `$(...)`.
