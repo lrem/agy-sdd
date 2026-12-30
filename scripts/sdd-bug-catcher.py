@@ -860,6 +860,36 @@ def _read_symbolic_head(worktree: str) -> tuple[str | None, str | None]:
     return None, f"failed to read symbolic HEAD (rc={proc.returncode}): {proc.stderr.strip()}"
 
 
+class _TerminationSignal(BaseException):
+    """Raised on SIGTERM/SIGHUP so the wrapper reaps children before exiting."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(f"terminated by signal {signum}")
+        self.signum = signum
+
+
+def _verify_base_ref(worktree: str, base_ref: str) -> tuple[str | None, str | None]:
+    proc = _run_git(worktree, ["rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"])
+    sha = proc.stdout.strip() if proc.returncode == 0 else ""
+    if proc.returncode == 0 and _SHA_RE.match(sha):
+        return sha, None
+    err = proc.stderr.strip() or "does not resolve to a commit"
+    return None, f"invalid or missing --base-ref {base_ref!r}: {err}"
+
+
+def _read_all_refs(worktree: str) -> tuple[dict[str, str], str | None]:
+    proc = _run_git(worktree, ["for-each-ref", "--format=%(refname) %(objectname)"])
+    if proc.returncode != 0:
+        return {}, f"failed to snapshot local refs (rc={proc.returncode}): {proc.stderr.strip()}"
+    refs: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        refname, oid = line.rsplit(" ", 1)
+        refs[refname] = oid
+    return refs, None
+
+
 def _resolve_claude_bin(claude_bin: str) -> str | None:
     if os.sep in claude_bin or (os.altsep and os.altsep in claude_bin):
         if os.path.isfile(claude_bin) and os.access(claude_bin, os.X_OK):
@@ -1554,11 +1584,15 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     pre_shas, pre_sha_errors = _read_shas(worktree, args.remote, args.branch)
     pre_symbolic_head, pre_sym_err = _read_symbolic_head(worktree)
+    _base_ref_sha, base_ref_err = _verify_base_ref(worktree, args.base_ref)
+    pre_refs, pre_refs_err = _read_all_refs(worktree)
     expected_ref = f"refs/heads/{args.branch}"
     wrong_branch = pre_symbolic_head is not None and pre_symbolic_head != expected_ref
     attached = pre_symbolic_head == expected_ref
     if (
-        pre_sym_err
+        base_ref_err
+        or pre_refs_err
+        or pre_sym_err
         or wrong_branch
         or pre_sha_errors
         or not pre_shas["remote_head_sha"]
@@ -1567,6 +1601,10 @@ def cmd_run(args: argparse.Namespace) -> int:
         or (attached and pre_shas["branch_ref_sha"] != args.expected_head_sha)
     ):
         err_parts: list[str] = []
+        if base_ref_err:
+            err_parts.append(base_ref_err)
+        if pre_refs_err:
+            err_parts.append(pre_refs_err)
         if pre_sym_err:
             err_parts.append(pre_sym_err)
         if wrong_branch:
@@ -1574,22 +1612,22 @@ def cmd_run(args: argparse.Namespace) -> int:
                 f"pre-run HEAD attached to unexpected branch: {pre_symbolic_head} (expected {expected_ref} or detached)"
             )
         err_parts.extend(pre_sha_errors)
-        return _emit(
-            {
-                "status": "integrity_error",
-                "phase": "pre_run",
-                "review_outcome": "needs-human",
-                "error": "; ".join(err_parts) or "pre-run SHA mismatch",
-                "expected_head_sha": args.expected_head_sha,
-                "pre_shas": pre_shas,
-                "pre_symbolic_head": pre_symbolic_head,
-                "attached": attached,
-                "total_cost_usd": 0.0,
-                "cost_estimated_from_max_budget": False,
-                "usage": None,
-            },
-            EXIT_INTEGRITY_ERROR,
-        )
+        err_payload: dict[str, Any] = {
+            "status": "integrity_error",
+            "phase": "pre_run",
+            "review_outcome": "needs-human",
+            "error": "; ".join(err_parts) or "pre-run SHA mismatch",
+            "expected_head_sha": args.expected_head_sha,
+            "pre_shas": pre_shas,
+            "pre_symbolic_head": pre_symbolic_head,
+            "attached": attached,
+            "total_cost_usd": 0.0,
+            "cost_estimated_from_max_budget": False,
+            "usage": None,
+        }
+        if base_ref_err:
+            err_payload["base_ref"] = args.base_ref
+        return _emit(err_payload, EXIT_INTEGRITY_ERROR)
 
     # 2b. Refuse sub-quantum budgets ONLY after pre-run integrity checks pass.
     if sub_quantum_budget:
@@ -1668,79 +1706,136 @@ def cmd_run(args: argparse.Namespace) -> int:
     stderr_chunks: list[bytes] = []
     returncode: int | None = None
     unreaped_pids: list[int] = []
+    proc: subprocess.Popen[bytes] | None = None
     tracker: _ProcessTracker | None = None
     stdin_thread: threading.Thread | None = None
     stdout_thread: threading.Thread | None = None
     stderr_thread: threading.Thread | None = None
+    terminated_by_signal: int | None = None
+    reaping = False
+    prev_handlers: dict[int, Any] = {}
+    popen_error: OSError | None = None
+
+    def _handle_term_signal(signum: int, _frame: Any) -> None:
+        nonlocal terminated_by_signal
+        if terminated_by_signal is None:
+            terminated_by_signal = signum
+        if not reaping:
+            raise _TerminationSignal(signum)
+
+    if threading.current_thread() is threading.main_thread():
+        sig_nums = [signal.SIGTERM]
+        if hasattr(signal, "SIGHUP"):
+            sig_nums.append(signal.SIGHUP)
+        for sig_num in sig_nums:
+            prev_handlers[sig_num] = signal.getsignal(sig_num)
+            signal.signal(sig_num, _handle_term_signal)
 
     try:
-        proc = subprocess.Popen(
-            cmd,
-            cwd=worktree,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=False,
-            bufsize=0,
-            env=env,
-            start_new_session=True,
-        )
-    except OSError as exc:
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=worktree,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=False,
+                bufsize=0,
+                env=env,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            popen_error = exc
+        else:
+            tracker = _ProcessTracker(proc, run_id)
+            tracker.start()
+            stdin_thread = threading.Thread(
+                target=_pump_stdin, args=(proc.stdin, prompt), daemon=True
+            )
+            stdout_thread = threading.Thread(
+                target=_drain_stream, args=(proc.stdout, stdout_chunks), daemon=True
+            )
+            stderr_thread = threading.Thread(
+                target=_drain_stream, args=(proc.stderr, stderr_chunks), daemon=True
+            )
+            stdin_thread.start()
+            stdout_thread.start()
+            stderr_thread.start()
+            try:
+                returncode = proc.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+    except _TerminationSignal as exc:
+        if terminated_by_signal is None:
+            terminated_by_signal = exc.signum
+    finally:
+        reaping = True
+        if proc is not None:
+            if tracker is not None:
+                tracker.stop()
+                unreaped_pids = tracker.reap_all(proc)
+            else:
+                try:
+                    fallback_tracker = _ProcessTracker(proc, run_id)
+                    unreaped_pids = fallback_tracker.reap_all(proc)
+                except Exception:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=1.0)
+                    except OSError:
+                        pass
+            if stdin_thread is not None:
+                stdin_thread.join(timeout=IO_JOIN_TIMEOUT_SECONDS)
+            # Only close stdout/stderr if their reader threads finished, preventing deadlocks
+            # when an unkillable/SIP descendant still holds an inherited pipe FD open.
+            for thread, pipe in ((stdout_thread, proc.stdout), (stderr_thread, proc.stderr)):
+                if thread is not None:
+                    thread.join(timeout=IO_JOIN_TIMEOUT_SECONDS)
+                if pipe is not None and (thread is None or not thread.is_alive()):
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+        for sig_num, prev_handler in prev_handlers.items():
+            signal.signal(sig_num, prev_handler)
+
+    if terminated_by_signal is not None:
+        stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+        envelope = _parse_envelope(stdout_text)
+        effective_cost, cost_estimated, usage = _extract_cost_and_usage(envelope, max_budget_usd)
+        try:
+            sig_name = signal.Signals(terminated_by_signal).name
+        except ValueError:
+            sig_name = f"SIG{terminated_by_signal}"
         return _emit(
             {
                 "status": "runtime_error",
-                "error": f"failed to launch claude binary ({claude_path}): {exc}",
+                "error": f"wrapper terminated by {sig_name} (signal {terminated_by_signal})",
+                "terminated_by_signal": terminated_by_signal,
+                "signal_name": sig_name,
+                "unreaped_pids": unreaped_pids,
+                "total_cost_usd": effective_cost,
+                "cost_estimated_from_max_budget": cost_estimated,
+                "usage": usage,
+            },
+            128 + terminated_by_signal,
+        )
+
+    if popen_error is not None or proc is None:
+        return _emit(
+            {
+                "status": "runtime_error",
+                "error": f"failed to launch claude binary ({claude_path}): {popen_error}",
                 "total_cost_usd": 0.0,
                 "cost_estimated_from_max_budget": False,
                 "usage": None,
             },
             EXIT_RUNTIME_ERROR,
         )
-    try:
-        tracker = _ProcessTracker(proc, run_id)
-        tracker.start()
-        stdin_thread = threading.Thread(
-            target=_pump_stdin, args=(proc.stdin, prompt), daemon=True
-        )
-        stdout_thread = threading.Thread(
-            target=_drain_stream, args=(proc.stdout, stdout_chunks), daemon=True
-        )
-        stderr_thread = threading.Thread(
-            target=_drain_stream, args=(proc.stderr, stderr_chunks), daemon=True
-        )
-        stdin_thread.start()
-        stdout_thread.start()
-        stderr_thread.start()
-        try:
-            returncode = proc.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-    finally:
-        if tracker is not None:
-            tracker.stop()
-            unreaped_pids = tracker.reap_all(proc)
-        else:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            try:
-                proc.kill()
-                proc.wait(timeout=1.0)
-            except OSError:
-                pass
-        if stdin_thread is not None:
-            stdin_thread.join(timeout=IO_JOIN_TIMEOUT_SECONDS)
-        # Only close stdout/stderr if their reader threads finished, preventing deadlocks
-        # when an unkillable/SIP descendant still holds an inherited pipe FD open.
-        for thread, pipe in ((stdout_thread, proc.stdout), (stderr_thread, proc.stderr)):
-            if thread is not None:
-                thread.join(timeout=IO_JOIN_TIMEOUT_SECONDS)
-            if pipe is not None and (thread is None or not thread.is_alive()):
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
 
     if returncode is None:
         returncode = proc.returncode
@@ -1750,9 +1845,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     envelope = _parse_envelope(stdout_text)
     effective_cost, cost_estimated, usage = _extract_cost_and_usage(envelope, max_budget_usd)
 
-    # 5. Mandatory post-run 3-SHA + symbolic HEAD check (BEFORE unreaped/dirty/subtype classification).
+    # 5. Mandatory post-run 3-SHA + symbolic HEAD + all-refs check (BEFORE unreaped/dirty/subtype classification).
     post_shas, post_sha_errors = _read_shas(worktree, args.remote, args.branch)
     post_symbolic_head, post_sym_err = _read_symbolic_head(worktree)
+    post_refs, post_refs_err = _read_all_refs(worktree)
+    added_refs = sorted(set(post_refs) - set(pre_refs)) if not post_refs_err else []
+    removed_refs = sorted(set(pre_refs) - set(post_refs)) if not post_refs_err else []
+    changed_refs = (
+        sorted(k for k in (set(pre_refs) & set(post_refs)) if pre_refs[k] != post_refs[k])
+        if not post_refs_err
+        else []
+    )
     sha_mismatch = (
         bool(post_sha_errors)
         or not post_shas["remote_head_sha"]
@@ -1761,14 +1864,21 @@ def cmd_run(args: argparse.Namespace) -> int:
         or post_shas["remote_head_sha"] != pre_shas["remote_head_sha"]
     )
     sym_mismatch = bool(post_sym_err) or post_symbolic_head != pre_symbolic_head
-    if sha_mismatch or sym_mismatch:
-        # Non-destructive: NEVER reset, move refs, force-push, or clean.
+    refs_mismatch = bool(post_refs_err) or bool(added_refs) or bool(removed_refs) or bool(changed_refs)
+    if sha_mismatch or sym_mismatch or refs_mismatch:
+        # Non-destructive: NEVER reset, move refs, delete tags/branches, force-push, or clean.
         err_parts = list(post_sha_errors)
         if post_sym_err:
             err_parts.append(post_sym_err)
         elif post_symbolic_head != pre_symbolic_head:
             err_parts.append(
                 f"post-run symbolic HEAD changed: {pre_symbolic_head!r} -> {post_symbolic_head!r}"
+            )
+        if post_refs_err:
+            err_parts.append(post_refs_err)
+        elif added_refs or removed_refs or changed_refs:
+            err_parts.append(
+                f"post-run local ref drift detected (added={added_refs}, removed={removed_refs}, changed={changed_refs})"
             )
         return _emit(
             {
@@ -1780,6 +1890,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                 "post_shas": post_shas,
                 "pre_symbolic_head": pre_symbolic_head,
                 "post_symbolic_head": post_symbolic_head,
+                "ref_drift": {
+                    "added": added_refs,
+                    "removed": removed_refs,
+                    "changed": changed_refs,
+                },
                 "timed_out": timed_out,
                 "unreaped_pids": unreaped_pids,
                 "total_cost_usd": effective_cost,
