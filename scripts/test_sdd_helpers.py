@@ -3303,6 +3303,10 @@ print(json.dumps({
             "command gh pr checks --help",
             "out=$(gh pr checks --help)",
             "out=`gh pr checks --help`",
+            'out="$(gh pr checks --help)"',
+            'echo "$(gh pr checks --help)"',
+            'out="`gh pr checks --help`"',
+            """out="$(echo 'a"b')" && gh pr checks --help""",
         ]
         denials = [{"tool_name": "Bash", "tool_input": {"command": c}} for c in expected_cmds]
         exp, unexp = mod.classify_permission_denials(denials)
@@ -3436,6 +3440,94 @@ print(json.dumps({{
                         os.kill(cpid, signal.SIGKILL)
                     except OSError:
                         pass
+
+    def test_clean_exit_sends_zero_kill_signals(self) -> None:
+        import importlib.util
+        import io
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("sdd_bug_catcher", BUG_CATCHER)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _bare, lead, wt, sha = self._setup_repo_and_worktree(tmp)
+            stub = self._write_stub(
+                tmp / "claude-clean",
+                """
+import json, sys
+_ = sys.stdin.read()
+print(json.dumps({
+    "subtype": "success",
+    "is_error": False,
+    "total_cost_usd": 0.11,
+    "structured_output": {"verdict": "CLEAN", "findings": []}
+}))
+""",
+            )
+            buf = io.StringIO()
+            with (
+                mock.patch("os.killpg") as mock_killpg,
+                mock.patch("os.kill") as mock_kill,
+                mock.patch("sys.stdout", buf),
+            ):
+                rc = mod.main([
+                    "run",
+                    "--worktree", str(wt),
+                    "--lead-workspace", str(lead),
+                    "--branch", "feature/42-test",
+                    "--base-ref", "refs/sdd/review-base/42",
+                    "--expected-head-sha", sha,
+                    "--claude-bin", str(stub),
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(buf.getvalue())["status"], "ok")
+            mock_killpg.assert_not_called()
+            mock_kill.assert_not_called()
+
+    def test_pre_exec_missing_focus_file_and_broken_shebang_exit_2_at_zero_cost(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            _bare, lead, wt, sha = self._setup_repo_and_worktree(tmp)
+            ok_stub = self._write_stub(tmp / "claude-ok", "raise SystemExit(99)\n")
+
+            res_focus = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(wt),
+                "--lead-workspace", str(lead),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--focus-file", str(tmp / "does-not-exist.txt"),
+                "--max-budget-usd", "5.0",
+                "--claude-bin", str(ok_stub),
+            )
+            self.assertEqual(res_focus.returncode, 2, res_focus.stdout + res_focus.stderr)
+            out_focus = json.loads(res_focus.stdout)
+            self.assertEqual(out_focus["status"], "runtime_error")
+            self.assertEqual(out_focus["total_cost_usd"], 0.0)
+            self.assertFalse(out_focus["cost_estimated_from_max_budget"])
+
+            bad_shebang = tmp / "claude-broken"
+            bad_shebang.write_text("#!/nonexistent/interpreter/for-test\n", encoding="utf-8")
+            bad_shebang.chmod(0o755)
+            res_exec = run_script(
+                BUG_CATCHER, "run",
+                "--worktree", str(wt),
+                "--lead-workspace", str(lead),
+                "--branch", "feature/42-test",
+                "--base-ref", "refs/sdd/review-base/42",
+                "--expected-head-sha", sha,
+                "--max-budget-usd", "5.0",
+                "--claude-bin", str(bad_shebang),
+            )
+            self.assertEqual(res_exec.returncode, 2, res_exec.stdout + res_exec.stderr)
+            out_exec = json.loads(res_exec.stdout)
+            self.assertEqual(out_exec["status"], "runtime_error")
+            self.assertEqual(out_exec["total_cost_usd"], 0.0)
+            self.assertFalse(out_exec["cost_estimated_from_max_budget"])
 
 
 if __name__ == "__main__":

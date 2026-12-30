@@ -296,13 +296,8 @@ def _split_shell_subcommands(command: str, _depth: int = 0) -> list[str]:
             at_token_start = False
             i += 1
             continue
-        if not in_single and not in_double:
-            # Skip unquoted `#` comments to end of line.
-            if ch == "#" and at_token_start:
-                while i < n and command[i] != "\n":
-                    i += 1
-                continue
-            # Extract unquoted $(...) command substitutions.
+        if not in_single:
+            # Extract $(...) command substitutions (active both unquoted and double-quoted).
             if ch == "$" and i + 1 < n and command[i + 1] == "(":
                 depth = 1
                 j = i + 2
@@ -332,7 +327,7 @@ def _split_shell_subcommands(command: str, _depth: int = 0) -> list[str]:
                 i = j
                 at_token_start = False
                 continue
-            # Extract unquoted backtick command substitutions.
+            # Extract backtick command substitutions (active both unquoted and double-quoted).
             if ch == "`":
                 j = i + 1
                 esc = False
@@ -352,6 +347,12 @@ def _split_shell_subcommands(command: str, _depth: int = 0) -> list[str]:
                     i = j + 1
                     at_token_start = False
                     continue
+        if not in_single and not in_double:
+            # Skip unquoted `#` comments to end of line.
+            if ch == "#" and at_token_start:
+                while i < n and command[i] != "\n":
+                    i += 1
+                continue
             if ch in (";", "\n"):
                 parts.append("".join(buf))
                 buf = []
@@ -957,21 +958,24 @@ def _pid_exists(pid: int) -> bool:
 class _ProcessTracker:
     """Polls own-UID process table to record descendants, pgids, and sids."""
 
-    def __init__(self, root_pid: int, run_id: str) -> None:
-        self.root_pid = root_pid
+    def __init__(self, proc: subprocess.Popen[bytes], run_id: str) -> None:
+        self._proc = proc
+        self.root_pid = proc.pid
         self.run_id = run_id
         self.uid = os.getuid()
         self.own_pid = os.getpid()
         self.own_pgid = os.getpgrp()
         self.own_sid = _get_sid(0)
+        self._root_sid: int | None = None
         self._lock = threading.Lock()
         self.recorded_pids: dict[int, str] = {}
         self.recorded_pgids: set[int] = set()
         self.recorded_sids: set[int] = set()
-        if root_pid != self.own_pid:
-            self.recorded_pgids.add(root_pid)
-            root_sid = _get_sid(root_pid)
+        if self.root_pid != self.own_pid:
+            self.recorded_pgids.add(self.root_pid)
+            root_sid = _get_sid(self.root_pid)
             if root_sid is not None and root_sid != self.own_sid:
+                self._root_sid = root_sid
                 self.recorded_sids.add(root_sid)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -988,8 +992,41 @@ class _ProcessTracker:
         procs = _list_own_processes(self.uid)
         children_map = _build_children_map(procs)
         ancestors = _ancestor_pids(self.own_pid, procs)
+        root_alive = self._proc.poll() is None
         with self._lock:
-            roots: set[int] = {self.root_pid}
+            # Prune dead PIDs, PGIDs, and SIDs to prevent PID-reuse adoption.
+            if procs:
+                live_pgids = {
+                    pgid
+                    for pid, (_ppid, pgid, state, _lstart) in procs.items()
+                    if pid not in ancestors and not state.startswith("Z")
+                }
+                live_sids = {
+                    sid
+                    for pid, (_ppid, _pgid, state, _lstart) in procs.items()
+                    if pid not in ancestors
+                    and not state.startswith("Z")
+                    and (sid := _get_sid(pid)) is not None
+                }
+                self.recorded_pids = {
+                    pid: lstart
+                    for pid, lstart in self.recorded_pids.items()
+                    if (info := procs.get(pid)) is not None and info[3] == lstart
+                }
+                self.recorded_pgids = {
+                    pgid
+                    for pgid in self.recorded_pgids
+                    if pgid in live_pgids or (root_alive and pgid == self.root_pid)
+                }
+                self.recorded_sids = {
+                    sid
+                    for sid in self.recorded_sids
+                    if sid in live_sids or (root_alive and sid == self._root_sid)
+                }
+
+            roots: set[int] = set()
+            if root_alive:
+                roots.add(self.root_pid)
             for pid, lstart in list(self.recorded_pids.items()):
                 info = procs.get(pid)
                 if info is not None and info[3] == lstart:
@@ -1010,7 +1047,9 @@ class _ProcessTracker:
                 info = procs.get(pid)
                 if info is None:
                     continue
-                _ppid, pgid, _state, lstart = info
+                _ppid, pgid, state, lstart = info
+                if state.startswith("Z"):
+                    continue
                 self.recorded_pids[pid] = lstart
                 if pgid != self.own_pgid and pgid > 1:
                     self.recorded_pgids.add(pgid)
@@ -1019,7 +1058,7 @@ class _ProcessTracker:
                     self.recorded_sids.add(sid)
 
     def _collect_live_matches(
-        self, proc: subprocess.Popen[str]
+        self, proc: subprocess.Popen[bytes]
     ) -> tuple[set[int], set[int]]:
         procs = _list_own_processes(self.uid)
         children_map = _build_children_map(procs)
@@ -1031,8 +1070,6 @@ class _ProcessTracker:
             rec_sids = set(self.recorded_sids)
 
         roots: set[int] = set()
-        target_pgids: set[int] = set()
-
         for pid, (_ppid, pgid, state, lstart) in procs.items():
             if pid in ancestors or state.startswith("Z"):
                 continue
@@ -1049,8 +1086,6 @@ class _ProcessTracker:
                 matched = True
             if matched:
                 roots.add(pid)
-                if pgid != self.own_pgid and pgid > 1:
-                    target_pgids.add(pgid)
 
         all_targets = {
             pid
@@ -1060,22 +1095,27 @@ class _ProcessTracker:
             and not procs[pid][2].startswith("Z")
         }
 
+        target_pgids: set[int] = set()
         # Fallback when process table listing is empty/unavailable: keep root_pid
         # and recorded PIDs alive-probed via os.kill(pid, 0) so SIGTERM grace runs.
         if not procs:
             if proc.poll() is None and self.root_pid not in ancestors:
                 all_targets.add(self.root_pid)
+                if self.root_pid != self.own_pgid and self.root_pid > 1:
+                    target_pgids.add(self.root_pid)
             for pid in rec_pids:
                 if pid not in ancestors and _pid_exists(pid):
                     all_targets.add(pid)
-        elif proc.poll() is None and self.root_pid not in ancestors:
-            root_info = procs.get(self.root_pid)
-            if root_info is None or not root_info[2].startswith("Z"):
-                all_targets.add(self.root_pid)
-
-        for pgid in rec_pgids:
-            if pgid != self.own_pgid and pgid > 1:
-                target_pgids.add(pgid)
+        else:
+            if proc.poll() is None and self.root_pid not in ancestors:
+                root_info = procs.get(self.root_pid)
+                if root_info is None or not root_info[2].startswith("Z"):
+                    all_targets.add(self.root_pid)
+            # Derive target_pgids strictly from currently matched live processes.
+            for pid in all_targets:
+                info = procs.get(pid)
+                if info is not None and info[1] != self.own_pgid and info[1] > 1:
+                    target_pgids.add(info[1])
         return all_targets, target_pgids
 
     def _signal_targets(
@@ -1095,10 +1135,10 @@ class _ProcessTracker:
             except OSError:
                 pass
 
-    def reap_all(self, proc: subprocess.Popen[str]) -> list[int]:
+    def reap_all(self, proc: subprocess.Popen[bytes]) -> list[int]:
         """Unconditionally terminate and reap all matched processes. Returns surviving PIDs."""
         pids, pgids = self._collect_live_matches(proc)
-        if pids or pgids:
+        if pids:
             self._signal_targets(pids, pgids, signal.SIGTERM)
             deadline = time.monotonic() + SIGTERM_WAIT_SECONDS
             while time.monotonic() < deadline:
@@ -1107,7 +1147,7 @@ class _ProcessTracker:
                 if not pids:
                     break
                 time.sleep(POLL_INTERVAL_SECONDS)
-            if pids or pgids:
+            if pids:
                 self._signal_targets(pids, pgids, signal.SIGKILL)
                 kill_deadline = time.monotonic() + 1.0
                 while time.monotonic() < kill_deadline:
@@ -1314,8 +1354,20 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
 
     # 4. Render prompt & launch isolated claude -p subprocess.
-    focus = _read_optional_file(args.focus_file)
-    digest = _read_optional_file(args.digest_file)
+    try:
+        focus = _read_optional_file(args.focus_file)
+        digest = _read_optional_file(args.digest_file)
+    except (OSError, UnicodeDecodeError) as exc:
+        return _emit(
+            {
+                "status": "runtime_error",
+                "error": f"failed to read focus/digest file: {exc}",
+                "total_cost_usd": 0.0,
+                "cost_estimated_from_max_budget": False,
+                "usage": None,
+            },
+            EXIT_RUNTIME_ERROR,
+        )
     prompt = render_prompt(canonical_wt, args.base_ref, focus=focus, digest=digest)
 
     cmd = [
@@ -1354,19 +1406,31 @@ def cmd_run(args: argparse.Namespace) -> int:
     stdout_thread: threading.Thread | None = None
     stderr_thread: threading.Thread | None = None
 
-    proc = subprocess.Popen(
-        cmd,
-        cwd=worktree,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=False,
-        bufsize=0,
-        env=env,
-        start_new_session=True,
-    )
     try:
-        tracker = _ProcessTracker(proc.pid, run_id)
+        proc = subprocess.Popen(
+            cmd,
+            cwd=worktree,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=False,
+            bufsize=0,
+            env=env,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        return _emit(
+            {
+                "status": "runtime_error",
+                "error": f"failed to launch claude binary ({claude_path}): {exc}",
+                "total_cost_usd": 0.0,
+                "cost_estimated_from_max_budget": False,
+                "usage": None,
+            },
+            EXIT_RUNTIME_ERROR,
+        )
+    try:
+        tracker = _ProcessTracker(proc, run_id)
         tracker.start()
         stdin_thread = threading.Thread(
             target=_pump_stdin, args=(proc.stdin, prompt), daemon=True
