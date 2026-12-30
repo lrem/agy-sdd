@@ -244,9 +244,9 @@ You review PRs produced by `sdd-work` using adaptive cold-context reviewer-respo
 
 ## Loop Mode (autonomous)
 
-<!-- Governing: ADR-0028 (/loop Autonomous Mode for sdd-work and sdd-review), ADR-0010 (Parallel PR Review and Response Skill), SPEC-0020 -->
+<!-- Governing: ADR-0028 (/loop Autonomous Mode for sdd-work and sdd-review), ADR-0010 (Parallel PR Review and Response Skill), ADR-0039 (Two-Stage PR Review Ritual and Bug Catcher), SPEC-0020 REQ "Bounded Review Pipeline Preservation per Loop Iteration" -->
 
-On-demand autonomous loop support paired with Antigravity's `schedule` tool (multi-PR or single-PR `--pr <N>` watch mode).
+On-demand autonomous loop support paired with Antigravity's `schedule` tool (multi-PR or single-PR `--pr <N>` watch mode), preserving ADR-0039's bounded two-stage review pipeline per PR per loop tick.
 
 - **When `--loop`, `--resume`, `--status`, or `--cancel` is passed**: Read `{plugin-root}/references/loop-mode-review.md` (along with `loop-primitives.md` and `loop-telemetry.md`) before executing.
 - **Without those flags**: Do **not** load `loop-mode-review.md`, `loop-primitives.md`, or `loop-telemetry.md`, and create no `.sdd/loop/` lock, budget, or history files.
